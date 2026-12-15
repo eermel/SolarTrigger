@@ -90,11 +90,11 @@ connection failure that might mean rejected credentials enters ATTENTION rather
 than repeatedly attempting authentication. This conservative policy can require
 operator intervention after an ambiguous transient connection failure.
 
-`sony_wifi_network.probe_hotspot` reads `hostapd_cli` station association and
-`ip -j -4 neigh` on the local AP. It does not change networking or run sudo.
-The SSID is populated only for a matching associated MAC. A missing station on
-this AP does not prove global disconnection. A stale IP is last-known only.
-Missing tools, insufficient permissions or ambiguous results remain unknown.
+Phase 3A removes hotspot telemetry and SSID. IP comes from the Sony discovery
+object via GetIPAddressChar(), and is never persisted as identity. After a
+link fault or generation change it is unknown until a fresh discovery and
+connection. No enumeration during active sessions is introduced here.
+Native SDK compilation and IP readback require Pi qualification.
 
 The `watch` probe is the current diagnostic owner. It maintains sessions for up
 to four cameras and prints JSONL observations. The optional capture at the end
@@ -107,10 +107,7 @@ checkout, outside any live plan, with SonyRemoteLab closed:
 python3 -m tools.sony_sdk_probe watch 0C:80:2F:6E:FC:CF --seconds 120 --poll 2
 ```
 
-First check stable READY state, battery and local association. If the SSID is
-unknown, inspect `hostapd_cli -i wlan0 status` and `hostapd_cli -i wlan0 sta
-0c:80:2f:6e:fc:cf` as the ordinary user; do not broaden privilege or run the
-whole probe as root. No credentials should be sent in diagnostic output.
+First check stable READY state, battery and SDK discovery IP. No credentials should be sent in diagnostic output.
 For a second idle recovery test, turn off the camera Wi-Fi after READY, restore
 it after 10 seconds, and observe recovery. Only after a stable READY state has
 returned, a separate explicit test may request a new capture on the supervised
@@ -122,7 +119,7 @@ python3 -m tools.sony_sdk_probe watch 0C:80:2F:6E:FC:CF --seconds 120 --poll 2 -
 
 If the state is BLOCKED or ATTENTION, stop and inspect; never delete capture
 markers to force a pass. Existing credentials and the phase-1 registry layout
-are retained. Native rebuild and real network recovery remain to be verified.
+are retained. Native rebuild and address readback for phase 3A remain to be verified.
 No production worker, scheduler, UI or USB driver is modified in this increment.
 
 Simulator tests (including increment 1 regressions):

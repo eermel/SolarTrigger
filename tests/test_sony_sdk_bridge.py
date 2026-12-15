@@ -55,6 +55,7 @@ def test_discover_four_unique_wifi_cameras(mock_factory):
         devices = client.discover()
     assert {d["mac_address"] for d in devices} == set(MACS)
     assert all(d["transport"] == "wifi" and d["backend"] == "sony_sdk" for d in devices)
+    assert {d["ip_address"] for d in devices} == {f"192.0.2.{i}" for i in range(1,5)}
 
 
 def test_registration_persists_pinned_fingerprint_without_public_secrets(registry):

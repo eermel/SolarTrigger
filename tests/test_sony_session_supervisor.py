@@ -10,8 +10,7 @@ import pytest
 
 from backend.sony_camera_registry import SonyCameraRegistry
 from backend.sony_sdk_client import SonyBridgeError, SonySdkClient
-from backend.sony_session_supervisor import SonySessionSupervisor
-from backend.sony_wifi_network import probe_hotspot
+from backend.sony_session_supervisor import SonySessionSupervisor, _health_projection
 
 MACS = [f'02:00:00:00:00:{i:02X}' for i in range(1, 5)]
 BINARY = Path(__file__).resolve().parents[1] / 'native/sony_sdk/build-mock/sony-sdk-bridge'
@@ -42,10 +41,12 @@ def test_four_supervisors_and_idle_process_restart(registry):
             owners.append(SonySessionSupervisor(registry, mac, poll_s=.05, retry_s=.05, max_retry_s=.2).start())
         until(lambda: all(o.snapshot()['state'] == 'READY' for o in owners))
         assert all(o.snapshot()['power']['battery_percent'] == 90 for o in owners)
+        assert [o.snapshot()['ip_address'] for o in owners] == [f'192.0.2.{i}' for i in range(1, 5)]
         pids = [o._client.pid for o in owners]
         os.kill(pids[0], signal.SIGKILL)
         until(lambda: owners[0].snapshot()['connection_epoch'] == 2 and owners[0].snapshot()['state'] == 'READY')
         assert owners[0]._client.pid != pids[0]
+        assert owners[0].snapshot()['ip_address'] == '192.0.2.1'
         assert [o._client.pid for o in owners[1:]] == pids[1:]
         with ThreadPoolExecutor(max_workers=4) as pool:
             futures = [pool.submit(o.capture, n, acquire_timeout_s=3) for o, n in zip(owners, (1, 3, 5, 9))]
@@ -93,7 +94,7 @@ class FakeClient:
             return {}
         return {'session': dict(connected=self.connected, blocked=self.blocked, network_degraded=self.degraded,
                     pending_capture=False, reconciliation_required=False, generation=1, faults=0, captures=0),
-                'properties_ready': self.ready, 'idle': self.ready,
+                'properties_ready': self.ready, 'idle': self.ready, 'ip_address': '192.0.2.1',
                 'power': dict(battery_percent=23, external_power='usb', charging=None)}
 
     def close(self):
@@ -129,6 +130,7 @@ def test_idle_network_recovery_and_readiness():
     c.degraded = True
     o.tick()
     assert o.snapshot()['state'] == 'RECOVERING'
+    assert o.snapshot()['ip_address'] is None
     c.degraded = False
     c.blocked = True
     o.tick()
@@ -164,20 +166,17 @@ def test_discovery_retry_with_backoff():
     assert o.stop()
 
 
-def test_hotspot_requires_association_and_distinguishes_stale_ip():
-    def runner(args):
-        if args[-1] == 'status':
-            return 'state=ENABLED\nbss[0]=wlan0\nssid[0]=trigger1\n'
-        if args[-1] == MACS[0].lower():
-            return MACS[0].lower() + '\nflags=[ASSOC][AUTHORIZED]\n'
-        if args[-1] == MACS[1].lower():
-            return 'FAIL\n'
-        if args[0] == 'ip':
-            return '[{"dst":"192.168.50.29","dev":"wlan0","lladdr":"02:00:00:00:00:01","state":["STALE"]}]'
-    views = probe_hotspot(MACS[:2], runner=runner)
-    assert views[MACS[0]]['ssid'] == 'trigger1'
-    assert views[MACS[0]]['ip_address'] is None
-    assert views[MACS[0]]['last_known_ip'] == '192.168.50.29'
-    assert views[MACS[1]]['ssid'] is None
-    assert views[MACS[1]]['local_association'] == 'not_associated'
-    assert probe_hotspot(MACS[:1], runner=lambda _: None)[MACS[0]]['local_association'] == 'unknown'
+@pytest.mark.parametrize("address", [None, "", "0.0.0.0", "invalid", "2001:db8::1", 123])
+def test_unavailable_ip_does_not_block_ready(address):
+    raw = FakeClient().call("health")
+    raw["ip_address"] = address
+    session, ready, idle, power, ip = _health_projection(raw)
+    assert session["connected"] and ready and idle and ip is None
+
+
+def test_unavailable_ip_is_cleared_on_stop():
+    owner = SonySessionSupervisor(FakeRegistry(FakeClient()), MACS[0])
+    owner.tick()
+    assert owner.snapshot()["ip_address"] == "192.0.2.1"
+    assert owner.stop()
+    assert owner.snapshot()["ip_address"] is None

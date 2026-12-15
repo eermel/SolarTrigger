@@ -26,7 +26,7 @@ class MockProvider final: public Provider{
  bool network;
 public:
  explicit MockProvider(bool network_=false):network(network_){}
- std::vector<Device>discover()override{if(network)return {{"SIM/IP/020000000001","SIM","IP",true},{"SIM/IP/020000000002","SIM","IP",true},{"SIM/IP/020000000003","SIM","IP",true},{"SIM/IP/020000000004","SIM","IP",true}};return {{"mock-a","SIMULATED CAMERA A","USB",false},{"mock-b","SIMULATED CAMERA B","Wi-Fi",false}};}
+ std::vector<Device>discover()override{if(network)return {{"SIM/IP/020000000001","SIM","IP",true,"192.0.2.1"},{"SIM/IP/020000000002","SIM","IP",true,"192.0.2.2"},{"SIM/IP/020000000003","SIM","IP",true,"192.0.2.3"},{"SIM/IP/020000000004","SIM","IP",true,"192.0.2.4"}};return {{"mock-a","SIMULATED CAMERA A","USB",false},{"mock-b","SIMULATED CAMERA B","Wi-Fi",false}};}
  std::string fingerprint(const Device&)override{return "MOCK-FINGERPRINT";}
  std::shared_ptr<Camera> connect(const Device&d,const Credentials&c)override{if(network&&(c.user!="test-user"||c.password!="test-password"||c.fingerprint!="MOCK-FINGERPRINT"))throw std::runtime_error("mock authentication rejected");return std::make_shared<Mock>(d);}
 };

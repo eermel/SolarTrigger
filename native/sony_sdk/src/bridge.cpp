@@ -2,6 +2,7 @@
 // This is not a real-time capture scheduler. Never replay a failed request.
 #include "controller.hpp"
 #include <algorithm>
+#include <arpa/inet.h>
 #include <array>
 #include <cerrno>
 #include <cctype>
@@ -51,7 +52,8 @@ U64 number(const std::string& s,U64 max){if(s.empty()||s.size()>20||!std::all_of
 // Normalize only the SDK-reported MAC, never a transient discovery index or IP.
 std::string mac(const std::string& s){std::string compact;if(s.size()==12){compact=s;}else if(s.size()==17){char sep=s[2];if(sep!=':'&&sep!='-')throw Failure("INVALID_MAC");for(size_t i=0;i<s.size();++i){if(i%3==2){if(s[i]!=sep)throw Failure("INVALID_MAC");}else compact+=s[i];}}else throw Failure("INVALID_MAC");for(auto&c:compact){if(nibble(c)<0)throw Failure("INVALID_MAC");c=static_cast<char>(std::toupper(static_cast<unsigned char>(c)));}std::string out;for(size_t i=0;i<compact.size();i+=2){if(i)out+=':';out+=compact.substr(i,2);}return out;}
 std::string device_mac(const Device& d){auto i=d.id.rfind('/');if(!d.auth||i==std::string::npos)throw Failure("INVALID_MAC");return mac(d.id.substr(i+1));}
-std::string device_json(const Device& d){auto m=device_mac(d);return "{\"mac_address\":"+quote(m)+",\"model\":"+quote(d.model)+",\"transport\":\"wifi\",\"backend\":\"sony_sdk\",\"device_id\":"+quote("sony:"+m)+"}";}
+std::string ip_json(const std::string& ip){in_addr addr{};return inet_pton(AF_INET,ip.c_str(),&addr)==1 && addr.s_addr!=0 ? quote(ip):"null";}
+std::string device_json(const Device& d){auto m=device_mac(d);return "{\"mac_address\":"+quote(m)+",\"model\":"+quote(d.model)+",\"transport\":\"wifi\",\"backend\":\"sony_sdk\",\"device_id\":"+quote("sony:"+m)+",\"ip_address\":"+ip_json(d.ip_address)+"}";}
 std::string property_json(const Property& p){std::ostringstream o;o<<"{\"name\":"<<quote(p.name)<<",\"value\":"<<p.value<<",\"readable\":"<<boolean(p.readable)<<",\"writable\":"<<boolean(p.writable)<<",\"text\":"<<quote(p.text)<<",\"choices\":[";bool first=true;for(auto v:p.choices){if(!first)o<<',';first=false;o<<v;}o<<"]}";return o.str();}
 std::string result_json(const Result& r){std::ostringstream o;o<<std::setprecision(12)<<"{\"ok\":"<<boolean(r.ok)<<",\"expected\":"<<r.expected<<",\"received\":"<<r.received<<",\"status\":"<<quote(r.status)<<",\"command_ms\":"<<r.command_ms<<",\"first_ms\":"<<r.first_ms<<",\"last_ms\":"<<r.last_ms<<",\"ready_ms\":"<<r.ready_ms<<",\"events_ms\":[";bool first=true;for(auto v:r.events_ms){if(!first)o<<',';first=false;o<<v;}o<<"]}";return o.str();}
 void credentials_valid(const Credentials& c,bool require_fp){if(c.user.empty()||c.password.empty()||c.user.size()>1024||c.password.size()>1024||c.user.find_first_of("\r\n")!=std::string::npos||c.password.find_first_of("\r\n")!=std::string::npos||(require_fp&&(c.fingerprint.empty()||c.fingerprint.size()>128)))throw Failure("INVALID_CREDENTIALS");}
@@ -64,6 +66,8 @@ class Bridge {
     std::optional<size_t> selected_;
     bool connection_attempted_=false;
     bool properties_ready_=false;
+    U64 ip_generation_=0, ip_faults_=0;
+    bool ip_valid_=false;
     Session& active(){if(!selected_)throw Failure("NOT_CONNECTED");return controller_.session(*selected_);}
     static void arity(const std::vector<std::string>& a,size_t n){if(a.size()!=n)throw Failure("INVALID_REQUEST");}
     Device find(const std::string& address){std::optional<Device> found;for(const auto& d:controller_.discover()){if(!d.auth)continue;std::string m;try{m=device_mac(d);}catch(const Failure&){continue;}if(m==address){if(found)throw Failure("AMBIGUOUS_DEVICE");found=d;}}if(!found)throw Failure("DEVICE_NOT_FOUND");return *found;}
@@ -87,7 +91,10 @@ class Bridge {
         const auto after=active().info();
         if(!after.state.connected||after.state.network_degraded||before.state.generation!=after.state.generation||before.state.faults!=after.state.faults||before.state.captures!=after.state.captures){ready=false;idle=false;battery="null";source="unknown";}
         properties_ready_=ready;
-        return "{\"session\":"+status_json(after)+",\"properties_ready\":"+boolean(ready)+",\"idle\":"+boolean(idle)+",\"power\":{\"battery_percent\":"+battery+",\"external_power\":"+quote(source)+",\"charging\":null}}";
+        // Never reuse a discovery address after a link fault.
+        if(!after.state.connected||after.state.network_degraded||after.state.generation!=ip_generation_||after.state.faults!=ip_faults_)ip_valid_=false;
+        auto ip=ip_valid_?ip_json(after.device.ip_address):"null";
+        return "{\"session\":"+status_json(after)+",\"properties_ready\":"+boolean(ready)+",\"idle\":"+boolean(idle)+",\"ip_address\":"+ip+",\"power\":{\"battery_percent\":"+battery+",\"external_power\":"+quote(source)+",\"charging\":null}}";
     }
     bool wait_properties(){const std::set<std::string> essential={"DriveMode","ShutterSpeed","IsoSensitivity","FileType","FocusMode","StillImageStoreDestination","S1","S2","MediaSLOT1_WritingState","MediaSLOT1_ContentsInfoListUpdateTime","RecordingMedia"};auto end=Clock::now()+8s;while(Clock::now()<end){if(!active().info().state.connected)return false;try{std::set<std::string> found;for(auto& p:active().properties())if(p.readable)found.insert(p.name);if(std::includes(found.begin(),found.end(),essential.begin(),essential.end()))return true;}catch(const std::exception&){}std::this_thread::sleep_for(100ms);}return false;}
 public:
@@ -114,6 +121,9 @@ public:
             camera_lock_=std::move(lock);
             connection_attempted_=true;
             try{selected_=controller_.connect(d,c,false);}catch(const std::exception&){throw Failure("CONNECTION_FAILED");}
+            const auto initial=active().info();
+            ip_generation_=initial.state.generation;ip_faults_=initial.state.faults;
+            ip_valid_=initial.state.connected&&!initial.state.network_degraded&&ip_generation_==1&&ip_faults_==0;
             properties_ready_=wait_properties();
             return "{\"device\":"+device_json(d)+",\"fingerprint\":"+quote(fp)+",\"properties_ready\":"+boolean(properties_ready_)+",\"session\":"+status()+"}";
         }

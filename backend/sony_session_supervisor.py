@@ -9,6 +9,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime, timezone
 import math
+from ipaddress import IPv4Address
 import threading
 import time
 
@@ -47,8 +48,15 @@ def _health_projection(raw):
             raise ValueError
         if p["external_power"] not in ("usb", "battery", "unknown") or p["charging"] is not None:
             raise ValueError
+        ip = raw.get("ip_address")
+        try:
+            ip = str(IPv4Address(ip)) if isinstance(ip, str) else None
+        except ValueError:
+            ip = None
+        if ip == "0.0.0.0" or not s["connected"] or s["network_degraded"]:
+            ip = None
         return ({k: s[k] for k in _SESSION_BOOLS + _SESSION_COUNTS}, raw["properties_ready"], raw["idle"],
-                {"battery_percent": percent, "external_power": p["external_power"], "charging": None})
+                {"battery_percent": percent, "external_power": p["external_power"], "charging": None}, ip)
     except (KeyError, TypeError, ValueError):
         raise SonyBridgeError("INVALID_HEALTH_RESPONSE") from None
 
@@ -88,7 +96,7 @@ class SonySessionSupervisor:
         self._epoch = 0
         self._view = {"mac_address": self.mac, "state": "STOPPED", "connection_epoch": 0,
                       "session": None, "properties_ready": False, "idle": False,
-                      "power": None, "error": None, "last_capture_outcome": None,
+                      "power": None, "ip_address": None, "error": None, "last_capture_outcome": None,
                       "observed_at_utc": None}
         self._observed_mono = None
 
@@ -102,7 +110,7 @@ class SonySessionSupervisor:
     def _publish(self, state, *, error=None, clear=False, observed=False, **fields):
         with self._view_lock:
             if clear:
-                self._view.update(session=None, properties_ready=False, idle=False, power=None)
+                self._view.update(session=None, properties_ready=False, idle=False, power=None, ip_address=None)
                 self._observed_mono = None
                 self._view["observed_at_utc"] = None
             self._view.update(state=state, error=error, connection_epoch=self._epoch, **fields)
@@ -155,7 +163,7 @@ class SonySessionSupervisor:
     def _observe(self):
         try:
             raw = self._client.call("health", timeout_s=self.health_timeout_s)
-            session, ready, idle, power = _health_projection(raw)
+            session, ready, idle, power, ip = _health_projection(raw)
         except SonyBridgeError as exc:
             if exc.code in _TRANSPORT or exc.code == "INVALID_HEALTH_RESPONSE":
                 self._lost_transport(exc.code)
@@ -167,7 +175,7 @@ class SonySessionSupervisor:
                     self._publish("VERIFYING", error=exc.code, clear=True)
             return
         self._read_failures = 0
-        fields = dict(session=session, properties_ready=ready, idle=idle, power=power)
+        fields = dict(session=session, properties_ready=ready, idle=idle, power=power, ip_address=ip)
         if not session["connected"] or session["network_degraded"]:
             now = self._clock()
             if self._link_lost_at is None:

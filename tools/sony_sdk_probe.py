@@ -14,7 +14,6 @@ import time
 from backend.sony_camera_registry import DEFAULT_DIRECTORY, SonyCameraRegistry, SonyRegistryError
 from backend.sony_sdk_client import DEFAULT_BINARY, SonyBridgeError, SonySdkClient, normalize_mac
 from backend.sony_session_supervisor import SonySessionSupervisor
-from backend.sony_wifi_network import probe_hotspot
 
 
 def watch_sessions(registry, args):
@@ -35,13 +34,8 @@ def watch_sessions(registry, args):
         for owner in owners:
             owner.start()
         end = time.monotonic() + args.seconds
-        network, next_network = {}, 0.0
         while True:
-            now = time.monotonic()
-            if not args.mock and not args.no_network and now >= next_network:
-                network = probe_hotspot(macs, interface=args.interface)
-                next_network = time.monotonic() + 5.0
-            views = [{"profile": profiles[o.mac], **o.snapshot(), "network": network.get(o.mac)} for o in owners]
+            views = [{"profile": profiles[o.mac], **o.snapshot()} for o in owners]
             print(json.dumps({"event": "health", "cameras": views}, ensure_ascii=False), flush=True)
             if time.monotonic() >= end:
                 break
@@ -92,8 +86,6 @@ def main(argv=None):
     watch.add_argument("macs", nargs="+")
     watch.add_argument("--seconds", type=int, default=120)
     watch.add_argument("--poll", type=float, default=2.0)
-    watch.add_argument("--interface", default="wlan0")
-    watch.add_argument("--no-network", action="store_true", help="Skip local hotspot telemetry")
     watch.add_argument("--capture-after", type=int, choices=(1, 3, 5, 9))
     watch.add_argument("--yes", action="store_true", help="Approve optional new diagnostic capture")
     args = parser.parse_args(argv)
@@ -118,7 +110,7 @@ def main(argv=None):
             result = registry.register(args.mac, name, username, password)
         elif args.command == "status":
             with registry.open_registered(args.mac) as client:
-                result = {"profile": registry.get(args.mac), "session": client.call("status"), "power": client.call("power")}
+                result = {"profile": registry.get(args.mac), "session": client.call("status"), "power": client.call("power"), "ip_address": client.call("health").get("ip_address")}
         else:
             with registry.open_registered(args.mac) as client:
                 result = client.capture(args.count)

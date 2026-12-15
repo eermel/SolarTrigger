@@ -71,7 +71,8 @@ Device info(const ICrCameraObjectInfo* p)
         model + "/" + transport + "/" + id,
         model,
         transport,
-        !usb
+        !usb,
+        ip && p->GetIPAddressChar() ? p->GetIPAddressChar() : ""
     };
 }
 struct Enumeration {ICrEnumCameraObjectInfo* p=nullptr;Enumeration(){checked(EnumCameraObjects(&p,3),"discovery");}~Enumeration(){if(p)p->Release();}Enumeration(const Enumeration&)=delete;};
