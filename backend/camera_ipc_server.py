@@ -1516,11 +1516,13 @@ class CameraIpcServer:
     def _capture_response(result: Any) -> dict[str, Any]:
         """Convert a camera capture result at the IPC boundary."""
         if isinstance(result, dict):
-            return dict(result)
-
-        frames = getattr(result, "frames", None)
-        planned = getattr(result, "planned", None)
-        detail = getattr(result, "detail", "")
+            frames = result.get("frames")
+            planned = result.get("planned")
+            detail = result.get("detail", "")
+        else:
+            frames = getattr(result, "frames", None)
+            planned = getattr(result, "planned", None)
+            detail = getattr(result, "detail", "")
         if (
             isinstance(frames, bool)
             or not isinstance(frames, int)
