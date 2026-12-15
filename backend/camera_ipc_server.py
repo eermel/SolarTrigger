@@ -1534,7 +1534,9 @@ class CameraIpcServer:
                 "INVALID_RESPONSE",
                 "camera operation returned an invalid capture result",
             )
-        return {"frames": frames, "planned": planned, "detail": detail}
+        response = dict(result) if isinstance(result, dict) else {}
+        response.update(frames=frames, planned=planned, detail=detail)
+        return response
 
     @staticmethod
     def _trigger_trace_payload(metadata, start_utc, end_utc):
