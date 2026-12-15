@@ -1,0 +1,76 @@
+# Sony Wi-Fi multicamera — increment 1 (diagnostic foundation)
+
+Base: SolarTrigger 0.9.5, commit `ecdb03b6026c294a88a9e5c0df3e1c8e3dca5d30`.
+Target branch: `sony/wifi-multicamera`. Native base: SonyRemoteLab 0.2.0.
+
+## Scope
+
+- Import the tested lab source under `native/sony_sdk/` without proprietary Sony headers/libraries.
+- Build a new noninteractive `sony-sdk-bridge` executable from the existing C++ core. Retain the original diagnostic CLI.
+- One bridge process owns at most one Wi-Fi camera. A private Unix socketpair connects it to Python. No public socket listener or shell invocation. Requests are bounded, newline-framed, with hex-encoded argument fields; replies are JSON. Protocol handshake requires explicit mock opt-in. Transport failure closes the session; no replay.
+- Normalize the SDK-reported MAC as identity. A per-MAC interprocess lock prevents duplicate ownership by bridges of the same Unix account. A shared lock excludes the original lab CLI of that account. Other software, other Unix accounts and other transports are not covered by these locks.
+- Retrieve the fingerprint automatically at registration. Require the exact saved value at reconnect/update. No silent fingerprint replacement. Initial trust is TOFU: use a trusted isolated network and physically controlled camera; this does not authenticate the very first presented identity independently.
+- `backend/sony_camera_registry.py` owns private records under `var/state/sony_cameras/` (directory 0700, files 0600). One atomic per-MAC private record combines metadata and authentication. Public projections omit all three authentication fields. The password is **not encrypted at rest**. No secrets in command-line arguments, browser storage, Git or public views. File writes use fsync + atomic replace. No registration on unsuccessful connection or missing essential property readback.
+- Retain the lab's pending capture markers and logs in `~/.sony-remote-lab/` for the diagnostic increment. An inherited ambiguous capture remains blocked, even across a process restart. The diagnostic bridge intentionally does not auto-clear it or replay a capture. Persistent marker/log placement and reset/migration must be integrated with SolarTrigger before production.
+
+No existing SolarTrigger runtime, Flask, USB driver, scheduler, worker, installer or UI code is changed in this increment. Existing `CameraWorkerRuntime`/`ProcessCameraWorker` already supervise one camera per rig; integrate the bridge under this owner, not a competing scheduler. This diagnostic bridge is not yet a `CameraPlugin`. Native SDK multiprocess compatibility, discovery during other active sessions, network recovery and performance must be qualified on the Pi. No automatic reconnect supervisor or real-time prepared-token/deadline contract in this increment. `auto_connect` is persisted configuration, not an active supervisor. IP reporting is pending verification of the available SDK API. Capture timings are callback timings, not physical shutter latency or proof of RAW file contents.
+
+## Simulator validation
+
+From the repository root:
+
+```bash
+./native/sony_sdk/build.sh mock
+python -m pytest -q tests/test_sony_sdk_bridge.py \
+  tests/test_camera_process_worker.py \
+  tests/test_camera_worker_runtime_identity.py \
+  tests/test_camera_service_identity_binding.py \
+  tests/test_camera_ipc_server_protocol.py
+```
+
+The native bridge simulator presents four independent network cameras, with test-only credentials. Tests check persistent registration, pin mismatch, rejected credentials, public projection, permissions, exclusive camera ownership, parallel capture callbacks and containment after a killed process. A simulator cannot establish real Sony compatibility or real-time performance.
+
+## Hardware qualification (separate development checkout on the Pi)
+
+Do not run during a live plan. Close SonyRemoteLab and other camera owners; never change the production checkout just to run these diagnostics. Use the already-installed Sony SDK 2.02.00. The build script copies the SDK runtime libraries locally into the build directory (ignored by Git); no proprietary SDK sources/binaries are distributed here.
+
+```bash
+./native/sony_sdk/build.sh native
+python3 -m tools.sony_sdk_probe discover
+```
+
+Use the discovered MAC (not an IP or a list index):
+
+```bash
+python3 -m tools.sony_sdk_probe register 00:11:22:33:44:55
+python3 -m tools.sony_sdk_probe status 00:11:22:33:44:55
+```
+
+Replace the illustrative MAC with the actual discovered value. Registration prompts locally for the name and username and masks the password; do not share credentials in logs or chat. Status opens a fresh process with saved credentials, reads the current state and power, then disconnects. Registration tests authentication and property readiness but takes no picture. Only after these steps succeed, an explicit diagnostic capture is possible:
+
+```bash
+python3 -m tools.sony_sdk_probe capture 00:11:22:33:44:55 --count 1 --yes
+```
+
+It changes MF/RAW/card/drive settings, retains RAWs on the camera and does not restore prior settings. A capture failure is not automatically repeated. Do not clear pending markers just to make a test pass.
+
+## Approved registration UI specification (not yet implemented)
+
+Location: existing Add Devices screen. All visible strings in English.
+
+- Title: `Sony Camera Registration`
+- Automatically discovered: `Camera model`, `MAC address`, `IP address`, `Fingerprint` (`Automatically retrieved` after retrieval).
+- Editable: `Camera name`, `Username`, `Password` (masked).
+- Help: `Where to find your credentials` followed by **one line**: `MENU → Network → Network Option → Access Authen. Info`
+- Note: `Credentials are stored locally for automatic reconnection.`
+- Buttons: `Cancel`, `Register camera`.
+- No visible SSH terminology. No manual fingerprint, MAC or IP entry.
+- Registration, persistence, reconnect decisions and error state remain authoritative in the backend. The UI only sends commands and displays public views. Add auth/registration API ownership guards before exposing this registry to the UI.
+
+## Next increments
+
+1. Native build and Wi-Fi probe on the Pi. Verify simultaneous SDK processes with supported bodies, including discovery while sessions are connected.
+2. Integrate ownership, discovery/registration and per-rig session supervision into existing runtime. Qualify identity selection, parent death, offline reconnect, uncertain capture quarantine and no cross-rig interference. Define deadline-aware prepare/trigger tokens without the lab pre-capture polling/quiet-period delay in the critical path.
+3. Implement and qualify Sony SDK profile/characterization/timing contracts per camera and transport. Preserve existing USB backend unchanged.
+4. Wire approved registration UI and test backend access controls. Add IP readback only from a verified SDK or validated network source. Establish clock sync from trusted UTC, power reporting and offline deployment/reset behavior.
+5. Endurance and four-camera real-hardware eclipse rehearsal; verify files and physical timing independently.

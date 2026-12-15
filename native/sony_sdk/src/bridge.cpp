@@ -1,0 +1,139 @@
+// SolarTrigger diagnostic IPC adapter. One SDK session per process.
+// This is not a real-time capture scheduler. Never replay a failed request.
+#include "controller.hpp"
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cctype>
+#include <csignal>
+#include <cstdlib>
+#include <ctime>
+#include <fcntl.h>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+
+namespace {
+using namespace lab;
+using namespace std::chrono_literals;
+constexpr size_t MAX_REQUEST=65536;
+constexpr size_t MAX_RESPONSE=4*1024*1024;
+class Failure : public std::runtime_error { public: using std::runtime_error::runtime_error; };
+class Lock {
+    int fd_=-1;
+public:
+    Lock(const std::string& path, int mode) {
+        fd_=open(path.c_str(), O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
+        struct stat st{};
+        if(fd_<0 || fstat(fd_,&st) || !S_ISREG(st.st_mode) || st.st_uid!=getuid() || (st.st_mode&077) || flock(fd_,mode|LOCK_NB)) {
+            if(fd_>=0)close(fd_);
+            throw Failure("DEVICE_BUSY");
+        }
+    }
+    ~Lock(){if(fd_>=0)close(fd_);}
+    Lock(const Lock&)=delete;
+};
+// All request fields are UTF-8 bytes encoded as hex. No shell, no CLI prompts,
+// no credentials in argv, stdout, stderr or the diagnostic log.
+int nibble(unsigned char c){if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;if(c>='A'&&c<='F')return c-'A'+10;return -1;}
+std::string unhex(const std::string& s){if(s.size()%2)throw Failure("INVALID_REQUEST");std::string out;out.reserve(s.size()/2);for(size_t i=0;i<s.size();i+=2){auto a=nibble(s[i]),b=nibble(s[i+1]);if(a<0||b<0)throw Failure("INVALID_REQUEST");char c=static_cast<char>(a*16+b);if(!c)throw Failure("INVALID_REQUEST");out+=c;}return out;}
+std::string quote(const std::string& s){std::ostringstream o;o<<'"';for(unsigned char c:s){if(c=='"'||c=='\\')o<<'\\'<<static_cast<char>(c);else if(c<32 || c>=127)o<<"\\u00"<<std::hex<<std::setw(2)<<std::setfill('0')<<static_cast<unsigned>(c)<<std::dec;else o<<static_cast<char>(c);}o<<'"';return o.str();}
+const char* boolean(bool b){return b?"true":"false";}
+std::vector<std::string> split(const std::string& line){std::vector<std::string> out;size_t start=0;while(true){size_t end=line.find('\t',start);auto s=line.substr(start,end==std::string::npos?end:end-start);out.push_back(out.empty()?s:unhex(s));if(end==std::string::npos)break;start=end+1;if(out.size()>8)throw Failure("INVALID_REQUEST");}return out;}
+U64 number(const std::string& s,U64 max){if(s.empty()||s.size()>20||!std::all_of(s.begin(),s.end(),[](char c){return c>='0'&&c<='9';}))throw Failure("INVALID_REQUEST");try{auto v=std::stoull(s);if(v>max)throw Failure("INVALID_REQUEST");return v;}catch(...){throw Failure("INVALID_REQUEST");}}
+// Normalize only the SDK-reported MAC, never a transient discovery index or IP.
+std::string mac(const std::string& s){std::string compact;if(s.size()==12){compact=s;}else if(s.size()==17){char sep=s[2];if(sep!=':'&&sep!='-')throw Failure("INVALID_MAC");for(size_t i=0;i<s.size();++i){if(i%3==2){if(s[i]!=sep)throw Failure("INVALID_MAC");}else compact+=s[i];}}else throw Failure("INVALID_MAC");for(auto&c:compact){if(nibble(c)<0)throw Failure("INVALID_MAC");c=static_cast<char>(std::toupper(static_cast<unsigned char>(c)));}std::string out;for(size_t i=0;i<compact.size();i+=2){if(i)out+=':';out+=compact.substr(i,2);}return out;}
+std::string device_mac(const Device& d){auto i=d.id.rfind('/');if(!d.auth||i==std::string::npos)throw Failure("INVALID_MAC");return mac(d.id.substr(i+1));}
+std::string device_json(const Device& d){auto m=device_mac(d);return "{\"mac_address\":"+quote(m)+",\"model\":"+quote(d.model)+",\"transport\":\"wifi\",\"backend\":\"sony_sdk\",\"device_id\":"+quote("sony:"+m)+"}";}
+std::string property_json(const Property& p){std::ostringstream o;o<<"{\"name\":"<<quote(p.name)<<",\"value\":"<<p.value<<",\"readable\":"<<boolean(p.readable)<<",\"writable\":"<<boolean(p.writable)<<",\"text\":"<<quote(p.text)<<",\"choices\":[";bool first=true;for(auto v:p.choices){if(!first)o<<',';first=false;o<<v;}o<<"]}";return o.str();}
+std::string result_json(const Result& r){std::ostringstream o;o<<std::setprecision(12)<<"{\"ok\":"<<boolean(r.ok)<<",\"expected\":"<<r.expected<<",\"received\":"<<r.received<<",\"status\":"<<quote(r.status)<<",\"command_ms\":"<<r.command_ms<<",\"first_ms\":"<<r.first_ms<<",\"last_ms\":"<<r.last_ms<<",\"ready_ms\":"<<r.ready_ms<<",\"events_ms\":[";bool first=true;for(auto v:r.events_ms){if(!first)o<<',';first=false;o<<v;}o<<"]}";return o.str();}
+void credentials_valid(const Credentials& c,bool require_fp){if(c.user.empty()||c.password.empty()||c.user.size()>1024||c.password.size()>1024||c.user.find_first_of("\r\n")!=std::string::npos||c.password.find_first_of("\r\n")!=std::string::npos||(require_fp&&(c.fingerprint.empty()||c.fingerprint.size()>128)))throw Failure("INVALID_CREDENTIALS");}
+class Bridge {
+    // Lock ordering is common lab lock -> per-MAC lock -> SDK session.
+    // Destruction is reversed, so the session closes before locks are released.
+    Lock lab_lock_;
+    std::unique_ptr<Lock> camera_lock_;
+    Controller controller_;
+    std::optional<size_t> selected_;
+    bool connection_attempted_=false;
+    bool properties_ready_=false;
+    Session& active(){if(!selected_)throw Failure("NOT_CONNECTED");return controller_.session(*selected_);}
+    static void arity(const std::vector<std::string>& a,size_t n){if(a.size()!=n)throw Failure("INVALID_REQUEST");}
+    Device find(const std::string& address){std::optional<Device> found;for(const auto& d:controller_.discover()){if(!d.auth)continue;std::string m;try{m=device_mac(d);}catch(const Failure&){continue;}if(m==address){if(found)throw Failure("AMBIGUOUS_DEVICE");found=d;}}if(!found)throw Failure("DEVICE_NOT_FOUND");return *found;}
+    std::string status(){auto s=active().info();return "{\"connected\":"+std::string(boolean(s.state.connected))+",\"blocked\":"+boolean(s.blocked)+",\"network_degraded\":"+boolean(s.state.network_degraded)+",\"generation\":"+std::to_string(s.state.generation)+",\"faults\":"+std::to_string(s.state.faults)+",\"captures\":"+std::to_string(s.state.captures)+"}";}
+    bool wait_properties(){const std::set<std::string> essential={"DriveMode","ShutterSpeed","IsoSensitivity","FileType","FocusMode","StillImageStoreDestination","S1","S2","MediaSLOT1_WritingState","MediaSLOT1_ContentsInfoListUpdateTime","RecordingMedia"};auto end=Clock::now()+8s;while(Clock::now()<end){if(!active().info().state.connected)return false;try{std::set<std::string> found;for(auto& p:active().properties())if(p.readable)found.insert(p.name);if(std::includes(found.begin(),found.end(),essential.begin(),essential.end()))return true;}catch(const std::exception&){}std::this_thread::sleep_for(100ms);}return false;}
+public:
+    explicit Bridge(std::unique_ptr<Provider> p):lab_lock_(state_dir()+"/lab.lock",LOCK_SH),controller_(std::move(p),state_dir()+"/bridge-"+std::to_string(std::time(nullptr))+"-"+std::to_string(getpid())){}
+    std::string execute(const std::vector<std::string>& a){
+        if(a.empty())throw Failure("INVALID_REQUEST");
+        const auto& cmd=a[0];
+        if(cmd=="hello"){
+            arity(a,1);
+#ifdef LAB_MOCK
+            return "{\"protocol\":1,\"scope\":\"diagnostics\",\"mode\":\"mock\"}";
+#else
+            return "{\"protocol\":1,\"scope\":\"diagnostics\",\"mode\":\"native\"}";
+#endif
+        }
+        if(cmd=="discover"){arity(a,1);if(selected_)throw Failure("SESSION_ACTIVE");std::string out="[";std::set<std::string> seen;for(const auto& d:controller_.discover()){if(!d.auth)continue;std::string m;try{m=device_mac(d);}catch(const Failure&){continue;}if(!seen.insert(m).second)throw Failure("AMBIGUOUS_DEVICE");if(out.size()>1)out+=",";out+=device_json(d);}return out+"]";}
+        if(cmd=="register"||cmd=="connect"){
+            const bool enrol=cmd=="register";arity(a,enrol?4:5);if(connection_attempted_)throw Failure("SESSION_ACTIVE");
+            auto address=mac(a[1]);Credentials c{enrol?"":a[4],a[2],a[3]};credentials_valid(c,!enrol);
+            auto lock=std::make_unique<Lock>(state_dir()+"/camera-"+address+".lock",LOCK_EX);
+            auto d=find(address);auto fp=controller_.fingerprint(d);if(enrol)c.fingerprint=fp;else if(c.fingerprint!=fp)throw Failure("FINGERPRINT_CHANGED");
+            // Do not save credentials in the lab credential store. The backend
+            // is the sole registration owner and persists only after success.
+            camera_lock_=std::move(lock);
+            connection_attempted_=true;
+            try{selected_=controller_.connect(d,c,false);}catch(const std::exception&){throw Failure("CONNECTION_FAILED");}
+            properties_ready_=wait_properties();
+            return "{\"device\":"+device_json(d)+",\"fingerprint\":"+quote(fp)+",\"properties_ready\":"+boolean(properties_ready_)+",\"session\":"+status()+"}";
+        }
+        if(cmd=="status"){arity(a,1);return status();}
+        if(cmd=="properties"){arity(a,1);std::string out="[";for(const auto& p:active().properties()){if(out.size()>1)out+=",";out+=property_json(p);if(out.size()>MAX_RESPONSE)throw Failure("RESPONSE_TOO_LARGE");}return out+"]";}
+        if(cmd=="get"){arity(a,2);return property_json(active().read(a[1]));}
+        if(cmd=="set"){arity(a,3);if(!properties_ready_)throw Failure("CAMERA_NOT_READY");auto t=active().set(a[1],number(a[2],std::numeric_limits<U64>::max()));return "{\"verified_ms\":"+std::to_string(t)+"}";}
+        if(cmd=="capture"){arity(a,3);if(!properties_ready_)throw Failure("CAMERA_NOT_READY");auto n=number(a[1],9);if(n!=1&&n!=3&&n!=5&&n!=9)throw Failure("INVALID_REQUEST");auto timeout=number(a[2],300);if(!timeout)throw Failure("INVALID_REQUEST");return result_json(active().take(static_cast<unsigned>(n),static_cast<unsigned>(timeout)));}
+        if(cmd=="power"){arity(a,1);return "{\"status\":"+quote(active().power())+"}";}
+        if(cmd=="recover_auto"){arity(a,1);active().recover_auto();return status();}
+        if(cmd=="quit"){arity(a,1);return "null";}
+        throw Failure("UNKNOWN_OPERATION");
+    }
+};
+// Buffered read of newline-framed requests; never accumulate unbounded input.
+bool read_line(int fd,std::string& buffer,std::string& line){while(true){auto n=buffer.find('\n');if(n!=std::string::npos){if(n>MAX_REQUEST)return false;line=buffer.substr(0,n);buffer.erase(0,n+1);return true;}if(buffer.size()>MAX_REQUEST)return false;std::array<char,4096> b{};auto count=read(fd,b.data(),b.size());if(count<0&&errno==EINTR)continue;if(count<=0)return false;buffer.append(b.data(),static_cast<size_t>(count));}}
+bool write_line(int fd,const std::string& s){if(s.size()>MAX_RESPONSE)return false;std::string line=s+'\n';size_t off=0;while(off<line.size()){auto n=write(fd,line.data()+off,line.size()-off);if(n<0&&errno==EINTR)continue;if(n<=0)return false;off+=static_cast<size_t>(n);}return true;}
+}
+int main(int argc,char** argv){
+    umask(077);std::signal(SIGPIPE,SIG_IGN);
+    if(argc!=3)return 2;
+    try{
+        int fd=static_cast<int>(number(argv[1],std::numeric_limits<int>::max()));
+        auto parent=static_cast<pid_t>(number(argv[2],std::numeric_limits<int>::max()));
+        if(fd<3||parent<=1||getppid()!=parent)return 2;
+        // Follow the parent process, not the thread that launched us.
+        std::thread([parent]{while(getppid()==parent)std::this_thread::sleep_for(250ms);_exit(3);}).detach();
+#ifdef LAB_MOCK
+        auto provider=make_mock_network();
+#else
+        auto provider=make_sony();
+#endif
+        Bridge bridge(std::move(provider));std::string buffer,line;
+        while(read_line(fd,buffer,line)){
+            bool quit=false;std::string response;
+            try{auto args=split(line);auto result=bridge.execute(args);quit=args[0]=="quit";response="{\"ok\":true,\"result\":"+result+"}";}
+            catch(const Failure& e){response="{\"ok\":false,\"error\":"+quote(e.what())+"}";}
+            catch(const std::exception&){response="{\"ok\":false,\"error\":\"SDK_OPERATION_FAILED\"}";}
+            // Never relay arbitrary exception messages (may contain credentials).
+            if(!write_line(fd,response)||quit)break;
+        }
+        return 0;
+    }catch(...){return 1;}
+}
