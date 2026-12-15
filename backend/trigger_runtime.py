@@ -1,5 +1,9 @@
 from __future__ import annotations
 import json, time
+import logging
+import os
+import tempfile
+from math import isfinite
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -29,8 +33,11 @@ class RuntimeClock:
         return dt.astimezone(timezone.utc).replace(tzinfo=None)
 
     def configure(self, simulate=False, speed=1.0):
+        resolved_speed = float(speed if simulate else 1.0)
+        if not isfinite(resolved_speed) or resolved_speed <= 0:
+            raise ValueError("simulation speed must be finite and positive")
         self.sim_mode=bool(simulate)
-        self.speed=float(speed if simulate else 1.0)
+        self.speed=resolved_speed
         self._anchor_mono=self._monotonic_fn()
         self._anchor_utc=self._naive_utc(self._wall_clock_fn())
         if not self.sim_mode:
@@ -59,14 +66,28 @@ class RuntimeClock:
 class TriggerWatchdog:
     def __init__(self, path: Path, clock: RuntimeClock): self.path=Path(path); self.clock=clock
     def write(self, phase, next_shot_time=None):
+        tmp = None
         try:
-            self.path.parent.mkdir(parents=True,exist_ok=True)
-            self.path.write_text(json.dumps({
-                "phase":phase,
-                "next_shot_time":next_shot_time.isoformat() if next_shot_time else None,
-                "written_at_utc":self.clock.now().isoformat()+"Z",
-            }),encoding="utf-8")
-        except Exception: pass
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.path.parent,
+                prefix=self.path.name + ".", delete=False,
+            ) as stream:
+                tmp = Path(stream.name)
+                json.dump({
+                    "phase": phase,
+                    "next_shot_time": next_shot_time.isoformat() if next_shot_time else None,
+                    "written_at_utc": self.clock.now().isoformat() + "Z",
+                }, stream)
+            os.replace(tmp, self.path)
+        except Exception:
+            logging.getLogger(__name__).exception("Unable to publish trigger watchdog")
+        finally:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    logging.getLogger(__name__).warning("Unable to clean watchdog temporary file")
     def read(self):
         try: return json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else None
         except Exception: return None
