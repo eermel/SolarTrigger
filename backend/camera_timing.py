@@ -60,7 +60,10 @@ def load_camera_timing_profile(path: str | Path) -> CameraTimingProfile:
 
     with path.open(encoding="utf-8") as handle:
         data = json.load(handle)
+    return _parse_camera_timing_profile(data)
 
+
+def _parse_camera_timing_profile(data: Any) -> CameraTimingProfile:
     if not isinstance(data, dict):
         raise ValueError("camera timing profile must be an object")
 
@@ -145,8 +148,8 @@ def load_camera_timing_document(path: str | Path) -> dict[str, Any]:
     with path.open(encoding="utf-8") as handle:
         data = json.load(handle)
 
-    # Validation through the canonical loader.
-    load_camera_timing_profile(path)
+    # Validate exactly the document returned to the caller.
+    _parse_camera_timing_profile(data)
 
     return data
 

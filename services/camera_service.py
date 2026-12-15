@@ -530,8 +530,10 @@ class CameraService:
             self.plugin.set_parameter(parameter, value)
             try:
                 verified = self.get_parameter(parameter)
-            except Exception:
-                verified = value
+            except Exception as exc:
+                raise RuntimeError(
+                    f"camera preflight readback failed: {parameter}"
+                ) from exc
             if str(verified) != str(value):
                 raise RuntimeError(
                     f"camera preflight readback mismatch: "
@@ -661,9 +663,11 @@ class CameraService:
         if not self.plugin:
             raise RuntimeError("camera is not connected")
 
-        plugin_deadline = monotonic_deadline if monotonic_deadline is not None else deadline
+        plugin_deadline = monotonic_deadline
 
-        if monotonic_deadline is None and deadline is not None and self.clock is not None:
+        if monotonic_deadline is None and deadline is not None:
+            if self.clock is None:
+                raise RuntimeError("execution clock is not configured")
             # Convert absolute UTC phase deadline to a monotonic deadline once.
             # Camera plugins are then immune to system/NTP/GPS wall-clock jumps.
             plugin_deadline = (

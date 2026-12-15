@@ -92,10 +92,15 @@ def register_camera_validation_routes(app, trigger_snapshot, root=ROOT, emit_fn=
         if len(matches) != 1:
             return jsonify(error="Unknown or unavailable characterized camera; refresh Devices"), 400
 
+        def admit_prepare():
+            if CHARACTERIZATION_JOB.running:
+                raise CameraValidationError("Camera characterization is running")
+            return JOB.prepare(matches[0], root)
+
         try:
             prepared = start_maintenance_if_trigger_idle(
                 lambda: _trigger_is_running(trigger_snapshot),
-                lambda: JOB.prepare(matches[0], root),
+                admit_prepare,
             )
         except TriggerActiveError:
             return jsonify(error="Trigger is running"), 409
@@ -122,10 +127,15 @@ def register_camera_validation_routes(app, trigger_snapshot, root=ROOT, emit_fn=
             return jsonify(error="Validation authorization token is required"), 400
         if CHARACTERIZATION_JOB.running:
             return jsonify(error="Camera characterization is running"), 409
+        def admit_start():
+            if CHARACTERIZATION_JOB.running:
+                raise CameraValidationError("Camera characterization is running")
+            return JOB.start(token, root)
+
         try:
             start_maintenance_if_trigger_idle(
                 lambda: _trigger_is_running(trigger_snapshot),
-                lambda: JOB.start(token, root),
+                admit_start,
             )
         except TriggerActiveError:
             return jsonify(error="Trigger is running"), 409

@@ -1,6 +1,7 @@
 """Thin HTTP adapter; live debug messages deliberately never enter disk logs."""
 from flask import jsonify, request
 from backend.camera_characterization import JOB
+from backend.camera_validation import JOB as VALIDATION_JOB
 from backend.camera_worker_runtime import get_camera_worker_runtime
 from backend.device_inventory import get_cached_inventory, reclassify_cached_cameras
 from backend.runtime_interlock import TriggerActiveError, start_maintenance_if_trigger_idle
@@ -104,6 +105,8 @@ def register_characterization_routes(app, trigger_snapshot, emit_fn=None):
                 return jsonify(error="Unknown or already characterized camera; refresh Devices"), 400
 
             def admit_characterization():
+                if VALIDATION_JOB.running:
+                    raise RuntimeError("Camera validation is running")
                 runtime = get_camera_worker_runtime()
                 runtime.release_idle_workers()
                 JOB.start(matches[0])
@@ -132,6 +135,8 @@ def register_characterization_routes(app, trigger_snapshot, emit_fn=None):
                 return jsonify(error="Unknown or uncharacterized camera; refresh Devices"), 400
 
             def admit_recharacterization():
+                if VALIDATION_JOB.running:
+                    raise RuntimeError("Camera validation is running")
                 runtime = get_camera_worker_runtime()
                 runtime.release_idle_workers()
                 JOB.start(

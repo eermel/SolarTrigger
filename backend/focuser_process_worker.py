@@ -137,18 +137,16 @@ class ProcessFocuserWorker(SupervisedDeviceProcess):
         )
 
     def stop_jog(self):
-        result = self.call("stop_jog")
-        # A successful stop_jog() reconnects to the worker generation when
-        # necessary and issues the physical continuous-motion STOP.  That is
-        # sufficient to clear a previous ambiguous jog/motion timeout exactly
-        # like the broader stop() recovery path.
-        self._clear_motion_state_unknown()
-        return result
+        with self._lock:
+            return self._stop_and_clear("stop_jog")
 
     def stop(self):
-        result = self.call("stop")
-        # FocuserService.stop() reconnects when necessary and calls the
-        # plugin's physical stop(), so a successful result clears ambiguity.
+        with self._lock:
+            return self._stop_and_clear("stop")
+
+    def _stop_and_clear(self, operation):
+        result = self.call(operation)
+        # Successful physical STOP clears a previous ambiguous motion RPC.
         self._clear_motion_state_unknown()
         return result
 

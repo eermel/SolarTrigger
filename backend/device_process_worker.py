@@ -316,15 +316,14 @@ class SupervisedDeviceProcess:
     def _motion_call(self, operation: str, *args, **kwargs):
         """Run a motion-starting command with fail-closed timeout semantics."""
 
-        self._require_motion_state_known(operation)
-
-        try:
-            return self.call(operation, *args, **kwargs)
-        except (WorkerTimeoutError, WorkerUnavailableError):
-            # The command may already have reached the physical controller.
-            # Killing the Python child does not prove that motion stopped.
-            self._mark_motion_state_unknown(operation)
-            raise
+        with self._lock:
+            self._require_motion_state_known(operation)
+            try:
+                return self.call(operation, *args, **kwargs)
+            except (WorkerTimeoutError, WorkerUnavailableError):
+                # A failed RPC does not prove that physical motion stopped.
+                self._mark_motion_state_unknown(operation)
+                raise
 
     def start(self) -> None:
         with self._lock:
