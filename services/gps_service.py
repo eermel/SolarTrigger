@@ -61,6 +61,7 @@ class GpsService:
         self._monotonic = monotonic_fn
 
         self._lock = threading.RLock()
+        self._lifecycle_lock = threading.RLock()
         self._stop_event = threading.Event()
         self._thread = None
         self._last_position = None
@@ -106,8 +107,26 @@ class GpsService:
         return bool(self._thread and self._thread.is_alive())
 
     def start(self):
+        with self._lifecycle_lock:
+            self._start_locked()
+
+    def _start_locked(self):
         if self.running:
+            if self._stop_event.is_set():
+                raise RuntimeError("previous GPS monitor is still stopping")
             return
+        if self._thread is not None:
+            self._stop_locked()
+        with self._lock:
+            self._last_position = None
+            self._last_position_signature = None
+            self._last_position_seen_monotonic = None
+            self._snapshot = GpsServiceSnapshot(
+                state=GpsServiceState.DISCONNECTED, connected=False, fix=False,
+                position=None, gps_time=None, satellites=None, source=None,
+                port=None, age_seconds=None, message=None,
+                updated_at=datetime.now(timezone.utc),
+            )
         self._stop_event.clear()
         try:
             self.plugin.connect()
@@ -119,10 +138,17 @@ class GpsService:
         self._thread.start()
 
     def stop(self):
+        with self._lifecycle_lock:
+            self._stop_locked()
+
+    def _stop_locked(self):
         self._stop_event.set()
         thread = self._thread
         if thread and thread.is_alive():
             thread.join(timeout=max(2.0, self.poll_interval * 3.0))
+            if thread.is_alive():
+                self._set_error("GPS monitor did not stop")
+                raise TimeoutError("GPS monitor did not stop")
         self._thread = None
         try:
             self.plugin.disconnect()
@@ -149,7 +175,7 @@ class GpsService:
             snap = self._snapshot
             age = self._age_seconds()
             state = snap.state
-            if snap.connected and snap.fix and age is not None:
+            if (snap.state == GpsServiceState.READY or snap.state == GpsServiceState.STALE) and snap.connected and snap.fix and age is not None:
                 state = (GpsServiceState.STALE if age > self.stale_after
                          else GpsServiceState.READY)
             return GpsServiceSnapshot(
@@ -258,6 +284,8 @@ class GpsService:
             else:
                 state = GpsServiceState.READY
 
+            if self._stop_event.is_set():
+                return
             self._snapshot = GpsServiceSnapshot(
                 state=state,
                 connected=connected,
