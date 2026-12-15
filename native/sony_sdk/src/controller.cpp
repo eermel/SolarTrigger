@@ -42,7 +42,7 @@ Session::Session(std::shared_ptr<Camera> c,Log& log):camera_(std::move(c)),log_(
 Session::~Session(){try{disconnect();}catch(...){}}
 Device Session::device()const{return camera_->device();}
 SessionInfo Session::info()const{
-    auto st=camera_->state();return {device(),st,blocked_||!st.connected||st.network_degraded||st.generation!=generation_||st.faults!=faults_||pending()};
+    auto st=camera_->state();const bool has_pending=pending();return {device(),st,blocked_||!st.connected||st.network_degraded||st.generation!=generation_||st.faults!=faults_||has_pending,has_pending,has_pending&&!uncertain_until_};
 }
 bool Session::pending()const{
     struct stat st{};if(lstat(pending_.c_str(),&st)==0)return true;

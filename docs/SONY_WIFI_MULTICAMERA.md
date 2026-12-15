@@ -74,3 +74,62 @@ Location: existing Add Devices screen. All visible strings in English.
 3. Implement and qualify Sony SDK profile/characterization/timing contracts per camera and transport. Preserve existing USB backend unchanged.
 4. Wire approved registration UI and test backend access controls. Add IP readback only from a verified SDK or validated network source. Establish clock sync from trusted UTC, power reporting and offline deployment/reset behavior.
 5. Endurance and four-camera real-hardware eclipse rehearsal; verify files and physical timing independently.
+
+## Increment 2 — persistent diagnostic supervision
+
+Base: `8795e74b51226645a49570121fa97eafc59ae36b` (increment 1).
+
+`SonySessionSupervisor` maintains one bridge per registered MAC with independent
+operation and lifecycle locks. A cached public snapshot distinguishes connection,
+property readiness, idle state, battery, pending capture and reconciliation.
+The monitor never initiates a capture. It skips polling while an explicit
+capture owns the operation lock. An idle process crash triggers a bounded-backoff
+reconnect; native network recovery is attempted before replacing a process.
+An inherited pending capture is never automatically cleared or replayed. A
+connection failure that might mean rejected credentials enters ATTENTION rather
+than repeatedly attempting authentication. This conservative policy can require
+operator intervention after an ambiguous transient connection failure.
+
+`sony_wifi_network.probe_hotspot` reads `hostapd_cli` station association and
+`ip -j -4 neigh` on the local AP. It does not change networking or run sudo.
+The SSID is populated only for a matching associated MAC. A missing station on
+this AP does not prove global disconnection. A stale IP is last-known only.
+Missing tools, insufficient permissions or ambiguous results remain unknown.
+
+The `watch` probe is the current diagnostic owner. It maintains sessions for up
+to four cameras and prints JSONL observations. The optional capture at the end
+is a new, explicit test (never a retry), using the same open sessions. It is not
+a scheduler primitive or a production service. Example, on the separate Pi
+checkout, outside any live plan, with SonyRemoteLab closed:
+
+```bash
+./native/sony_sdk/build.sh native
+python3 -m tools.sony_sdk_probe watch 0C:80:2F:6E:FC:CF --seconds 120 --poll 2
+```
+
+First check stable READY state, battery and local association. If the SSID is
+unknown, inspect `hostapd_cli -i wlan0 status` and `hostapd_cli -i wlan0 sta
+0c:80:2f:6e:fc:cf` as the ordinary user; do not broaden privilege or run the
+whole probe as root. No credentials should be sent in diagnostic output.
+For a second idle recovery test, turn off the camera Wi-Fi after READY, restore
+it after 10 seconds, and observe recovery. Only after a stable READY state has
+returned, a separate explicit test may request a new capture on the supervised
+session at the end of the observation window:
+
+```bash
+python3 -m tools.sony_sdk_probe watch 0C:80:2F:6E:FC:CF --seconds 120 --poll 2 --capture-after 1 --yes
+```
+
+If the state is BLOCKED or ATTENTION, stop and inspect; never delete capture
+markers to force a pass. Existing credentials and the phase-1 registry layout
+are retained. Native rebuild and real network recovery remain to be verified.
+No production worker, scheduler, UI or USB driver is modified in this increment.
+
+Simulator tests (including increment 1 regressions):
+
+```bash
+./native/sony_sdk/build.sh mock
+python -m pytest -q tests/test_sony_session_supervisor.py tests/test_sony_sdk_bridge.py \
+  tests/test_camera_process_worker.py tests/test_camera_worker_runtime_identity.py \
+  tests/test_camera_service_identity_binding.py tests/test_camera_ipc_server_protocol.py
+```

@@ -67,7 +67,28 @@ class Bridge {
     Session& active(){if(!selected_)throw Failure("NOT_CONNECTED");return controller_.session(*selected_);}
     static void arity(const std::vector<std::string>& a,size_t n){if(a.size()!=n)throw Failure("INVALID_REQUEST");}
     Device find(const std::string& address){std::optional<Device> found;for(const auto& d:controller_.discover()){if(!d.auth)continue;std::string m;try{m=device_mac(d);}catch(const Failure&){continue;}if(m==address){if(found)throw Failure("AMBIGUOUS_DEVICE");found=d;}}if(!found)throw Failure("DEVICE_NOT_FOUND");return *found;}
-    std::string status(){auto s=active().info();return "{\"connected\":"+std::string(boolean(s.state.connected))+",\"blocked\":"+boolean(s.blocked)+",\"network_degraded\":"+boolean(s.state.network_degraded)+",\"generation\":"+std::to_string(s.state.generation)+",\"faults\":"+std::to_string(s.state.faults)+",\"captures\":"+std::to_string(s.state.captures)+"}";}
+    static std::string status_json(const SessionInfo& s){return "{\"connected\":"+std::string(boolean(s.state.connected))+",\"blocked\":"+boolean(s.blocked)+",\"network_degraded\":"+boolean(s.state.network_degraded)+",\"generation\":"+std::to_string(s.state.generation)+",\"faults\":"+std::to_string(s.state.faults)+",\"captures\":"+std::to_string(s.state.captures)+",\"pending_capture\":"+boolean(s.pending_capture)+",\"reconciliation_required\":"+boolean(s.reconciliation_required)+"}";}
+    std::string status(){return status_json(active().info());}
+    // One authoritative property read. No release, SET or capture is performed.
+    std::string health(){
+        const auto before=active().info();
+        bool ready=false,idle=false;
+        std::string battery="null",source="unknown";
+        if(before.state.connected&&!before.state.network_degraded){
+            auto props=active().properties();
+            std::map<std::string,U64> values;
+            for(const auto& p:props)if(p.readable)values.emplace(p.name,p.value);
+            const std::set<std::string> essential={"DriveMode","ShutterSpeed","IsoSensitivity","FileType","FocusMode","StillImageStoreDestination","S1","S2","MediaSLOT1_WritingState","MediaSLOT1_ContentsInfoListUpdateTime","RecordingMedia"};
+            ready=std::all_of(essential.begin(),essential.end(),[&](const std::string& n){return values.count(n)!=0;});
+            idle=ready&&values.at("S1")==1&&values.at("S2")==1&&values.at("MediaSLOT1_WritingState")==1;
+            auto b=values.find("BatteryRemain");if(b!=values.end()&&b->second<=100)battery=std::to_string(b->second);
+            auto l=values.find("BatteryLevel");if(l!=values.end())source=power_source(l->second);
+        }
+        const auto after=active().info();
+        if(!after.state.connected||after.state.network_degraded||before.state.generation!=after.state.generation||before.state.faults!=after.state.faults||before.state.captures!=after.state.captures){ready=false;idle=false;battery="null";source="unknown";}
+        properties_ready_=ready;
+        return "{\"session\":"+status_json(after)+",\"properties_ready\":"+boolean(ready)+",\"idle\":"+boolean(idle)+",\"power\":{\"battery_percent\":"+battery+",\"external_power\":"+quote(source)+",\"charging\":null}}";
+    }
     bool wait_properties(){const std::set<std::string> essential={"DriveMode","ShutterSpeed","IsoSensitivity","FileType","FocusMode","StillImageStoreDestination","S1","S2","MediaSLOT1_WritingState","MediaSLOT1_ContentsInfoListUpdateTime","RecordingMedia"};auto end=Clock::now()+8s;while(Clock::now()<end){if(!active().info().state.connected)return false;try{std::set<std::string> found;for(auto& p:active().properties())if(p.readable)found.insert(p.name);if(std::includes(found.begin(),found.end(),essential.begin(),essential.end()))return true;}catch(const std::exception&){}std::this_thread::sleep_for(100ms);}return false;}
 public:
     explicit Bridge(std::unique_ptr<Provider> p):lab_lock_(state_dir()+"/lab.lock",LOCK_SH),controller_(std::move(p),state_dir()+"/bridge-"+std::to_string(std::time(nullptr))+"-"+std::to_string(getpid())){}
@@ -97,6 +118,7 @@ public:
             return "{\"device\":"+device_json(d)+",\"fingerprint\":"+quote(fp)+",\"properties_ready\":"+boolean(properties_ready_)+",\"session\":"+status()+"}";
         }
         if(cmd=="status"){arity(a,1);return status();}
+        if(cmd=="health"){arity(a,1);return health();}
         if(cmd=="properties"){arity(a,1);std::string out="[";for(const auto& p:active().properties()){if(out.size()>1)out+=",";out+=property_json(p);if(out.size()>MAX_RESPONSE)throw Failure("RESPONSE_TOO_LARGE");}return out+"]";}
         if(cmd=="get"){arity(a,2);return property_json(active().read(a[1]));}
         if(cmd=="set"){arity(a,3);if(!properties_ready_)throw Failure("CAMERA_NOT_READY");auto t=active().set(a[1],number(a[2],std::numeric_limits<U64>::max()));return "{\"verified_ms\":"+std::to_string(t)+"}";}

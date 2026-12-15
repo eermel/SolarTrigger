@@ -16,7 +16,7 @@ struct Report {
     std::map<std::string,std::vector<double>> setting_samples;
     bool ok() const { return completed == requested && received == requested; }
 };
-struct SessionInfo { Device device; State state; bool blocked; };
+struct SessionInfo { Device device; State state; bool blocked; bool pending_capture; bool reconciliation_required; };
 
 // Owns all capture policy, session recovery state and orchestration. The CLI
 // merely supplies explicitly approved parameters and renders results.
