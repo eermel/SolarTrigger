@@ -177,7 +177,7 @@ def camera_operation_timeout_s(
 
     base = max(0.001, float(base_timeout_s))
 
-    if operation == "trigger_prepared" and args:
+    if operation in {"trigger_prepared", "fire_sony_diagnostic"} and args:
         estimate, count = _prepared_estimate(args[0])
         return _capture_timeout(estimate, count, base)
 

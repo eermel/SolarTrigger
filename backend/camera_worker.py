@@ -16,6 +16,8 @@ from backend.generic_worker import (
     WorkerTimeoutError,
 )
 from services.camera_service import CameraService
+from backend.sony_worker_binding import is_sony_sdk
+from services.sony_worker_service import SonyWorkerService
 
 
 class CameraWorker:
@@ -35,13 +37,11 @@ class CameraWorker:
         self._call_timeout_s = max(0.001, float(call_timeout_s))
         self._camera_entry: dict | None = None
         self._service_factory = service_factory or (
-            lambda: CameraService(
-                log_fn=log_fn,
-                clock=clock,
-                camera_identity=self._camera_entry,
-            )
+            lambda: SonyWorkerService(self._camera_entry)
+            if is_sony_sdk(self._camera_entry)
+            else CameraService(log_fn=log_fn, clock=clock, camera_identity=self._camera_entry)
         )
-        self._service: CameraService | None = None
+        self._service: CameraService | SonyWorkerService | None = None
         self._worker = GenericWorker(
             rig_id=rig_id,
             device_kind="camera",
@@ -66,12 +66,27 @@ class CameraWorker:
         self._camera_entry = dict(camera_entry)
 
     def start(self) -> None:
-        self._worker.start()
+        # Eagerly start the persistent Sony monitor even before any operator
+        # call. USB owners retain their historical lazy initialization.
+        if not is_sony_sdk(self._camera_entry):
+            self._worker.start()
+            return
+        self._ensure_service()
+        try:
+            self._worker.start()
+        except BaseException:
+            self._close_service()
+            raise
 
     def stop(self, timeout: float | None = 2.0) -> bool:
-        return self._worker.stop(timeout=timeout)
+        started = time.monotonic()
+        stopped = self._worker.stop(timeout=timeout)
+        if stopped and isinstance(self._service, SonyWorkerService):
+            remaining = max(0.0, (2.0 if timeout is None else float(timeout)) - (time.monotonic() - started))
+            return self._service.stop(remaining)
+        return stopped
 
-    def _ensure_service(self) -> CameraService:
+    def _ensure_service(self) -> CameraService | SonyWorkerService:
         if self._service is None:
             self._service = self._service_factory()
         return self._service
@@ -321,6 +336,8 @@ class CameraWorker:
     def probe_info(self) -> dict[str, Any]:
         def probe():
             service = self._ensure_service()
+            if is_sony_sdk(self._camera_entry):
+                return service.probe_info()
             wake = getattr(service, "wake_state", None)
             if callable(wake):
                 state = wake()
@@ -350,6 +367,28 @@ class CameraWorker:
             PRIORITY_DIAGNOSTIC, probe, reject_if_busy=True
         )
         return self._wait_future(future, "probe_info")
+
+    # Explicit dev-only operations. Not exposed to the runtime RPC or plan IPC.
+    def prepare_sony_diagnostic(self, count, shutter_code):
+        if not is_sony_sdk(self._camera_entry):
+            raise ValueError("Sony SDK camera required")
+        return self._call("prepare_sony_diagnostic", count, shutter_code,
+                          priority=PRIORITY_DIAGNOSTIC, reject_if_busy=False)
+
+    def fire_sony_diagnostic(self, prepared, *, deadline_ns):
+        if not is_sony_sdk(self._camera_entry):
+            raise ValueError("Sony SDK camera required")
+        if type(deadline_ns) is not int or not 0 < deadline_ns < 2**64:
+            raise ValueError("Invalid monotonic start deadline")
+        return self._call("fire_sony_diagnostic", prepared, deadline_ns=deadline_ns,
+                          worker_deadline=deadline_ns / 1e9,
+                          priority=PRIORITY_DIAGNOSTIC, reject_if_busy=False)
+
+    def discard_sony_diagnostic(self, prepared):
+        if not is_sony_sdk(self._camera_entry):
+            raise ValueError("Sony SDK camera required")
+        return self._call("discard_sony_diagnostic", prepared,
+                          priority=PRIORITY_DIAGNOSTIC, reject_if_busy=False)
 
     def test_photo(
         self,

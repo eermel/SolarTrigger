@@ -30,6 +30,8 @@ from backend.generic_worker import (
 )
 from backend.trigger_runtime import RuntimeClock
 from services.camera_service import PreparedCapture
+from backend.sony_sdk_client import SonyBridgeError
+from backend.sony_worker_binding import is_sony_sdk
 
 
 _READY_TIMEOUT_S = 10.0
@@ -101,6 +103,7 @@ def _camera_process_main(
     """Own the real CameraWorker and its hardware objects in the child."""
 
     prepared: dict[str, PreparedCapture] = {}
+    diagnostic_prepared: tuple[str, PreparedCapture] | None = None
 
     def log(message) -> None:
         _safe_send(
@@ -158,6 +161,33 @@ def _camera_process_main(
                         ),
                         target_time=getattr(result, "target_time", None),
                     )
+
+                elif operation == "prepare_sony_diagnostic":
+                    # At most one separate diagnostic token per child. A
+                    # production token cannot be fired through this path.
+                    diagnostic_prepared = None
+                    real = worker.prepare_sony_diagnostic(*args, **kwargs)
+                    token_id = secrets.token_urlsafe(24)
+                    diagnostic_prepared = (token_id, real)
+                    result = PreparedCapture(token=token_id,
+                        estimated_total_s=real.estimated_total_s,
+                        exposures_s=real.exposures_s, planned_count=real.planned_count,
+                        plugin_name=real.plugin_name)
+
+                elif operation in {"fire_sony_diagnostic", "discard_sony_diagnostic"}:
+                    token_id = getattr(args[0], "token", None) if args else None
+                    if diagnostic_prepared is None or token_id != diagnostic_prepared[0]:
+                        if operation == "discard_sony_diagnostic":
+                            result = False
+                        else:
+                            raise SonyBridgeError("STALE_PREPARATION")
+                    else:
+                        real = diagnostic_prepared[1]
+                        diagnostic_prepared = None
+                        if operation == "discard_sony_diagnostic":
+                            result = worker.discard_sony_diagnostic(real)
+                        else:
+                            result = worker.fire_sony_diagnostic(real, *args[1:], **kwargs)
 
                 elif operation == "trigger_prepared":
                     if not args:
@@ -307,6 +337,8 @@ class ProcessCameraWorker:
         self._lock = threading.RLock()
         self._generation = 0
         self._last_failure: str | None = None
+        self._sony_watchdog_stop: threading.Event | None = None
+        self._sony_watchdog: threading.Thread | None = None
         # Parent-owned state survives a killed camera child generation.
         # It contains configuration only; PHOTO commands are never replayed.
         self._runtime_init_settings: dict[str, Any] | None = None
@@ -357,8 +389,50 @@ class ProcessCameraWorker:
                 if self._process is not None:
                     self._kill_current_locked()
                 raise
+            if is_sony_sdk(self._camera_entry) and (
+                self._sony_watchdog is None or not self._sony_watchdog.is_alive()
+                or self._sony_watchdog_stop.is_set()
+            ):
+                stop = threading.Event()
+                self._sony_watchdog_stop = stop
+                self._sony_watchdog = threading.Thread(target=self._watch_sony_child,
+                    args=(stop,), name=f"sony-worker-watchdog-r{self.rig_id}", daemon=True)
+                try:
+                    self._sony_watchdog.start()
+                except BaseException:
+                    stop.set()
+                    self._started = False
+                    self._kill_current_locked()
+                    raise
+
+    def _watch_sony_child(self, stop):
+        """Restore an idle dead Sony child without requiring a portal poll.
+
+        Only restart the owner. Never resubmit the command that was lost.
+        The native bridge independently watches its parent and locks the MAC.
+        """
+        backoff = 1.0
+        while not stop.wait(backoff):
+            if not self._lock.acquire(blocking=False):
+                continue
+            try:
+                if stop.is_set() or not self._started:
+                    return
+                if self._process is not None and self._process.is_alive():
+                    backoff = 1.0
+                    continue
+                try:
+                    self._ensure_process_locked(cancel_event=stop)
+                    backoff = 1.0
+                except Exception:
+                    self._kill_current_locked()
+                    backoff = min(30.0, backoff * 2)
+            finally:
+                self._lock.release()
 
     def stop(self, timeout: float | None = 2.0) -> bool:
+        if self._sony_watchdog_stop is not None:
+            self._sony_watchdog_stop.set()
         effective_timeout = 2.0 if timeout is None else max(
             0.0, float(timeout)
         )
@@ -408,7 +482,7 @@ class ProcessCameraWorker:
             self._close_connection_locked()
             return stopped
 
-    def _ensure_process_locked(self) -> None:
+    def _ensure_process_locked(self, cancel_event=None) -> None:
         if not self._started:
             raise WorkerUnavailableError(
                 f"camera process worker for rig {self.rig_id} is stopped"
@@ -465,6 +539,9 @@ class ProcessCameraWorker:
         deadline = time.monotonic() + _READY_TIMEOUT_S
 
         while time.monotonic() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                self._kill_current_locked()
+                raise WorkerUnavailableError("camera child restart cancelled")
             if not process.is_alive():
                 self._last_failure = (
                     f"camera child exited during startup "
@@ -842,6 +919,34 @@ class ProcessCameraWorker:
             *args,
             **kwargs,
         )
+
+    # Internal development API only; not admitted by either public RPC.
+    def prepare_sony_diagnostic(self, count, shutter_code):
+        if not self._lock.acquire(blocking=False):
+            raise BusyDeviceError(f"camera worker for rig {self.rig_id} is busy")
+        try:
+            prepared = self._remote_call("prepare_sony_diagnostic", count, shutter_code)
+            prepared._process_worker_generation = self._generation
+            return prepared
+        finally:
+            self._lock.release()
+
+    def _sony_prepared_call(self, operation, prepared, **kwargs):
+        generation = getattr(prepared, "_process_worker_generation", None)
+        if type(generation) is not int:
+            raise SonyBridgeError("STALE_PREPARATION")
+        if not self._lock.acquire(blocking=False):
+            raise BusyDeviceError(f"camera worker for rig {self.rig_id} is busy")
+        try:
+            return self._remote_call(operation, prepared, _expected_generation=generation, **kwargs)
+        finally:
+            self._lock.release()
+
+    def fire_sony_diagnostic(self, prepared, *, deadline_ns):
+        return self._sony_prepared_call("fire_sony_diagnostic", prepared, deadline_ns=deadline_ns)
+
+    def discard_sony_diagnostic(self, prepared):
+        return self._sony_prepared_call("discard_sony_diagnostic", prepared)
 
     def trigger_prepared(self, prepared, *args, **kwargs):
         expected_generation = getattr(

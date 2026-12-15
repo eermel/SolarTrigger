@@ -10,6 +10,7 @@
 #include <mutex>
 #include <fstream>
 #include <stdexcept>
+#include <functional>
 namespace lab {
 using Clock = std::chrono::steady_clock;
 using Time = Clock::time_point;
@@ -44,14 +45,14 @@ public:
 std::unique_ptr<Provider> make_mock();
 std::unique_ptr<Provider> make_mock_network();
 std::unique_ptr<Provider> make_sony();
-struct Result { bool ok=false; unsigned expected=0, received=0; double first_ms=-1,last_ms=-1,ready_ms=-1,command_ms=-1; std::string status; std::vector<double> events_ms; };
+struct Result { bool ok=false; unsigned expected=0, received=0; double first_ms=-1,last_ms=-1,ready_ms=-1,command_ms=-1; std::string status; std::vector<double> events_ms; bool release_attempted=false; };
 struct Stats { double mean=0,median=0,sd=0,p95=0,p99=0,max=0; };
 struct Log { explicit Log(const std::string& path); void write(const std::string& id,const std::string& action,const std::string& message); void capture(const std::string& id,const Result& r); std::string path; private: std::mutex m; std::ofstream out, csv; };
 Property property(Camera&,const std::string&);
 U64 get(Camera&,const std::string&);
 double set_verified(Camera&,const std::string&,U64,std::chrono::milliseconds timeout=std::chrono::seconds(5));
 void prepare(Camera&,unsigned count);
-Result capture(Camera&,unsigned count,std::chrono::milliseconds timeout=std::chrono::seconds(30),std::chrono::milliseconds quiet=std::chrono::milliseconds(400));
+Result capture(Camera&,unsigned count,std::chrono::milliseconds timeout=std::chrono::seconds(30),std::chrono::milliseconds quiet=std::chrono::milliseconds(400), const std::function<void(const State&)>& admission={});
 Stats stats(std::vector<double>);
 U64 drive(unsigned count);
 std::chrono::milliseconds capture_budget(U64 shutter,unsigned count,unsigned minimum_seconds=30);

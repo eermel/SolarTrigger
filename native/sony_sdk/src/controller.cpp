@@ -21,6 +21,18 @@ const std::set<std::string> allowed={
     "BracketOrder", "LongExposureNR", "WhiteBalance", "ImageStabilizationSteadyShot",
     "SilentMode", "AFWithShutter", "ExposureStep", "RAW_FileCompressionType"
 };
+bool same_session(const State& expected, const State& actual){
+    return actual.connected && !actual.network_degraded &&
+        expected.generation==actual.generation && expected.faults==actual.faults &&
+        expected.captures==actual.captures;
+}
+void check_start_deadline(U64 deadline_ns){
+    // Linux CLOCK_MONOTONIC is the clock used by Python time.monotonic_ns().
+    timespec t{};
+    if(clock_gettime(CLOCK_MONOTONIC,&t)!=0 ||
+       static_cast<U64>(t.tv_sec)*1000000000ULL+static_cast<U64>(t.tv_nsec)>=deadline_ns)
+        throw std::runtime_error("start deadline expired");
+}
 void check_timeout(unsigned timeout){if(timeout<1||timeout>300)throw std::runtime_error("timeout range: 1..300 seconds");}
 void check_cycles(unsigned count,unsigned max){if(!count||count>max)throw std::runtime_error("cycle count out of range");}
 std::string marker_path(const std::string& id){
@@ -90,6 +102,74 @@ Result Session::take_prepared(unsigned count,unsigned timeout){
     }catch(...){blocked_=true;throw;}
 }
 Result Session::take(unsigned count,unsigned timeout){check_timeout(timeout);prepare(count);return take_prepared(count,timeout);}
+void Session::verify_diagnostic_settings(unsigned count,U64 shutter){
+    // One authoritative read; do not silently substitute an exposure or card.
+    std::map<std::string,U64> values;
+    for(const auto& p:camera_->properties())if(p.readable)values.emplace(p.name,p.value);
+    const std::map<std::string,U64> required={
+        {"DriveMode",drive(count)},{"ShutterSpeed",shutter},{"IsoSensitivity",100},
+        {"FocusMode",1},{"FileType",2},{"StillImageStoreDestination",2},
+        {"RecordingMedia",1},{"S1",1},{"S2",1},{"MediaSLOT1_WritingState",1}
+    };
+    for(const auto& [name,value]:required){
+        auto it=values.find(name);
+        if(it==values.end()||it->second!=value)throw std::runtime_error("diagnostic setting mismatch: "+name);
+    }
+}
+PreparedDiagnostic Session::prepare_diagnostic(unsigned count,U64 shutter){
+    // A prepared operation is bound to the exact SDK generation and fault
+    // counters. Never allow the legacy automatic recovery to validate a stale
+    // preparation across a disconnect/reconnect.
+    drive(count);capture_budget(shutter,count,30);
+    auto before=info();
+    if(before.blocked)throw std::runtime_error("session blocked");
+    try{
+        set("IsoSensitivity",100);
+        set("ShutterSpeed",shutter);
+        prepare(count);
+        verify_diagnostic_settings(count,shutter);
+        auto after=info();
+        if(after.blocked||!same_session(before.state,after.state))
+            throw std::runtime_error("session changed during preparation");
+        return {after.state,count,shutter};
+    }catch(...){blocked_=true;throw;}
+}
+bool Session::matches_diagnostic(const PreparedDiagnostic& plan)const{
+    const auto now=info();
+    return !now.blocked&&same_session(plan.state,now.state);
+}
+Result Session::fire_diagnostic(const PreparedDiagnostic& plan,unsigned timeout,U64 deadline_ns){
+    check_timeout(timeout);check_start_deadline(deadline_ns);
+    if(!matches_diagnostic(plan))throw std::runtime_error("stale preparation");
+    const auto budget=capture_budget(plan.shutter,plan.count,timeout);
+    bool marked=false;
+    try{
+        // Unlike the historical lab capture, the pending marker is created
+        // only after the final settings/readiness/generation checks. It is
+        // durable before release; a crash between marker and release is
+        // conservatively quarantined.
+        auto admit=[&](const State& baseline){
+            if(!same_session(plan.state,baseline)||!matches_diagnostic(plan))
+                throw std::runtime_error("stale preparation");
+            check_start_deadline(deadline_ns);
+            verify_diagnostic_settings(plan.count,plan.shutter);
+            if(!matches_diagnostic(plan))throw std::runtime_error("session changed before release");
+            check_start_deadline(deadline_ns);
+            mark_pending();marked=true;
+            uncertain_until_=Clock::now()+budget+5s;
+            if(!same_session(plan.state,camera_->state()))throw std::runtime_error("session changed before release");
+            check_start_deadline(deadline_ns);
+        };
+        auto r=capture(*camera_,plan.count,budget,400ms,admit);
+        log_.capture(device().id,r);
+        if(r.ok || (marked&&!r.release_attempted)){
+            clear_pending();uncertain_until_.reset();
+        }
+        if(!r.ok)blocked_=true;
+        return r;
+    }catch(...){blocked_=true;throw;}
+}
+
 Report Session::benchmark(unsigned count,unsigned cycles,unsigned timeout,const RunObserver& observer){
     check_cycles(cycles,1000);check_timeout(timeout);prepare(count);Report report;report.requested=count*cycles;
     auto shutter=get(*camera_,"ShutterSpeed");

@@ -13,6 +13,7 @@ from backend.camera_ipc_server import CameraIpcServer
 from backend.camera_process_worker import ProcessCameraWorker
 from backend.camera_worker import CameraWorker
 from backend.trigger_runtime import RuntimeClock
+from backend.sony_worker_binding import has_reserved_sony_identity, is_sony_sdk, sony_binding_mac
 
 
 @dataclass(frozen=True)
@@ -162,6 +163,16 @@ class CameraWorkerRuntime:
         """
 
         desired_entries = self._eligible_camera_entries(config)
+        # Validate before stopping any owner, including aliases of the same MAC.
+        sony_macs = set()
+        for entry in desired_entries.values():
+            if has_reserved_sony_identity(entry) and not is_sony_sdk(entry):
+                raise ValueError("Sony SDK identity requires sony_sdk backend")
+            if is_sony_sdk(entry):
+                mac = sony_binding_mac(entry)
+                if mac in sony_macs:
+                    raise ValueError("duplicate Sony SDK camera MAC")
+                sony_macs.add(mac)
         desired = set(desired_entries)
 
         with self._lock:
@@ -395,6 +406,12 @@ class CameraWorkerRuntime:
                         "camera worker unavailable for RIG(s): "
                         + ", ".join(str(rig_id) for rig_id in sorted(missing))
                     )
+
+            # The SDK transport has no characterized production timing
+            # contract yet. Never grant a Trigger lease on it (including a
+            # mixed lease), and never borrow a USB profile by model name.
+            if any(is_sony_sdk(self._camera_entries.get(rig_id)) for rig_id in allowed):
+                raise RuntimeError("SONY_WIFI_PROFILE_REQUIRED")
 
             # Keep runtime-side ownership authoritative as well as the IPC
             # server's ownership. During close_ipc_session(), revoke_session()

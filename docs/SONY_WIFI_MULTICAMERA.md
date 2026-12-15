@@ -130,3 +130,41 @@ python -m pytest -q tests/test_sony_session_supervisor.py tests/test_sony_sdk_br
   tests/test_camera_process_worker.py tests/test_camera_worker_runtime_identity.py \
   tests/test_camera_service_identity_binding.py tests/test_camera_ipc_server_protocol.py
 ```
+
+### Phase 3B — worker integration and guarded diagnostic captures
+
+An explicit `sony_sdk` camera binding selects the Sony worker service in the
+existing per-RIG process worker. Each reconciled Sony owner starts its own
+session monitor and bridge. Duplicate MAC bindings and reserved Sony identities
+routed to gphoto are rejected. An idle dead Sony child is restarted with bounded
+backoff; no failed capture is replayed. A USB-only IPC scope remains available.
+The current runtime still needs to be reconciled by its caller; this increment
+does not add a separate boot daemon or modify the UI.
+
+Production capture and plan IPC for Sony Wi-Fi remain intentionally blocked
+(`SONY_WIFI_PROFILE_REQUIRED`) until transport-specific characterization,
+exposure settings and timing contracts are implemented and qualified. The
+private worker diagnostic route is not exposed as a production IPC operation.
+It prepares explicit RAW/card/MF/ISO100/drive/shutter settings and validates a
+single-use token against process and native session generations, counters,
+settings and a monotonic admission deadline. A durable pending marker prevents
+replay after ambiguous release. The diagnostic still uses the lab quiet period;
+it does not establish a physical shutter timing guarantee. Settings are not
+restored. No capture is initiated by the supervisor itself.
+
+On the separate Pi development checkout, with other owners closed:
+
+```bash
+python3 -m tools.sony_worker_probe 0C:80:2F:6E:FC:CF --seconds 30 --poll 2
+```
+
+Only after readiness is confirmed, explicitly approve a new diagnostic capture:
+
+```bash
+python3 -m tools.sony_worker_probe 0C:80:2F:6E:FC:CF --seconds 30 --poll 2 --capture-after 1 --shutter 1/125 --yes
+```
+
+The shutter fraction must match a supported SDK value; unsupported values are
+rejected, not rounded. Verify the RAW on the card separately. Do not clear
+pending markers merely to obtain a passing test. Real multi-camera qualification,
+production profile integration and native timing remain outstanding.

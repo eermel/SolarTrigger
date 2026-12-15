@@ -55,7 +55,7 @@ std::string device_mac(const Device& d){auto i=d.id.rfind('/');if(!d.auth||i==st
 std::string ip_json(const std::string& ip){in_addr addr{};return inet_pton(AF_INET,ip.c_str(),&addr)==1 && addr.s_addr!=0 ? quote(ip):"null";}
 std::string device_json(const Device& d){auto m=device_mac(d);return "{\"mac_address\":"+quote(m)+",\"model\":"+quote(d.model)+",\"transport\":\"wifi\",\"backend\":\"sony_sdk\",\"device_id\":"+quote("sony:"+m)+",\"ip_address\":"+ip_json(d.ip_address)+"}";}
 std::string property_json(const Property& p){std::ostringstream o;o<<"{\"name\":"<<quote(p.name)<<",\"value\":"<<p.value<<",\"readable\":"<<boolean(p.readable)<<",\"writable\":"<<boolean(p.writable)<<",\"text\":"<<quote(p.text)<<",\"choices\":[";bool first=true;for(auto v:p.choices){if(!first)o<<',';first=false;o<<v;}o<<"]}";return o.str();}
-std::string result_json(const Result& r){std::ostringstream o;o<<std::setprecision(12)<<"{\"ok\":"<<boolean(r.ok)<<",\"expected\":"<<r.expected<<",\"received\":"<<r.received<<",\"status\":"<<quote(r.status)<<",\"command_ms\":"<<r.command_ms<<",\"first_ms\":"<<r.first_ms<<",\"last_ms\":"<<r.last_ms<<",\"ready_ms\":"<<r.ready_ms<<",\"events_ms\":[";bool first=true;for(auto v:r.events_ms){if(!first)o<<',';first=false;o<<v;}o<<"]}";return o.str();}
+std::string result_json(const Result& r){std::ostringstream o;o<<std::setprecision(12)<<"{\"ok\":"<<boolean(r.ok)<<",\"expected\":"<<r.expected<<",\"received\":"<<r.received<<",\"status\":"<<quote(r.status)<<",\"command_ms\":"<<r.command_ms<<",\"first_ms\":"<<r.first_ms<<",\"last_ms\":"<<r.last_ms<<",\"ready_ms\":"<<r.ready_ms<<",\"release_attempted\":"<<boolean(r.release_attempted)<<",\"events_ms\":[";bool first=true;for(auto v:r.events_ms){if(!first)o<<',';first=false;o<<v;}o<<"]}";return o.str();}
 void credentials_valid(const Credentials& c,bool require_fp){if(c.user.empty()||c.password.empty()||c.user.size()>1024||c.password.size()>1024||c.user.find_first_of("\r\n")!=std::string::npos||c.password.find_first_of("\r\n")!=std::string::npos||(require_fp&&(c.fingerprint.empty()||c.fingerprint.size()>128)))throw Failure("INVALID_CREDENTIALS");}
 class Bridge {
     // Lock ordering is common lab lock -> per-MAC lock -> SDK session.
@@ -66,6 +66,8 @@ class Bridge {
     std::optional<size_t> selected_;
     bool connection_attempted_=false;
     bool properties_ready_=false;
+    std::optional<PreparedDiagnostic> prepared_;
+    U64 preparation_id_=0;
     U64 ip_generation_=0, ip_faults_=0;
     bool ip_valid_=false;
     Session& active(){if(!selected_)throw Failure("NOT_CONNECTED");return controller_.session(*selected_);}
@@ -131,10 +133,33 @@ public:
         if(cmd=="health"){arity(a,1);return health();}
         if(cmd=="properties"){arity(a,1);std::string out="[";for(const auto& p:active().properties()){if(out.size()>1)out+=",";out+=property_json(p);if(out.size()>MAX_RESPONSE)throw Failure("RESPONSE_TOO_LARGE");}return out+"]";}
         if(cmd=="get"){arity(a,2);return property_json(active().read(a[1]));}
-        if(cmd=="set"){arity(a,3);if(!properties_ready_)throw Failure("CAMERA_NOT_READY");auto t=active().set(a[1],number(a[2],std::numeric_limits<U64>::max()));return "{\"verified_ms\":"+std::to_string(t)+"}";}
-        if(cmd=="capture"){arity(a,3);if(!properties_ready_)throw Failure("CAMERA_NOT_READY");auto n=number(a[1],9);if(n!=1&&n!=3&&n!=5&&n!=9)throw Failure("INVALID_REQUEST");auto timeout=number(a[2],300);if(!timeout)throw Failure("INVALID_REQUEST");return result_json(active().take(static_cast<unsigned>(n),static_cast<unsigned>(timeout)));}
+        if(cmd=="set"){arity(a,3);prepared_.reset();if(!properties_ready_)throw Failure("CAMERA_NOT_READY");auto t=active().set(a[1],number(a[2],std::numeric_limits<U64>::max()));return "{\"verified_ms\":"+std::to_string(t)+"}";}
+        if(cmd=="capture"){arity(a,3);prepared_.reset();if(!properties_ready_)throw Failure("CAMERA_NOT_READY");auto n=number(a[1],9);if(n!=1&&n!=3&&n!=5&&n!=9)throw Failure("INVALID_REQUEST");auto timeout=number(a[2],300);if(!timeout)throw Failure("INVALID_REQUEST");return result_json(active().take(static_cast<unsigned>(n),static_cast<unsigned>(timeout)));}
+        if(cmd=="prepare_diagnostic"){
+            arity(a,3);prepared_.reset();
+            if(!properties_ready_)throw Failure("CAMERA_NOT_READY");
+            auto n=number(a[1],9);if(n!=1&&n!=3&&n!=5&&n!=9)throw Failure("INVALID_REQUEST");
+            auto shutter=number(a[2],0xffffffffULL);
+            if(preparation_id_==std::numeric_limits<U64>::max())throw Failure("SDK_OPERATION_FAILED");
+            prepared_=active().prepare_diagnostic(static_cast<unsigned>(n),shutter);
+            ++preparation_id_;
+            const auto& st=prepared_->state;
+            return "{\"token\":"+std::to_string(preparation_id_)+",\"generation\":"+std::to_string(st.generation)+",\"faults\":"+std::to_string(st.faults)+",\"captures\":"+std::to_string(st.captures)+"}";
+        }
+        if(cmd=="fire_diagnostic"){
+            arity(a,4);auto token=number(a[1],std::numeric_limits<U64>::max());
+            if(!prepared_||token!=preparation_id_)throw Failure("STALE_PREPARATION");
+            auto plan=*prepared_;prepared_.reset(); // consume before any admission attempt
+            auto timeout=number(a[2],300);if(!timeout)throw Failure("INVALID_REQUEST");
+            auto deadline=number(a[3],std::numeric_limits<U64>::max());
+            timespec now{};
+            if(clock_gettime(CLOCK_MONOTONIC,&now)!=0||static_cast<U64>(now.tv_sec)*1000000000ULL+static_cast<U64>(now.tv_nsec)>=deadline)throw Failure("EXPIRED");
+            if(!active().matches_diagnostic(plan))throw Failure("STALE_PREPARATION");
+            return result_json(active().fire_diagnostic(plan,static_cast<unsigned>(timeout),deadline));
+        }
+        if(cmd=="discard_diagnostic"){arity(a,2);auto token=number(a[1],std::numeric_limits<U64>::max());if(prepared_&&token==preparation_id_)prepared_.reset();return "null";}
         if(cmd=="power"){arity(a,1);return "{\"status\":"+quote(active().power())+"}";}
-        if(cmd=="recover_auto"){arity(a,1);active().recover_auto();return status();}
+        if(cmd=="recover_auto"){arity(a,1);prepared_.reset();active().recover_auto();return status();}
         if(cmd=="quit"){arity(a,1);return "null";}
         throw Failure("UNKNOWN_OPERATION");
     }

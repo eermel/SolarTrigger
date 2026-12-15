@@ -222,6 +222,9 @@ class CameraService:
         return self.camera is not None and self.plugin is not None
 
     def connect(self):
+        from backend.sony_worker_binding import has_reserved_sony_identity, is_sony_sdk
+        if is_sony_sdk(self.camera_identity) or has_reserved_sony_identity(self.camera_identity):
+            raise RuntimeError("Sony SDK camera must use its dedicated worker service")
         if self.connected:
             return self.plugin
 

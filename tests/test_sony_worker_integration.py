@@ -1,0 +1,285 @@
+"""Mock SDK through the real per-RIG process, thread, service and native bridge."""
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+import os
+from pathlib import Path
+import signal
+import time
+
+import pytest
+
+from backend.camera_process_worker import ProcessCameraWorker, _camera_process_main
+from backend.camera_worker_runtime import CameraWorkerRuntime
+from backend.generic_worker import WorkerUnavailableError, BusyDeviceError, ExpiredJobError
+from backend.sony_camera_registry import SonyCameraRegistry
+from backend.sony_sdk_client import SonySdkClient, SonyBridgeError
+from backend.sony_session_supervisor import SonySessionSupervisor
+from services.camera_service import CameraService
+from tools.sony_worker_probe import shutter_code
+
+BINARY = Path(__file__).resolve().parents[1] / "native/sony_sdk/build-mock/sony-sdk-bridge"
+MACS = [f"02:00:00:00:00:{i:02X}" for i in range(1, 5)]
+SHUTTER = shutter_code("1/125")
+
+
+def until(fn, timeout=16):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            if fn():
+                return
+        except BusyDeviceError:
+            pass
+        time.sleep(.05)
+    assert fn(), "condition did not become true"
+
+
+def _mock_factory():
+    return SonyCameraRegistry(Path(os.environ["TEST_SONY_REGISTRY"]),
+                              partial(SonySdkClient, BINARY, allow_mock=True))
+
+
+def _mock_process_main(conn, rig_id, camera_entry, clock_spec, call_timeout_s):
+    # Spawn-safe, test-only injection. No production config/environment switch
+    # can select the simulator in the normal worker.
+    if camera_entry.get("backend") == "sony_sdk":
+        import services.sony_worker_service as svc
+        svc.SonyCameraRegistry = _mock_factory
+        _camera_process_main(conn, rig_id, camera_entry, clock_spec, call_timeout_s)
+        return
+    # The USB path remains the existing process contract. This test double
+    # does not pretend to exercise real libgphoto hardware.
+    conn.send({"kind": "ready"})
+    while True:
+        request = conn.recv()
+        if request["operation"] == "__stop__":
+            return
+        if request["operation"] == "read_info":
+            conn.send({"kind": "result", "value": {"model": "USB TEST", "battery": 50}})
+        else:
+            conn.send({"kind": "result", "value": {"ok": True}})
+
+
+def _worker_factory(**kwargs):
+    return ProcessCameraWorker(**kwargs, process_target=_mock_process_main)
+
+
+def config(profiles):
+    return {"rigs": [{"rig_id": n, "enabled": False, "devices": {"camera": profile}}
+                     for n, profile in enumerate(profiles, 1)]}
+
+
+@pytest.fixture
+def registry(tmp_path, monkeypatch):
+    if not BINARY.exists():
+        pytest.skip("Build the mock bridge first")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TEST_SONY_REGISTRY", str(tmp_path / "state"))
+    return _mock_factory()
+
+
+def register(registry, mac):
+    return registry.register(mac, mac, "test-user", "test-password")
+
+
+def ready(worker):
+    return worker.read_info().get("connected") is True
+
+
+def test_native_guarded_prepare_single_use_and_exact_settings(registry):
+    register(registry, MACS[0])
+    with registry.open_registered(MACS[0]) as client:
+        client.call("set", "IsoSensitivity", 200)
+        token = client.call("prepare_diagnostic", 1, SHUTTER)
+        assert client.call("status")["captures"] == 0
+        assert client.call("get", "IsoSensitivity")["value"] == 100
+        assert client.call("get", "ShutterSpeed")["value"] == SHUTTER
+        result = client.call("fire_diagnostic", token["token"], 30,
+                             time.monotonic_ns() + 5_000_000_000)
+        assert result["ok"] and result["received"] == 1 and result["release_attempted"]
+        with pytest.raises(SonyBridgeError, match="STALE_PREPARATION"):
+            client.call("fire_diagnostic", token["token"], 30, time.monotonic_ns() + 5_000_000_000)
+        assert client.call("status")["captures"] == 1
+
+
+def test_native_stale_after_setting_and_expired_during_admission(registry):
+    register(registry, MACS[0])
+    with registry.open_registered(MACS[0]) as client:
+        token = client.call("prepare_diagnostic", 1, SHUTTER)
+        client.call("set", "IsoSensitivity", 200)
+        with pytest.raises(SonyBridgeError, match="STALE_PREPARATION"):
+            client.call("fire_diagnostic", token["token"], 30, time.monotonic_ns() + 5_000_000_000)
+        token = client.call("prepare_diagnostic", 1, SHUTTER)
+        with pytest.raises(SonyBridgeError, match="EXPIRED"):
+            client.call("fire_diagnostic", token["token"], 30, time.monotonic_ns() - 1)
+        token = client.call("prepare_diagnostic", 1, SHUTTER)
+        # Expires within the existing native pre-release quiet period.
+        try:
+            result = client.call("fire_diagnostic", token["token"], 30, time.monotonic_ns() + 100_000_000)
+        except SonyBridgeError as exc:
+            assert exc.code == "EXPIRED"
+        else:
+            assert not result["ok"] and not result["release_attempted"]
+        state = client.call("status")
+        assert state["captures"] == 0 and not state["pending_capture"]
+
+
+def test_supervisor_token_invalidated_on_generation_change(registry):
+    register(registry, MACS[0])
+    owner = SonySessionSupervisor(registry, MACS[0], poll_s=.05)
+    owner.tick()
+    assert owner.snapshot()["state"] == "READY"
+    try:
+        token = owner.prepare_diagnostic(1, SHUTTER)
+        # Simulate the health observation of an internal SDK reconnect (same
+        # process/epoch, different generation), then a later READY observation.
+        view = owner.snapshot()
+        session = view["session"]
+        session["generation"] += 1
+        owner._publish("READY", observed=True, session=session)
+        with pytest.raises(SonyBridgeError, match="STALE_PREPARATION"):
+            owner.fire_diagnostic(token, deadline_ns=time.monotonic_ns() + 5_000_000_000)
+        assert owner._client.call("status")["captures"] == 0
+    finally:
+        assert owner.stop()
+
+
+def test_four_real_worker_processes_and_native_crash_isolation(registry):
+    profiles = [register(registry, mac) for mac in MACS]
+    runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None)
+    try:
+        runtime.reconcile(config(profiles))
+        workers = [runtime.get_for_rig(i) for i in range(1, 5)]
+        until(lambda: all(ready(w) for w in workers))
+        assert [w.read_info()["sony"]["ip_address"] for w in workers] == [f"192.0.2.{i}" for i in range(1, 5)]
+        with pytest.raises(RuntimeError, match="SONY_WIFI_PROFILE_REQUIRED"):
+            runtime.open_ipc_session()
+        with pytest.raises(RuntimeError, match="SONY_WIFI_PROFILE_REQUIRED"):
+            workers[0].preflight({})
+        with pytest.raises(RuntimeError, match="SONY_WIFI_PROFILE_REQUIRED"):
+            workers[0].execute_photo({"shutter": "1/125"})
+        # Prepare before killing the process; no stale request may cause a
+        # replacement process to fire, even though its native counters reset.
+        token = workers[0].prepare_sony_diagnostic(1, SHUTTER)
+        previous = workers[0].generation
+        pids = [w._process.pid for w in workers]
+        os.kill(pids[0], signal.SIGKILL)
+        until(lambda: workers[0].generation > previous)  # no read_info to cause respawn
+        until(lambda: ready(workers[0]))
+        assert [w._process.pid for w in workers[1:]] == pids[1:]
+        with pytest.raises(WorkerUnavailableError, match="previous"):
+            workers[0].fire_sony_diagnostic(token, deadline_ns=time.monotonic_ns() + 5_000_000_000)
+        assert workers[0].read_info()["sony"]["session"]["captures"] == 0
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            jobs = [pool.submit(w.prepare_sony_diagnostic, n, SHUTTER)
+                    for w, n in zip(workers, (1, 3, 5, 9))]
+            tokens = [j.result(timeout=30) for j in jobs]
+            deadline = time.monotonic_ns() + 10_000_000_000
+            jobs = [pool.submit(w.fire_sony_diagnostic, t, deadline_ns=deadline) for w, t in zip(workers, tokens)]
+            results = [j.result(timeout=30) for j in jobs]
+        assert [r["received"] for r in results] == [1, 3, 5, 9]
+        assert all(r["ok"] and r["release_attempted"] for r in results)
+        with pytest.raises(RuntimeError, match="STALE_PREPARATION"):
+            workers[0].fire_sony_diagnostic(tokens[0], deadline_ns=time.monotonic_ns() + 5_000_000_000)
+        # Explicit shutdown should disable the watchdog, not respawn children.
+        runtime.shutdown()
+        time.sleep(1.2)
+        assert all(not w.running for w in workers)
+    finally:
+        runtime.shutdown()
+
+
+def test_mixed_usb_and_sony_scope_and_duplicate_rejection(registry):
+    sony = register(registry, MACS[0])
+    usb = {"backend": "gphoto2", "serial": "USB-TEST", "model": "USB TEST"}
+    runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None)
+    try:
+        runtime.reconcile(config([sony, usb]))
+        worker = runtime.get_for_rig(1)
+        until(lambda: ready(worker))
+        assert runtime.get_for_rig(2).read_info()["model"] == "USB TEST"
+        with pytest.raises(ValueError, match="duplicate Sony"):
+            runtime.reconcile(config([sony, dict(sony, mac_address=MACS[0].lower())]))
+        assert runtime.get_for_rig(1) is worker
+        with pytest.raises(ValueError, match="requires sony_sdk backend"):
+            runtime.reconcile(config([dict(sony, backend="profile-sony-a7v"), usb]))
+        with pytest.raises(RuntimeError, match="SONY_WIFI_PROFILE_REQUIRED"):
+            runtime.open_ipc_session([1, 2])
+        lease = runtime.open_ipc_session([2])
+        runtime.close_ipc_session(lease.session_id)
+        # A USB-only lease must not disrupt an independent Sony owner.
+        assert runtime.get_for_rig(1) is worker and ready(worker)
+    finally:
+        runtime.shutdown()
+
+
+def test_direct_usb_service_refuses_sony_binding(registry):
+    profile = register(registry, MACS[0])
+    def forbidden():
+        pytest.fail("USB fallback opened")
+    for entry in (profile, dict(profile, backend="profile-sony-a7v")):
+        service = CameraService(camera_identity=entry, camera_factory=forbidden)
+        with pytest.raises(RuntimeError, match="dedicated worker"):
+            service.connect()
+
+
+def test_missing_registration_does_not_prevent_other_worker(registry):
+    profile = register(registry, MACS[0])
+    missing = dict(profile, mac_address=MACS[1], device_id="sony:" + MACS[1])
+    runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None)
+    try:
+        runtime.reconcile(config([missing, profile]))
+        worker = runtime.get_for_rig(1)
+        until(lambda: worker.read_info()["sony"]["state"] == "ATTENTION")
+        assert worker.read_info()["sony"]["error"] == "NOT_REGISTERED"
+        until(lambda: ready(runtime.get_for_rig(2)))
+        with pytest.raises(RuntimeError, match="CAMERA_NOT_READY"):
+            worker.probe_info()
+    finally:
+        runtime.shutdown()
+
+
+def test_guarded_capture_bridge_death_retains_pending_marker(registry, tmp_path):
+    register(registry, MACS[0])
+    owner = SonySessionSupervisor(registry, MACS[0], poll_s=.05, retry_s=.05, max_retry_s=.2).start()
+    try:
+        until(lambda: owner.snapshot()["state"] == "READY")
+        token = owner.prepare_diagnostic(9, SHUTTER)
+        pid = owner._client.pid
+        marker = tmp_path / ".sony-remote-lab" / ("pending-" + "SIM/IP/020000000001".encode().hex())
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(owner.fire_diagnostic, token, deadline_ns=time.monotonic_ns() + 5_000_000_000)
+            until(marker.exists)
+            os.kill(pid, signal.SIGKILL)
+            with pytest.raises(SonyBridgeError, match="BRIDGE_OUTCOME_UNKNOWN"):
+                job.result(timeout=10)
+        until(lambda: owner.snapshot()["state"] == "BLOCKED")
+        view = owner.snapshot()
+        assert view["session"]["reconciliation_required"] and marker.exists()
+        assert view["session"]["captures"] == 0
+        assert view["last_capture_outcome"] == "UNCERTAIN"
+        with pytest.raises(SonyBridgeError, match="STALE_PREPARATION"):
+            owner.fire_diagnostic(token, deadline_ns=time.monotonic_ns() + 5_000_000_000)
+    finally:
+        assert owner.stop()
+
+
+def test_process_token_expired_and_discarded_no_release(registry):
+    profile = register(registry, MACS[0])
+    runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None)
+    try:
+        runtime.reconcile(config([profile]))
+        worker = runtime.get_for_rig(1)
+        until(lambda: ready(worker))
+        expired = worker.prepare_sony_diagnostic(1, SHUTTER)
+        with pytest.raises(ExpiredJobError):
+            worker.fire_sony_diagnostic(expired, deadline_ns=time.monotonic_ns() - 1)
+        with pytest.raises(RuntimeError, match="STALE_PREPARATION"):
+            worker.fire_sony_diagnostic(expired, deadline_ns=time.monotonic_ns() + 5_000_000_000)
+        discarded = worker.prepare_sony_diagnostic(1, SHUTTER)
+        assert worker.discard_sony_diagnostic(discarded)
+        with pytest.raises(RuntimeError, match="STALE_PREPARATION"):
+            worker.fire_sony_diagnostic(discarded, deadline_ns=time.monotonic_ns() + 5_000_000_000)
+        assert worker.read_info()["sony"]["session"]["captures"] == 0
+    finally:
+        runtime.shutdown()

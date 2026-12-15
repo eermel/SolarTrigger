@@ -1,12 +1,13 @@
 """One persistent, supervised diagnostic SDK session per registered Sony.
 
-This component is intended to be owned by a future per-rig CameraService, not
-by Flask or the scheduler. The standalone watch tool is its current owner.
+This component is owned by the per-rig Sony worker service or an explicit
+standalone diagnostic tool, never by Flask or the scheduler.
 No capture is submitted by the monitor, and no failed capture is replayed.
 """
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import math
 from ipaddress import IPv4Address
@@ -61,12 +62,30 @@ def _health_projection(raw):
         raise SonyBridgeError("INVALID_HEALTH_RESPONSE") from None
 
 
+@dataclass(frozen=True)
+class SonyPreparedDiagnostic:
+    native_token: int
+    connection_epoch: int
+    generation: int
+    faults: int
+    captures: int
+    count: int
+    shutter: int
+
+    @property
+    def watchdog_budget_s(self):
+        numerator, denominator = self.shutter >> 16, self.shutter & 0xffff
+        total = sum(math.ldexp(numerator / denominator, ev)
+                    for ev in range(-(self.count // 2), self.count // 2 + 1))
+        return max(30.0, 2 * total + 10 + self.count) + 10.0
+
+
 class SonySessionSupervisor:
     """Monitor only while the camera is idle; one operation lock per camera.
 
-    This is still a diagnostic owner: no prepared tokens, deadline scheduling or
-    background settings restoration. An existing worker must own the eventual
-    production instance. Start/stop are explicit, not global singletons.
+    Guarded diagnostic preparations are single-use and bound to the exact
+    native session. No production timing profile or background SET restoration
+    is implied. Start/stop are explicit, not global singletons.
     """
 
     def __init__(self, registry, mac_address, *, poll_s=2.0, retry_s=3.0,
@@ -87,6 +106,7 @@ class SonySessionSupervisor:
         self._stop = threading.Event()
         self._thread = None
         self._client = None
+        self._prepared = None
         self._next_connect = 0.0
         self._backoff = self.retry_s
         self._next_recovery = 0.0
@@ -108,6 +128,13 @@ class SonySessionSupervisor:
             return view
 
     def _publish(self, state, *, error=None, clear=False, observed=False, **fields):
+        # All publishers own _op_lock (or run before the monitor starts).
+        # Invalidate even when a reconnect occurs within one SDK process.
+        if self._prepared is not None:
+            session = fields.get("session")
+            if (state != "READY" or clear or self._epoch != self._prepared.connection_epoch
+                    or (session is not None and not self._matches_prepared(self._prepared, session))):
+                self._prepared = None
         with self._view_lock:
             if clear:
                 self._view.update(session=None, properties_ready=False, idle=False, power=None, ip_address=None)
@@ -119,6 +146,7 @@ class SonySessionSupervisor:
                 self._view["observed_at_utc"] = datetime.now(timezone.utc).isoformat()
 
     def _drop(self):
+        self._prepared = None
         client, self._client = self._client, None
         if client is not None:
             client.close()
@@ -239,6 +267,7 @@ class SonySessionSupervisor:
         try:
             if self._stop.is_set() or self._client is None or self.snapshot()["state"] != "READY":
                 raise SonyBridgeError("CAMERA_NOT_READY")
+            self._prepared = None
             self._publish("CAPTURING", last_capture_outcome="IN_PROGRESS")
             try:
                 result = self._client.capture(count, timeout_s=timeout_s)
@@ -251,6 +280,98 @@ class SonySessionSupervisor:
             return result
         finally:
             self._op_lock.release()
+
+    @staticmethod
+    def _matches_prepared(prepared, session):
+        return (session is not None and session.get("connected") is True
+                and session.get("blocked") is False
+                and session.get("network_degraded") is False
+                and session.get("pending_capture") is False
+                and session.get("reconciliation_required") is False
+                and all(session.get(key) == getattr(prepared, key) for key in _SESSION_COUNTS))
+
+    def prepare_diagnostic(self, count, shutter, *, acquire_timeout_s=2.0):
+        """Set verified RAW/card/MF/ISO100/drive/shutter without releasing."""
+        if type(count) is not int or count not in (1, 3, 5, 9):
+            raise ValueError("Unsupported Sony capture count")
+        if type(shutter) is not int or not 0 < shutter <= 0xffffffff or not shutter >> 16 or not shutter & 0xffff:
+            raise ValueError("Invalid Sony shutter encoding")
+        if self._stop.is_set() or not self._op_lock.acquire(timeout=_duration(acquire_timeout_s, minimum=0.0)):
+            raise SonyBridgeError("SUPERVISOR_BUSY")
+        try:
+            self._prepared = None
+            view = self.snapshot()
+            if self._stop.is_set() or self._client is None or view["state"] != "READY":
+                raise SonyBridgeError("CAMERA_NOT_READY")
+            try:
+                raw = self._client.call("prepare_diagnostic", count, shutter, timeout_s=25.0)
+                if (not isinstance(raw, dict)
+                        or any(type(raw.get(key)) is not int or raw[key] < 0 for key in ("token", *_SESSION_COUNTS))
+                        or raw["token"] == 0):
+                    raise SonyBridgeError("INVALID_PREPARATION_RESPONSE")
+                prepared = SonyPreparedDiagnostic(raw["token"], self._epoch,
+                    raw["generation"], raw["faults"], raw["captures"], count, shutter)
+                if not self._matches_prepared(prepared, view["session"]):
+                    raise SonyBridgeError("STALE_PREPARATION")
+                self._prepared = prepared
+                return prepared
+            except SonyBridgeError as exc:
+                self._publish("VERIFYING", error=exc.code)
+                if exc.code in _TRANSPORT or exc.code == "INVALID_PREPARATION_RESPONSE":
+                    self._lost_transport(exc.code)
+                raise
+        finally:
+            self._op_lock.release()
+
+    def fire_diagnostic(self, prepared, *, deadline_ns, acquire_timeout_s=2.0):
+        """Consume exactly one preparation; native checks again before release."""
+        if type(deadline_ns) is not int or not 0 < deadline_ns < 2**64:
+            raise ValueError("Invalid monotonic start deadline")
+        remaining = max(0.0, (deadline_ns - time.monotonic_ns()) / 1e9)
+        acquire = min(_duration(acquire_timeout_s, minimum=0.0), remaining)
+        if self._stop.is_set() or not self._op_lock.acquire(timeout=acquire):
+            raise SonyBridgeError("EXPIRED" if time.monotonic_ns() >= deadline_ns else "SUPERVISOR_BUSY")
+        try:
+            if prepared is None or self._prepared is not prepared:
+                raise SonyBridgeError("STALE_PREPARATION")
+            self._prepared = None  # consume before every admission attempt
+            if time.monotonic_ns() >= deadline_ns:
+                raise SonyBridgeError("EXPIRED")
+            view = self.snapshot()
+            if (self._stop.is_set() or self._client is None or view["state"] != "READY"
+                    or prepared.connection_epoch != self._epoch
+                    or not self._matches_prepared(prepared, view["session"])):
+                raise SonyBridgeError("STALE_PREPARATION")
+            self._publish("CAPTURING", last_capture_outcome="IN_PROGRESS")
+            try:
+                result = self._client.call("fire_diagnostic", prepared.native_token, 30, deadline_ns,
+                                           timeout_s=prepared.watchdog_budget_s)
+                if (not isinstance(result, dict) or type(result.get("ok")) is not bool
+                        or type(result.get("release_attempted")) is not bool
+                        or type(result.get("expected")) is not int or result["expected"] != prepared.count
+                        or type(result.get("received")) is not int or result["received"] < 0
+                        or (result["ok"] and (not result["release_attempted"] or result["received"] != prepared.count))):
+                    raise SonyBridgeError("INVALID_CAPTURE_RESPONSE")
+            except SonyBridgeError as exc:
+                outcome = "NOT_ADMITTED" if exc.code in {"STALE_PREPARATION", "EXPIRED", "CAMERA_NOT_READY", "INVALID_REQUEST"} else "UNCERTAIN"
+                self._publish("VERIFYING", error=exc.code, last_capture_outcome=outcome)
+                if exc.code in _TRANSPORT or exc.code == "INVALID_CAPTURE_RESPONSE":
+                    self._lost_transport(exc.code)
+                raise
+            outcome = "EVENTS_OK" if result["ok"] else ("UNCERTAIN" if result["release_attempted"] else "NOT_ADMITTED")
+            self._publish("VERIFYING", last_capture_outcome=outcome)
+            return result
+        finally:
+            self._op_lock.release()
+
+    def discard_diagnostic(self, prepared):
+        # Dropping the Python token is sufficient: only this owner can submit
+        # the native token, and the next preparation supersedes it in C++.
+        with self._op_lock:
+            if prepared is None or self._prepared is not prepared:
+                return False
+            self._prepared = None
+            return True
 
     def start(self):
         """Start once; restart requires a new owner (e.g. after credential fix)."""

@@ -16,6 +16,7 @@ struct Report {
     std::map<std::string,std::vector<double>> setting_samples;
     bool ok() const { return completed == requested && received == requested; }
 };
+struct PreparedDiagnostic { State state; unsigned count; U64 shutter; };
 struct SessionInfo { Device device; State state; bool blocked; bool pending_capture; bool reconciliation_required; };
 
 // Owns all capture policy, session recovery state and orchestration. The CLI
@@ -33,6 +34,11 @@ public:
     double set(const std::string&, U64);
     void prepare(unsigned count);
     Result take(unsigned count,unsigned timeout);
+    // Experimental guarded diagnostic primitive. Not a qualified scheduler
+    // timing contract; admission checks run before any shutter command.
+    PreparedDiagnostic prepare_diagnostic(unsigned count, U64 shutter);
+    bool matches_diagnostic(const PreparedDiagnostic&) const;
+    Result fire_diagnostic(const PreparedDiagnostic&, unsigned timeout, U64 deadline_ns);
     Report benchmark(unsigned count,unsigned cycles,unsigned timeout,const RunObserver& = {});
     std::vector<double> benchmark_setting(const std::string&,U64,U64,unsigned cycles);
     Report scenario(bool validation,unsigned cycles,const RunObserver& = {});
@@ -55,6 +61,7 @@ private:
     void recover_impl(bool automatic);
     std::string pending_;
     void ensure_safe();
+    void verify_diagnostic_settings(unsigned count, U64 shutter);
     Result take_prepared(unsigned count,unsigned timeout);
     bool pending() const;
     void mark_pending();
