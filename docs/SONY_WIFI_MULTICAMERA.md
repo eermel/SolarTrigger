@@ -296,14 +296,17 @@ qualification gate is unchanged.
 
 ## Mixed single and native exposure-bracket characterization (1 EV)
 
-The autonomous System > Camera characterization retains all advertised finite
-single shutter speeds and adds representative native continuous brackets of
-3, 5, 7 and 9 frames, only when the camera advertises the matching DriveMode
-and the entire predicted shutter grid. It selects fast, intermediate and
-long centers (up to 8 s on the slowest view), with three repetitions per cell
-and a 500 physical-photo cap. A full A7 V capability set from the first
-hardware run yields 165 single photos plus 261 bracket photos (426 total).
-Counts in the UI refer to physical photos, not trigger operations.
+The autonomous System > Camera characterization uses six representative
+single exposures (1/8000, 1/500, 1/30, 1/4, 1 and 8 seconds, or nearest
+advertised exposure within that range). It adds native continuous 1-EV
+brackets of 3, 5, 7 and 9 frames, only when the camera advertises the
+matching DriveMode and the entire predicted shutter grid. It selects the
+fastest and slowest eligible centers per size, plus a partial-phase BRK3
+center near 1/500. Three repetitions per cell give a maximum of
+18 single photos plus 153 bracket photos (171 total), fewer if choices
+are limited or centers coincide. Counts refer to physical photos.
+The old exhaustive measurement grid is reconstructed only for validation
+of an existing legacy reference; it is not used to acquire a new profile.
 
 Set the camera to Single Shooting before starting (the SDK must advertise
 writable shutter speed and ISO 100). A mixed run may finish in bracket mode.
@@ -337,7 +340,7 @@ model already has a reference. **Re-characterize reference** explicitly
 repeats the complete measurement campaign. The runtime, not the browser,
 resolves the reference, enforces exclusive camera ownership and chooses
 the test cells. The check compares the exact advertised measurement grid
-against the profile; differences require full characterization. It tests
+against the profile (including reconstructing the legacy exhaustive grid for old references); differences require full characterization. It tests
 one single exposure and one native bracket of every supported measured
 size, using a fast center near 1/500 s for 3/5 frames and the longest
 eclipse center near an 8 s maximum for 7/9 frames. For the A7 V this is

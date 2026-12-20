@@ -154,11 +154,11 @@ def measure_cell(client, shutter, iso, aperture, frames=1, *, expected_session=N
     return sample
 
 
-def advertised_characterization_plan(raw):
-    """All finite singles plus representative advertised 1-EV brackets.
+def advertised_characterization_plan(raw, *, exhaustive=False):
+    """Compact eclipse measurement grid, 3 repeats and at most 171 photos.
 
-    Exercise the fastest usable center, 1/500 s, 1/30 s and the slowest
-    center covering up to 8 s. Never extrapolate per-cell budgets.
+    The legacy exhaustive grid is only reconstructed for validation of an
+    existing measured reference, never for a new autonomous campaign.
     """
     names = {'ShutterSpeed', 'IsoSensitivity', 'FNumber', 'DriveMode', 'FileType',
              'ShutterType', 'ExposureProgramMode', 'FocusMode', 'StillImageStoreDestination'}
@@ -181,9 +181,24 @@ def advertised_characterization_plan(raw):
         if seconds <= 30:
             fraction = Fraction(code >> 16, code & 65535)
             codes[fraction] = min(code, codes.get(fraction, code))
-    if not codes or len(codes) * 3 > 500:
-        raise ValueError('Unsupported number of finite shutter choices')
-    cells = [(codes[s], 100, 0) for s in sorted(codes)]
+    if not codes:
+        raise ValueError('No finite shutter choices')
+    if exhaustive:
+        if len(codes) * 3 > MAX_PHOTOS:
+            raise ValueError('Unsupported number of finite shutter choices')
+        single_speeds = sorted(codes)
+    else:
+        # Six anchors cover partial-phase, fast contacts and long totality.
+        # Deduplicate nearby selections on cameras advertising fewer speeds.
+        in_range = sorted(s for s in codes if Fraction(1, 8000) <= s <= 8)
+        if not in_range:
+            raise ValueError('No shutter choices in eclipse range')
+        single_speeds = sorted({
+            min(in_range, key=lambda s: (abs(math.log2(float(s / target))), s))
+            for target in (Fraction(1, 8000), Fraction(1, 500), Fraction(1, 30),
+                           Fraction(1, 4), Fraction(1), Fraction(8))
+        })
+    cells = [(codes[s], 100, 0) for s in single_speeds]
     mode = capabilities.get('DriveMode', {})
     advertised = mode.get('choices', []) if mode.get('readable') is True and mode.get('writable') is True else []
     # Match the entire predicted bracket grid with the actual advertised
@@ -198,15 +213,18 @@ def advertised_characterization_plan(raw):
                 views = bracket_views(codes[center], frames)
             except ValueError:
                 continue
-            if all(view in seconds for view in views):
+            if all(view in seconds for view in views) and (exhaustive or min(views) >= 1/8000):
                 possible.append(center)
         if not possible:
             continue
         selected = {possible[0], possible[-1]}
-        for target in (1/500, 1/30):
-            selected.add(min(possible, key=lambda center: abs(math.log2(float(center)/target))))
+        # BRK3 is the primary partial-phase operation. Other sizes retain
+        # only their extreme centers; the legacy grid used two extra centers.
+        targets = (1/500, 1/30) if exhaustive else (1/500,) if frames == 3 else ()
+        for target in targets:
+            selected.add(min(possible, key=lambda center: (abs(math.log2(float(center)/target)), center)))
         cells.extend((codes[center], 100, 0, frames) for center in sorted(selected))
-    if sum(cell_frames(cell) for cell in cells) * 3 > MAX_PHOTOS:
+    if sum(cell_frames(cell) for cell in cells) * 3 > (MAX_PHOTOS if exhaustive else 171):
         raise ValueError('Too many planned physical photos')
     return {'cells': cells, 'capabilities': capabilities, 'repeats': 3}
 
@@ -361,7 +379,7 @@ def _cell_key(cell):
     return (Fraction(shutter >> 16, shutter & 65535), iso, aperture, cell_frames(cell))
 
 
-def validation_plan(profile, live_cells):
+def validation_plan(profile, live_cells, *, live_capabilities=None):
     """Representative check: single plus every supported bracket size (25 for A7 V).
 
     A check of measured per-cell budgets, not a scheduler qualification.
@@ -370,6 +388,15 @@ def validation_plan(profile, live_cells):
     refs = {_cell_key((c['shutter'], c['iso'], c['aperture'], c.get('frames', 1))): c
             for c in profile['cells']}
     live = {_cell_key(c): c for c in live_cells}
+    if set(refs) != set(live) and live_capabilities:
+        # Existing exhaustive references remain usable if their complete old
+        # measurement grid can still be reconstructed from current SDK data.
+        try:
+            raw = [dict(props, name=name) for name, props in live_capabilities.items()]
+            legacy = advertised_characterization_plan(raw, exhaustive=True)
+            live = {_cell_key(c): c for c in legacy['cells']}
+        except (ValueError, KeyError, TypeError):
+            pass
     if set(refs) != set(live):
         raise ValueError('REFERENCE_CAPABILITIES_CHANGED')
     sizes = {key[3] for key in live}

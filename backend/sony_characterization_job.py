@@ -77,14 +77,15 @@ class SonyCharacterizationJob(CharacterizationJob):
                 profile = load_candidate(entry['mac_address'], entry['model'], self.directory)
                 if settings is not None and profile.get('initialization_settings') != settings:
                     raise RuntimeError('REFERENCE_INITIALIZATION_CHANGED')
-                cells = [cell for cell, _ in validation_plan(profile, plan['cells'])]
+                cells = [cell for cell, _ in validation_plan(profile, plan['cells'], live_capabilities=plan.get('capabilities'))]
                 repeats = 1
                 self.log('Checking shared model reference on this physical camera')
             else:
                 cells, repeats = plan['cells'], plan['repeats']
             count = sum(cell_frames(cell) for cell in cells) * repeats
             singles = sum(cell_frames(cell) == 1 for cell in cells) * repeats
-            self.log(f'Singles: {singles}; native 1-EV brackets: {len(cells)*repeats - singles}')
+            bracket_count = len(cells)*repeats - singles
+            self.log(f'Single photos: {singles}; native 1-EV bracket operations: {bracket_count} ({count-singles} photos)')
             self.log(f"{entry['model']} Wi-Fi: {count} RAW captures, ISO 100, fixed aperture")
             if not self.ask(f'{count} real RAW captures will be recorded on the card. '
                             'Set the desired fixed aperture; settings will change. Start?', kind='start'):

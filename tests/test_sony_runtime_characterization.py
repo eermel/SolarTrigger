@@ -178,7 +178,7 @@ def test_http_sony_characterization_uses_remote_not_usb(monkeypatch):
         assert calls[-1] == ('start',{'locator':'sony:'+MAC,'replace_existing':False})
 
 
-def test_eclipse_bracket_plan_uses_advertised_modes_and_full_shutter_grid():
+def test_eclipse_bracket_plan_uses_compact_advertised_grid():
     from backend.sony_exposure_planner import SONY_SPEEDS
     from backend.sony_wifi_profile import BRACKET_DRIVE, bracket_views, cell_frames, shutter_code
     raw = [
@@ -188,11 +188,20 @@ def test_eclipse_bracket_plan_uses_advertised_modes_and_full_shutter_grid():
         {'name': 'DriveMode', 'readable': True, 'writable': True, 'choices': [1, *BRACKET_DRIVE.values()]},
     ]
     plan = advertised_characterization_plan(raw)
-    assert len([c for c in plan['cells'] if cell_frames(c) == 1]) == 55
+    singles = [c[0] for c in plan['cells'] if cell_frames(c) == 1]
+    assert singles == [shutter_code(s) for s in ('1/8000', '1/500', '1/30', '1/4', '1', '8')]
+    assert sum(cell_frames(c) == 3 for c in plan['cells']) == 3
+    for size in (5, 7, 9):
+        assert sum(cell_frames(c) == size for c in plan['cells']) == 2
     assert {cell_frames(c) for c in plan['cells']} == {1, 3, 5, 7, 9}
     for size in BRACKET_DRIVE:
         assert max(max(bracket_views(c[0], size)) for c in plan['cells'] if cell_frames(c) == size) == 8
-    assert sum(map(cell_frames, plan['cells'])) * plan['repeats'] == 426
+    assert sum(map(cell_frames, plan['cells'])) * plan['repeats'] == 171
+    legacy = advertised_characterization_plan(raw, exhaustive=True)
+    assert sum(map(cell_frames, legacy['cells'])) * legacy['repeats'] == 426
+    raw[1]['choices'] = [shutter_code(speed) for speed, _ in SONY_SPEEDS]
+    wider = advertised_characterization_plan(raw)
+    assert sum(map(cell_frames, wider['cells'])) * wider['repeats'] == 171
     raw[-1]['choices'] = [1, BRACKET_DRIVE[3]]
     assert {cell_frames(c) for c in advertised_characterization_plan(raw)['cells']} == {1, 3}
 

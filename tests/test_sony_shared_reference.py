@@ -15,14 +15,14 @@ B = '02:00:00:00:00:02'
 MODEL = 'ILCE-7M5'
 
 
-def fixture():
+def fixture(*, exhaustive=False):
     raw = [
         dict(name='IsoSensitivity', readable=True, writable=True, choices=[100]),
         dict(name='ShutterSpeed', readable=True, writable=True,
              choices=[shutter_code(s) for s, sec in SONY_SPEEDS if 1/8000 <= sec <= 30]),
         dict(name='DriveMode', readable=True, writable=True, choices=[1, *BRACKET_DRIVE.values()]),
     ]
-    plan = advertised_characterization_plan(raw)
+    plan = advertised_characterization_plan(raw, exhaustive=exhaustive)
     samples = []
     for c in plan['cells']:
         frames = cell_frames(c)
@@ -130,3 +130,12 @@ def test_runtime_reference_job_publishes_only_device_check(tmp_path):
         assert load_reference_check(profile, B, tmp_path)['status'] == 'PASS'
     finally:
         job.shutdown(timeout=5)
+
+
+def test_full_legacy_reference_remains_usable_with_compact_live_grid():
+    profile, legacy = fixture(exhaustive=True)
+    _, compact = fixture()
+    assert len(profile['cells']) > len(compact['cells'])
+    assert validation_plan(profile, compact['cells'], live_capabilities=compact['capabilities']) == validation_plan(profile, legacy['cells'])
+    with pytest.raises(ValueError, match='REFERENCE_CAPABILITIES_CHANGED'):
+        validation_plan(profile, compact['cells'])
