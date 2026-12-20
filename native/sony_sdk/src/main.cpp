@@ -145,7 +145,7 @@ public:
         else if(cmd=="caps"){arity(a,1,2);if(a.size()==2)print_property(s.read(a[1]),true);else for(auto p:s.properties())print_property(p,true);}
         else if(cmd=="get"){arity(a,2,2);print_property(s.read(a[1]),false);}
         else if(cmd=="set"){arity(a,3,3);std::cout<<"Verified readback in "<<s.set(a[1],num(a[2]))<<" ms (0 = already set)\n";}
-        else if(cmd=="prepare"){arity(a,2,2);auto n=bounded(a[1],1,9);s.prepare(n);std::cout<<"Prepared RAW/card/MF and drive "<<n<<". Exposure and shutter type otherwise unchanged.\n";}
+        else if(cmd=="prepare"){arity(a,2,2);auto n=bounded(a[1],1,9);s.prepare(n);std::cout<<"Prepared RAW/card with operator focus and drive "<<n<<". Exposure and shutter type otherwise unchanged.\n";}
         else if(cmd=="single"||cmd=="bracket"){
             unsigned n=1,timeout=30;if(cmd=="single"){arity(a,1,2);if(a.size()==2)timeout=bounded(a[1],1,300);}else{arity(a,2,3);n=bounded(a[1],3,9);if(a.size()==3)timeout=bounded(a[2],1,300);}print_result(s.take(n,timeout));
         }

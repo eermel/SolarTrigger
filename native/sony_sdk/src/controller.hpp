@@ -60,12 +60,13 @@ private:
     bool blocked_=false, closed_=false;
     std::optional<Time> uncertain_until_;
     std::string last_power_;
-    std::map<std::string,U64> eclipse_settings_;
+    std::map<std::string,U64> eclipse_settings_, lab_focus_settings_;
     std::optional<State> eclipse_session_;
     void recover_impl(bool automatic);
     std::string pending_;
     void ensure_safe();
     void verify_diagnostic_settings(const PreparedDiagnostic&);
+    std::map<std::string,U64> guard_operator_focus(std::optional<U64> expected = std::nullopt);
     Result take_prepared(unsigned count,unsigned timeout);
     bool pending() const;
     void mark_pending();

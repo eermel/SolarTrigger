@@ -31,6 +31,7 @@ public:
  virtual void set(const std::string&, U64)=0;
  // Provider-specific SDK enumerations, never inferred from a USB profile.
  virtual U64 manual_exposure_mode() const { throw std::runtime_error("manual exposure unavailable"); }
+ virtual U64 pre_af_off() const { throw std::runtime_error("SDK Pre-AF OFF enumeration unavailable"); }
  virtual U64 daylight_white_balance() const { throw std::runtime_error("daylight white balance unavailable"); }
  virtual void release(bool down)=0;
  virtual void disconnect()=0;

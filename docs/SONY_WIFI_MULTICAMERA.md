@@ -373,8 +373,12 @@ The runtime applies the chosen policy before Sony Wi-Fi characterization:
 manual exposure, electronic shutter, RAW and maximum available lossless
 compression (full-size lossless L, lossless, or uncompressed), Daylight,
 card-only, Single initially, and TimeShift Shooting OFF on supported models.
-Manual/EAF sets MF and disables AF with shutter where available; lens AF sets
-AF-S with AF at shutter. Actual per-model property availability, writability
+The operator sets the actual camera mode (MF for Manual/EAF, AF-S for Lens AF),
+and focuses before starting. Initialization verifies that choice, never changes
+FocusMode, and disables AF with shutter and Pre-AF whenever AF-S is active.
+Pre-AF OFF is resolved from the installed SDK enum. No focus command, AF trigger,
+or EAF move is scheduled. AF-S users focus using the camera AF-ON button.
+Actual per-model property availability, writability
 and final readback must pass. Long-exposure NR is disabled where accessible
 (electronic shutter may make it unavailable). The native capture plan binds
 the initialized settings and checks them before release, including AF/MF;
@@ -383,5 +387,6 @@ it cannot silently revert to MF or accept a stale session.
 Initial settings are stored in the model candidate. Legacy measurements made
 without this initialization remain readable but require re-characterization;
 a changed initialization policy is not eligible for the short budget check.
-AF-S at shutter is a preliminary operational policy; AF timing must be measured
-on the real lens, and production scheduling/admission remains separately blocked.
+The focus position is operator-owned. The SET/PHOTO preparation and release
+verify the guarded mode and inhibit automatic refocus; they never adjust focus.
+Production scheduling/admission remains separately blocked.

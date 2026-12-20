@@ -18,6 +18,7 @@ class Fault final:public Camera {
 public:
  bool up_attempted=false,down_attempted=false,force_generation_change=false,change_on_property_read=false;
  Fault(std::shared_ptr<Camera> c,std::string f):inner(std::move(c)),fault(std::move(f)){}
+ U64 pre_af_off()const override{return inner->pre_af_off();}
  Device device()const override{return inner->device();}
  State state()const override{auto s=inner->state();if(force_generation_change)++s.generation;if(sent&&fault=="missing"&&s.captures>baseline){--s.captures;auto it=std::find_if(s.events.rbegin(),s.events.rend(),[](const Event&e){return e.kind=="capture";});if(it!=s.events.rend())s.events.erase(std::next(it).base());}if(sent&&fault=="extra"&&s.captures>baseline){++s.captures;s.events.push_back({"capture",0,Clock::now()});}if(sent&&fault=="network"&&s.captures>baseline){s.network_degraded=true;++s.faults;}if(sent&&fault=="link"&&s.captures>baseline){s.connected=false;++s.generation;}return s;}
  std::vector<Property> properties()override{auto p=inner->properties();if(change_on_property_read)force_generation_change=true;if(sent&&fault=="busy")for(auto& x:p)if(x.name=="MediaSLOT1_WritingState")x.value=2;return p;}

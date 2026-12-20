@@ -294,6 +294,7 @@ class SonySessionSupervisor:
         self._prepared = None
         settings = self._client.call('initialize_eclipse', int(autofocus), timeout_s=90)
         if (not isinstance(settings, dict) or settings.get('FocusMode') != (2 if autofocus else 1)
+                or (autofocus and (settings.get('AFWithShutter') != 1 or 'PreAF' not in settings))
                 or settings.get('ShutterType') != 3 or settings.get('FileType') != 2
                 or settings.get('RAW_FileCompressionType') not in (0, 2, 5)
                 or ('TimeShiftShooting' in settings and settings['TimeShiftShooting'] != 1)):

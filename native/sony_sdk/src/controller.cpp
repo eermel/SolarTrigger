@@ -19,7 +19,7 @@ const std::set<std::string> allowed={
     "IsoSensitivity", "ShutterSpeed", "FNumber", "FocusMode", "ShutterType",
     "FileType", "StillImageStoreDestination", "DriveMode", "ExposureProgramMode",
     "BracketOrder", "LongExposureNR", "WhiteBalance", "ImageStabilizationSteadyShot",
-    "SilentMode", "AFWithShutter", "ExposureStep", "RAW_FileCompressionType", "TimeShiftShooting"
+    "SilentMode", "AFWithShutter", "PreAF", "ExposureStep", "RAW_FileCompressionType", "TimeShiftShooting"
 };
 bool same_session(const State& expected, const State& actual){
     return actual.connected && !actual.network_degraded &&
@@ -85,7 +85,11 @@ double Session::set(const std::string& name,U64 value){
 }
 void Session::prepare(unsigned count){
     ensure_safe();drive(count);
-    try{lab::prepare(*camera_,count);log_.write(device().id,"prepare",std::to_string(count));}
+    try{
+        lab_focus_settings_=guard_operator_focus();
+        set("FileType",2);set("StillImageStoreDestination",2);set("DriveMode",drive(count));
+        log_.write(device().id,"prepare",std::to_string(count));
+    }
     catch(...){blocked_=true;throw;}
 }
 Result Session::take_prepared(unsigned count,unsigned timeout){
@@ -95,7 +99,11 @@ Result Session::take_prepared(unsigned count,unsigned timeout){
         mark_pending();
         uncertain_until_=Clock::now()+budget+5s;
         log_.write(device().id,"capture-budget",std::to_string(budget.count())+" ms");
-        auto r=capture(*camera_,count,budget);
+        auto admit=[&](const State&){
+            for(const auto& [name,value]:lab_focus_settings_)
+                if(get(*camera_,name)!=value)throw std::runtime_error("focus setting changed: "+name);
+        };
+        auto r=capture(*camera_,count,budget,400ms,admit,true,lab_focus_settings_.at("FocusMode"));
         log_.capture(device().id,r);
         if(r.ok){clear_pending();uncertain_until_.reset();}else blocked_=true;
         return r;
@@ -114,13 +122,40 @@ void Session::verify_diagnostic_settings(const PreparedDiagnostic& plan){
     if(plan.production){
         required["ExposureProgramMode"]=camera_->manual_exposure_mode();
         required["WhiteBalance"]=camera_->daylight_white_balance();
-        for(const auto& [name,value]:plan.settings)required[name]=value;
         if(plan.aperture)required["FNumber"]=plan.aperture;
     }
+    for(const auto& [name,value]:plan.settings)required[name]=value;
     for(const auto& [name,value]:required){
         auto it=values.find(name);
         if(it==values.end()||it->second!=value)throw std::runtime_error("diagnostic setting mismatch: "+name);
     }
+}
+std::map<std::string,U64> Session::guard_operator_focus(std::optional<U64> expected){
+    // The operator owns the focus position and camera focus mode. Never switch
+    // mode, send AF commands, or move an external focuser in a capture path.
+    auto mode=read("FocusMode");
+    if(!mode.readable||(mode.value!=1&&mode.value!=2)||(expected&&mode.value!=*expected))
+        throw std::runtime_error("operator must set camera focus mode to MF or the selected AF-S");
+    std::map<std::string,U64> verified{{"FocusMode",mode.value}};
+    auto off=[&](const std::string& name){
+        auto props=camera_->properties();
+        auto p=std::find_if(props.begin(),props.end(),[&](const Property& p){return p.name==name&&p.readable;});
+        if(p==props.end()){
+            if(mode.value==2)throw std::runtime_error("cannot verify autofocus disabled: "+name);
+            return;
+        }
+        // In MF the SDK may expose an inactive, non-writable preference.
+        // MF already inhibits autofocus; require OFF whenever AF-S is active.
+        const U64 value=name=="PreAF"?camera_->pre_af_off():1;
+        if(p->value!=value){
+            if(!p->writable&&mode.value==1)return;
+            set(name,value);
+        }
+        verified[name]=value;
+    };
+    off("AFWithShutter");
+    off("PreAF");
+    return verified;
 }
 PreparedDiagnostic Session::prepare_diagnostic(unsigned count,U64 shutter){
     // A prepared operation is bound to the exact SDK generation and fault
@@ -132,12 +167,16 @@ PreparedDiagnostic Session::prepare_diagnostic(unsigned count,U64 shutter){
     try{
         set("IsoSensitivity",100);
         set("ShutterSpeed",shutter);
-        prepare(count);
-        verify_diagnostic_settings({before.state,count,shutter});
+        auto settings=eclipse_settings_.empty()?guard_operator_focus():eclipse_settings_;
+        set("FileType",2);
+        set("StillImageStoreDestination",2);
+        set("DriveMode",drive(count));
+        PreparedDiagnostic plan{before.state,count,shutter,100,0,false,settings};
+        verify_diagnostic_settings(plan);
         auto after=info();
         if(after.blocked||!same_session(before.state,after.state))
             throw std::runtime_error("session changed during preparation");
-        return {after.state,count,shutter};
+        plan.state=after.state;return plan;
     }catch(...){blocked_=true;throw;}
 }
 std::map<std::string,U64> Session::initialize_eclipse(bool autofocus){
@@ -157,6 +196,7 @@ std::map<std::string,U64> Session::initialize_eclipse(bool autofocus){
         return false;
     };
     try{
+        required=guard_operator_focus(autofocus?2:1);
         ensure("ExposureProgramMode",camera_->manual_exposure_mode());
         // Disable pre-capture before changing drive mode. Certain cameras
         // only allow TimeShift changes while continuous shooting is selected.
@@ -186,8 +226,6 @@ std::map<std::string,U64> Session::initialize_eclipse(bool autofocus){
             if(!found)throw std::runtime_error("maximum-quality RAW unavailable");
         }else if(!suitable(best))throw std::runtime_error("maximum-quality RAW unavailable");
         ensure("RAW_FileCompressionType",best);
-        ensure("FocusMode",autofocus?2:1); // AF-S or MF
-        if(autofocus||optional_property("AFWithShutter"))ensure("AFWithShutter",autofocus?2:1);
         // Read everything again, not just the individual write responses.
         auto props=camera_->properties();
         for(const auto& [name,value]:required){
@@ -219,7 +257,7 @@ PreparedDiagnostic Session::prepare_production(U64 shutter,U64 iso,U64 aperture,
         };
         ensure_setting("ExposureProgramMode",camera_->manual_exposure_mode());
         ensure_setting("WhiteBalance",camera_->daylight_white_balance());
-        if(eclipse_settings_.empty())ensure_setting("FocusMode",1);
+        if(eclipse_settings_.empty())plan.settings=guard_operator_focus();
         ensure_setting("FileType",2);
         ensure_setting("StillImageStoreDestination",2);
         // Change exposure in the currently selected bracket mode if the SDK

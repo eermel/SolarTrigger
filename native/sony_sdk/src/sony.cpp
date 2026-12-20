@@ -1,6 +1,7 @@
 #include "lab.hpp"
 #include "CameraRemote_SDK.h"
 #include "CrDeviceProperty.h"
+#include "focus_values.inc"
 #include "CrError.h"
 #include "CrCommandData.h"
 #include "ICrCameraObjectInfo.h"
@@ -161,6 +162,13 @@ public:
  ~SonyCamera()override{try{disconnect();}catch(...){if(!abandoned)abandon();}}
  void open(ICrCameraObjectInfo* p,const Credentials& c){auth=c;if(d.auth){fp=read_fp(p);if(auth.fingerprint!=fp.value||auth.user.empty()||auth.password.empty())throw std::runtime_error("fingerprint mismatch or missing credentials; connection refused");}auto err=Connect(p,cb.get(),&handle,CrSdkControlMode_Remote,CrReconnecting_ON,d.auth?auth.user.c_str():nullptr,d.auth?auth.password.c_str():nullptr,d.auth?fp.data.data():nullptr,d.auth?fp.length:0);if(err!=CrError_None){if(handle)abandon();checked(err,"connect");}std::unique_lock<std::mutex>l(cb->m);if(!cb->cv.wait_for(l,90s,[&]{return cb->st.connected||cb->st.faults||cb->disconnected;})){l.unlock();abandon();throw std::runtime_error("connection timeout; restart lab before another attempt");}if(!cb->st.connected){l.unlock();if(handle)abandon();throw std::runtime_error("connection rejected; check credentials/camera, restart lab before retry");}}
  U64 manual_exposure_mode()const override{return CrExposure_M_Manual;}
+ U64 pre_af_off()const override{
+#ifdef SOLARTRIGGER_PRE_AF_OFF
+    return SOLARTRIGGER_PRE_AF_OFF;
+#else
+    return Camera::pre_af_off();
+#endif
+ }
  U64 daylight_white_balance()const override{return CrWhiteBalance_Daylight;}
  Device device()const override{return d;}
  State state()const override{return cb->snapshot();}

@@ -12,3 +12,9 @@ names = list(dict.fromkeys(re.findall(r'\bCrDeviceProperty_([A-Za-z0-9_]+)\b\s*(
 if not {'ShutterSpeed', 'DriveMode', 'FocusMode', 'FileType'}.issubset(names):
     raise SystemExit('Unexpected SDK enum layout')
 pathlib.Path(sys.argv[2]).write_text(''.join(f'{{static_cast<unsigned>(SCRSDK::CrDeviceProperty_{name}), "{name}"}},\n' for name in names))
+
+# Derive the Pre-AF OFF symbol from the installed SDK, not a guessed value.
+# Older headers may omit it: native initialization then refuses AF if needed.
+match_off = re.search(r'\b(CrPreAF(?:Setting)?_Off)\b\s*(?==|,|})', source, re.I)
+pathlib.Path(sys.argv[2]).with_name('focus_values.inc').write_text(
+    f'#define SOLARTRIGGER_PRE_AF_OFF SCRSDK::{match_off.group(1)}\n' if match_off else '')

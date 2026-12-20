@@ -205,13 +205,35 @@ def test_explicit_focus_policy_and_eclipse_initialization(tmp_path, monkeypatch,
             with pytest.raises(SonyBridgeError, match="AUTOFOCUS_LENS_UNAVAILABLE"):
                 owner.characterization_plan(focus_mode)
             return
+        # Simulate the human setting AF-S on the camera before initialization.
+        if expected == 2:
+            owner._client.call("set", "FocusMode", 2)
         plan = owner.characterization_plan(focus_mode)
         settings = plan["initialization_settings"]
         assert settings["FocusMode"] == expected
+        assert settings["AFWithShutter"] == 1 and settings["PreAF"] == 1
         assert settings["ShutterType"] == 3 and settings["TimeShiftShooting"] == 1
         assert settings["RAW_FileCompressionType"] == 5
         assert plan["identity"]["captures"] == 0
         owner.characterization_sample(plan["cells"][0], plan["identity"])
         assert owner._client.call("get", "FocusMode")["value"] == expected
+    finally:
+        owner.stop()
+
+
+@pytest.mark.parametrize("focus_mode,physical_mode", [("autofocus", 1), ("manual", 2), ("eaf", 2)])
+def test_eclipse_initialization_does_not_change_operator_focus(tmp_path, monkeypatch, focus_mode, physical_mode):
+    if not BINARY.is_file():
+        pytest.skip("Build mock bridge first")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    registry = SonyCameraRegistry(tmp_path / "registry", partial(SonySdkClient, BINARY, allow_mock=True))
+    registry.register(MAC, "test-camera", "test-user", "test-password")
+    owner = SonySessionSupervisor(registry, MAC)
+    try:
+        owner.tick()
+        owner._client.call("set", "FocusMode", physical_mode)
+        with pytest.raises(SonyBridgeError):
+            owner.characterization_plan(focus_mode)
+        assert owner._client.call("get", "FocusMode")["value"] == physical_mode
     finally:
         owner.stop()
