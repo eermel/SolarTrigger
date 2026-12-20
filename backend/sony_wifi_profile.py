@@ -13,7 +13,8 @@ from pathlib import Path
 import tempfile
 import time
 
-from backend.camera_timing_contract import SAFETY_POLICY, budget_ms, derive_bracket_components, validate_timing_contract_v3
+from backend.camera_timing_contract import (SAFETY_POLICY, budget_ms, derive_bracket_components,
+    validate_timing_contract_v3, single_photo_duration_ms, bracket_photo_duration_ms)
 from backend.sony_exposure_planner import SONY_SPEEDS
 from backend.runtime_paths import CAMERA_PROFILE_DIR
 from backend.sony_sdk_client import normalize_mac, SonyBridgeError
@@ -51,7 +52,7 @@ def _cell(shutter, iso, aperture):
     return shutter, iso, aperture
 
 
-def bracket_views(shutter, frames):
+def bracket_views(shutter, frames, *, max_exposure_s=8):
     """Predicted 1-EV exposure grid, not EXIF evidence from the camera."""
     if type(frames) is not int or frames not in (1, *BRACKET_DRIVE):
         raise ValueError('Unsupported native bracket size')
@@ -63,7 +64,7 @@ def bracket_views(shutter, frames):
     for ev in range(-(frames // 2), frames // 2 + 1):
         target = center * 2**ev
         nearest = min(grid, key=lambda x: abs(math.log2(x / target)))
-        if abs(math.log2(nearest / target)) > .12 or nearest > 8:
+        if abs(math.log2(nearest / target)) > .12 or nearest > max_exposure_s:
             raise ValueError('Bracket outside supported eclipse exposure range')
         views.append(nearest)
     if len(set(views)) != frames:
@@ -379,36 +380,104 @@ def _cell_key(cell):
     return (Fraction(shutter >> 16, shutter & 65535), iso, aperture, cell_frames(cell))
 
 
-def validation_plan(profile, live_cells, *, live_capabilities=None):
-    """Representative check: single plus every supported bracket size (25 for A7 V).
+def timing_model(profile):
+    """Derive a reusable V3 law from verified candidate measurements.
 
-    A check of measured per-cell budgets, not a scheduler qualification.
-    Never apply a budget to a different or unmeasured exposure.
+    Keep the original all-speed budget for long exposures. Old exhaustive
+    profiles often include 15--30 s shots with higher overhead; use their
+    eclipse-range observations for a tighter independently guarded coefficient.
+    No measurements or reference digests are rewritten.
     """
-    refs = {_cell_key((c['shutter'], c['iso'], c['aperture'], c.get('frames', 1))): c
-            for c in profile['cells']}
-    live = {_cell_key(c): c for c in live_cells}
-    if set(refs) != set(live) and live_capabilities:
-        # Existing exhaustive references remain usable if their complete old
-        # measurement grid can still be reconstructed from current SDK data.
-        try:
-            raw = [dict(props, name=name) for name, props in live_capabilities.items()]
-            legacy = advertised_characterization_plan(raw, exhaustive=True)
-            live = {_cell_key(c): c for c in legacy['cells']}
-        except (ValueError, KeyError, TypeError):
-            pass
-    if set(refs) != set(live):
-        raise ValueError('REFERENCE_CAPABILITIES_CHANGED')
+    contract = profile['timing_contract']
+    validate_timing_contract_v3(contract, bracket_frames=contract['supported_bracket_frames'])
+    eclipse = [max(0, s['photo_ms'] - exposure_seconds(s['shutter'])*1000)
+               for s in profile['observations'] if s.get('frames', 1) == 1
+               and exposure_seconds(s['shutter']) <= 8]
+    return dict(contract, single_eclipse_overhead_ms=budget_ms(eclipse) if eclipse
+                else contract['single_overhead_ms'])
+
+
+def timing_budget(model, cell):
+    """Predict SET and PHOTO for a finite shutter/1-EV bracket, not a cell lookup.
+
+    A caller must separately check live SDK shutter/drive availability and
+    production qualification. This calculator is not capture admission.
+    """
+    shutter, iso, aperture = _cell(*cell[:3])
+    frames = cell_frames(cell)
+    seconds = exposure_seconds(shutter)
+    if seconds > 30:
+        raise ValueError('Unsupported finite shutter speed')
+    if frames == 1:
+        overhead = model['single_eclipse_overhead_ms'] if seconds <= 8 else model['single_overhead_ms']
+        photo = single_photo_duration_ms(overhead, seconds)
+    else:
+        if frames not in model['supported_bracket_frames']:
+            raise ValueError('Uncharacterized bracket mode')
+        views = bracket_views(shutter, frames, max_exposure_s=30)
+        photo = bracket_photo_duration_ms(model['bracket_overhead_ms'],
+                                          model['bracket_inter_image_ms'], views)
+    return dict(prepare_budget_ms=model['set_overhead_ms'], photo_budget_ms=math.ceil(photo))
+
+
+def validation_plan(profile, live_cells, *, live_capabilities=None):
+    """Short physical check of the law; no exact measured shutter required."""
+    model = timing_model(profile)
+    if live_capabilities:
+        # The SDK choices are authoritative, independent of any capture grid.
+        iso = live_capabilities.get('IsoSensitivity', {})
+        shutter = live_capabilities.get('ShutterSpeed', {})
+        drive = live_capabilities.get('DriveMode', {})
+        if (not all(p.get('readable') is True and p.get('writable') is True
+                    for p in (iso, shutter)) or 100 not in iso.get('choices', [])):
+            raise ValueError('REFERENCE_CAPABILITIES_CHANGED')
+        codes = {}
+        for code in shutter.get('choices', []):
+            try:
+                sec = exposure_seconds(code)
+            except ValueError:
+                continue
+            if 1/8000 <= sec <= 8:
+                codes[sec] = min(code, codes.get(sec, code))
+        choices = drive.get('choices', []) if all(drive.get(k) is True for k in ('readable', 'writable')) else []
+        live_cells = [(code, 100, 0) for code in codes.values()]
+        for frames, mode in BRACKET_DRIVE.items():
+            if mode not in choices:
+                continue
+            for code in codes.values():
+                try:
+                    views = bracket_views(code, frames)
+                except ValueError:
+                    continue
+                if all(view in codes for view in views):
+                    live_cells.append((code, 100, 0, frames))
+    live = {_cell_key(c): tuple(c) for c in live_cells}
     sizes = {key[3] for key in live}
-    if 1 not in sizes or not sizes.intersection(BRACKET_DRIVE):
+    measured = {1, *model['supported_bracket_frames']}
+    if not model['supported_bracket_frames']:
         raise ValueError('FULL_ECLIPSE_REFERENCE_REQUIRED')
+    if sizes != measured:
+        raise ValueError('REFERENCE_CAPABILITIES_CHANGED')
+    # ISO/aperture configuration remains the characterized fixed configuration.
+    if any((key[1], key[2]) != (100, 0) for key in live):
+        raise ValueError('REFERENCE_CAPABILITIES_CHANGED')
     selected = []
-    for frames in sorted(sizes):
+    def add(frames, target, repeats=1):
         choices = [key for key in live if key[3] == frames]
-        # Partial-phase fast shots; long exposures for totality.
-        wanted = Fraction(1, 500) if frames <= 5 else Fraction(8, 2**(frames//2))
-        key = min(choices, key=lambda k: (abs(math.log2(float(k[0]/wanted))), k))
-        selected.append((live[key], refs[key]))
+        key = min(choices, key=lambda k: (abs(math.log2(float(k[0]/target))), k))
+        cell = live[key]
+        selected.extend([(cell, timing_budget(model, cell))] * repeats)
+    # Fast, intermediate and longest single, twice each; partial BRK3 twice.
+    for target in (Fraction(1, 4000), Fraction(1), Fraction(8)):
+        add(1, target, 2)
+    for frames in sorted(sizes - {1}):
+        if frames <= 5:
+            add(frames, Fraction(1, 500), 2 if frames == 3 else 1)
+        elif frames == 9:
+            add(frames, Fraction(2**(frames//2), 8000))
+            add(frames, Fraction(8, 2**(frames//2)))
+        else:
+            add(frames, Fraction(8, 2**(frames//2)))
     return selected
 
 
@@ -416,12 +485,20 @@ def validation_path(mac, directory=DIRECTORY):
     return Path(directory) / 'validations' / candidate_path(mac, directory).name
 
 
-def reference_check(profile, mac, measurements, directory=DIRECTORY, *, publish=True):
+def reference_check(profile, mac, measurements, directory=DIRECTORY, *, publish=True,
+                    live_cells=None, live_capabilities=None, initialization_settings=None):
     """Persist physical-boîtier evidence only, never production admission."""
     mac = normalize_mac(mac)
     validate_candidate(profile, profile['mac_address'], profile['model'])
-    expected = validation_plan(profile, [(c['shutter'], c['iso'], c['aperture'], c.get('frames', 1))
-                                         for c in profile['cells']])
+    if live_cells is None:
+        live_cells = [(c['shutter'], c['iso'], c['aperture'], c.get('frames', 1))
+                      for c in profile['cells']]
+    # Normalize tuples to JSON lists so persisted evidence can be recalculated.
+    live_cells = [list(c) for c in live_cells]
+    recorded_settings = profile.get('initialization_settings')
+    if recorded_settings is not None and initialization_settings != recorded_settings:
+        raise ValueError('REFERENCE_INITIALIZATION_CHANGED')
+    expected = validation_plan(profile, live_cells, live_capabilities=live_capabilities)
     if len(measurements) != len(expected):
         raise ValueError('Incomplete reference validation')
     checks = []
@@ -434,11 +511,12 @@ def reference_check(profile, mac, measurements, directory=DIRECTORY, *, publish=
                   and sample['photo_ms'] <= budget['photo_budget_ms'])
         checks.append(dict(sample=sample, prepare_budget_ms=budget['prepare_budget_ms'],
                            photo_budget_ms=budget['photo_budget_ms'], passed=passed))
-    result = dict(schema_version=1, mac_address=mac, model=profile['model'], transport='wifi',
+    result = dict(schema_version=2, mac_address=mac, model=profile['model'], transport='wifi',
                   reference_digest=reference_digest(profile), checked_at_utc=datetime.now(timezone.utc).isoformat(),
                   status='PASS' if all(c['passed'] for c in checks) else 'FAIL',
                   captures=sum(cell_frames(c) for c, _ in expected), checks=checks,
-                  production_ready=False)
+                  live_cells=live_cells, live_capabilities=live_capabilities,
+                  initialization_settings=initialization_settings, production_ready=False)
     if publish:
         _atomic_json(validation_path(mac, directory), result)
     return result
@@ -452,7 +530,12 @@ def load_reference_check(profile, mac, directory=DIRECTORY):
             return {'status': 'STALE'}
         if record.get('status') == 'INCOMPLETE':
             return {'status': 'INCOMPLETE'}
-        calculated = reference_check(profile, mac, [c['sample'] for c in record['checks']], directory, publish=False)
+        if record.get('schema_version') != 2:
+            return {'status': 'STALE'}
+        calculated = reference_check(profile, mac, [c['sample'] for c in record['checks']], directory,
+                                     publish=False, live_cells=record['live_cells'],
+                                     live_capabilities=record['live_capabilities'],
+                                     initialization_settings=record['initialization_settings'])
         if any(calculated[k] != record[k] for k in calculated if k != 'checked_at_utc'):
             raise ValueError('Invalid validation evidence')
         return {k: record[k] for k in ('status', 'captures', 'checked_at_utc')}
@@ -471,8 +554,9 @@ def characterization_summary(mac, model, directory=DIRECTORY):
                 "cells": len(profile["cells"]), "scope": "MODEL_WIFI",
                 "source_mac": profile["mac_address"],
                 "reference_check": (load_reference_check(profile, mac, directory)
-                                    if profile.get("initialization_settings")
-                                    else {"status": "RECHARACTERIZE_REQUIRED"})}
+                                    if profile["timing_contract"]["supported_bracket_frames"]
+                                    else {"status": "RECHARACTERIZE_REQUIRED"}),
+                "timing_model": timing_model(profile)}
     except (OSError, ValueError, TypeError, KeyError, ArithmeticError):
         return None
 

@@ -8,6 +8,7 @@ from backend.sony_wifi_profile import (
     BRACKET_DRIVE, advertised_characterization_plan, bracket_views, candidate_path,
     cell_frames, invalidate_reference_check, load_candidate, load_reference_check,
     make_candidate, reference_check, save_candidate, shutter_code, validation_plan,
+    timing_model, timing_budget, exposure_seconds, characterization_summary,
 )
 
 A = '02:00:00:00:00:01'
@@ -52,11 +53,10 @@ def test_legacy_reuse_and_model_publication(tmp_path):
 def test_reference_check_has_all_brackets_and_distinct_device_state(tmp_path):
     profile, plan = fixture()
     selected = validation_plan(profile, plan['cells'])
-    assert [cell_frames(c) for c, _ in selected] == [1, 3, 5, 7, 9]
-    samples = [next(s for s in profile['observations'] if s['shutter'] == c[0]
-                    and s.get('frames', 1) == cell_frames(c)) for c, _ in selected]
+    assert [cell_frames(c) for c, _ in selected] == [1, 1, 1, 1, 1, 1, 3, 3, 5, 7, 9, 9]
+    samples = [measurement(c) for c, _ in selected]
     record = reference_check(profile, B, samples, tmp_path)
-    assert record['captures'] == 25 and record['status'] == 'PASS'
+    assert record['captures'] == 42 and record['status'] == 'PASS'
     assert record['production_ready'] is False
     assert load_reference_check(profile, A, tmp_path)['status'] == 'REQUIRED'
     assert load_reference_check(profile, B, tmp_path)['status'] == 'PASS'
@@ -68,7 +68,7 @@ def test_reference_check_has_all_brackets_and_distinct_device_state(tmp_path):
     invalidate_reference_check(new, B, tmp_path)
     assert load_reference_check(new, B, tmp_path)['status'] == 'INCOMPLETE'
     with pytest.raises(ValueError, match='REFERENCE_CAPABILITIES_CHANGED'):
-        validation_plan(profile, plan['cells'][:-1])
+        validation_plan(profile, [c for c in plan['cells'] if cell_frames(c) != 9])
 
 
 def test_ambiguous_legacy_references_not_silently_selected(tmp_path):
@@ -95,8 +95,7 @@ def test_runtime_reference_job_publishes_only_device_check(tmp_path):
 
         def sony_characterization_sample(self, cell, identity, *, generation):
             assert generation == self.generation
-            sample = next(s for s in profile['observations'] if s['shutter'] == cell[0]
-                          and s.get('frames', 1) == cell_frames(cell))
+            sample = measurement(cell)
             return {'sample': sample, 'identity': {'captures': identity['captures'] + cell_frames(cell)}}
 
     class Runtime:
@@ -124,7 +123,7 @@ def test_runtime_reference_job_publishes_only_device_check(tmp_path):
         job._thread.join(5)
         assert not job.running
         assert job.snapshot()['result']['status'] == 'REFERENCE_PASS'
-        assert job.snapshot()['result']['captures'] == 25
+        assert job.snapshot()['result']['captures'] == 42
         assert runtime.owner is None
         assert path.read_bytes() == before
         assert load_reference_check(profile, B, tmp_path)['status'] == 'PASS'
@@ -132,10 +131,85 @@ def test_runtime_reference_job_publishes_only_device_check(tmp_path):
         job.shutdown(timeout=5)
 
 
-def test_full_legacy_reference_remains_usable_with_compact_live_grid():
+def measurement(cell):
+    frames = cell_frames(cell)
+    sample = dict(shutter=cell[0], iso=cell[1], aperture=cell[2], prepare_ms=100,
+                  photo_ms=1000, ready_ms=800, first_ms=200, last_ms=200,
+                  command_ms=20, events_ms=[200]*frames)
+    if frames > 1:
+        sample.update(frames=frames, step_ev=1, predicted_views_s=bracket_views(cell[0], frames))
+    return sample
+
+
+def test_full_legacy_reference_remains_usable_with_compact_live_grid(tmp_path):
     profile, legacy = fixture(exhaustive=True)
     _, compact = fixture()
     assert len(profile['cells']) > len(compact['cells'])
-    assert validation_plan(profile, compact['cells'], live_capabilities=compact['capabilities']) == validation_plan(profile, legacy['cells'])
-    with pytest.raises(ValueError, match='REFERENCE_CAPABILITIES_CHANGED'):
-        validation_plan(profile, compact['cells'])
+    selected = validation_plan(profile, compact['cells'], live_capabilities=compact['capabilities'])
+    assert sum(cell_frames(c) for c, _ in selected) == 42
+    assert sum(cell_frames(c) for c, _ in validation_plan(profile, compact['cells'])) == 42
+    candidate_path(A, tmp_path).write_text(json.dumps(profile))
+    assert characterization_summary(B, MODEL, tmp_path)['reference_check']['status'] == 'REQUIRED'
+    settings = {'ShutterType': 3, 'FileType': 2}
+    check = reference_check(profile, B, [measurement(c) for c, _ in selected], tmp_path,
+                            live_cells=compact['cells'], live_capabilities=compact['capabilities'],
+                            initialization_settings=settings)
+    assert check['initialization_settings'] == settings
+    assert check['status'] == 'PASS'
+    assert load_reference_check(profile, B, tmp_path)['status'] == 'PASS'
+    assert load_candidate(B, MODEL, tmp_path) == profile
+
+
+def test_computed_budgets_for_unmeasured_exposures():
+    profile, plan = fixture()
+    model = timing_model(profile)
+    # This Single and intermediate BRK9 center weren't in the compact grid.
+    single = (shutter_code('5'), 100, 0)
+    bracket = (shutter_code('1/125'), 100, 0, 9)
+    assert single not in plan['cells'] and bracket not in plan['cells']
+    assert timing_budget(model, single)['photo_budget_ms'] == 5000 + model['single_eclipse_overhead_ms']
+    assert timing_budget(model, (shutter_code('8'), 100, 0))['photo_budget_ms'] == 8000 + model['single_eclipse_overhead_ms']
+    assert timing_budget(model, (shutter_code('15'), 100, 0))['photo_budget_ms'] == 15000 + model['single_overhead_ms']
+    expected = sum(bracket_views(bracket[0], 9))*1000 + model['bracket_overhead_ms'] + 8*model['bracket_inter_image_ms']
+    import math
+    assert timing_budget(model, bracket)['photo_budget_ms'] == math.ceil(expected)
+    # The estimate is not limited to the old 8 s characterization range.
+    long_bracket = (shutter_code('8'), 100, 0, 3)
+    assert timing_budget(model, long_bracket)['photo_budget_ms'] == 27000 + model['bracket_overhead_ms'] + 2*model['bracket_inter_image_ms']
+    with pytest.raises(ValueError, match='Unsupported finite'):
+        timing_budget(model, (31 << 16 | 1, 100, 0))
+    with pytest.raises(ValueError, match='Uncharacterized bracket mode'):
+        timing_budget(dict(model, supported_bracket_frames=[3]), bracket)
+
+
+def test_validation_tests_speeds_not_in_reference_grid(tmp_path):
+    profile, compact = fixture()
+    selected = validation_plan(profile, compact['cells'], live_capabilities=compact['capabilities'])
+    assert any(c not in compact['cells'] for c, _ in selected)
+    assert exposure_seconds(selected[0][0][0]) == 1/4000
+    check = reference_check(profile, B, [measurement(c) for c, _ in selected], tmp_path,
+                            live_cells=compact['cells'], live_capabilities=compact['capabilities'])
+    assert check['status'] == 'PASS'
+    assert load_reference_check(profile, B, tmp_path)['status'] == 'PASS'
+    # Previously published exact-cell checks must not be interpreted as law checks.
+    from backend.sony_wifi_profile import validation_path
+    path = validation_path(B, tmp_path)
+    path.write_text(json.dumps(dict(check, schema_version=1)))
+    assert load_reference_check(profile, B, tmp_path)['status'] == 'STALE'
+
+
+def test_cli_estimate_is_read_only():
+    import contextlib
+    import io
+    from unittest.mock import patch
+    from tools import sony_wifi_characterize as cli
+    profile, _ = fixture()
+    with patch.object(cli, 'SonyCameraRegistry') as registry, \
+            patch.object(cli, 'load_candidate', return_value=profile), \
+            contextlib.redirect_stdout(io.StringIO()) as output:
+        registry.return_value.get.return_value = {'model': MODEL}
+        assert cli.main(['estimate', A, '--shutter', '5']) == 0
+        result = json.loads(output.getvalue())
+        assert result['photo_budget_ms'] == 5000 + timing_model(profile)['single_eclipse_overhead_ms']
+        assert result['production_ready'] is False
+        registry.return_value.open_registered.assert_not_called()

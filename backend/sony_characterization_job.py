@@ -75,11 +75,13 @@ class SonyCharacterizationJob(CharacterizationJob):
             profile = None
             if validate_reference:
                 profile = load_candidate(entry['mac_address'], entry['model'], self.directory)
-                if settings is not None and profile.get('initialization_settings') != settings:
+                if profile.get('initialization_settings') is not None and profile['initialization_settings'] != settings:
                     raise RuntimeError('REFERENCE_INITIALIZATION_CHANGED')
                 cells = [cell for cell, _ in validation_plan(profile, plan['cells'], live_capabilities=plan.get('capabilities'))]
                 repeats = 1
-                self.log('Checking shared model reference on this physical camera')
+                self.log('Checking model timing law on this physical camera')
+                if profile.get('initialization_settings') is None:
+                    self.log('Legacy reference: validating with current verified eclipse settings')
             else:
                 cells, repeats = plan['cells'], plan['repeats']
             count = sum(cell_frames(cell) for cell in cells) * repeats
@@ -116,7 +118,9 @@ class SonyCharacterizationJob(CharacterizationJob):
                     current = load_candidate(entry['mac_address'], entry['model'], self.directory)
                     if reference_digest(current) != reference_digest(profile):
                         raise RuntimeError('REFERENCE_CHANGED')
-                    check = reference_check(profile, entry['mac_address'], observations, self.directory)
+                    check = reference_check(profile, entry['mac_address'], observations, self.directory,
+                                            live_cells=plan['cells'], live_capabilities=plan.get('capabilities'),
+                                            initialization_settings=settings)
                     result = {**check, 'status': 'REFERENCE_' + check['status'],
                               'qualification': 'CANDIDATE', 'files': []}
                     self.log('Reference check: ' + check['status'] + '; production qualification is still required')

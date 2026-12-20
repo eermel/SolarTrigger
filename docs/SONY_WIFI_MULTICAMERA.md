@@ -208,7 +208,7 @@ The candidate profile is stored atomically under
 with the measured source MAC, model, transport, raw observations and v3 timing budgets. No USB profile
 is reused. Each cell requires at least three successful observations; a failed
 capture aborts publication. The budget policy is `ceil50(max * 1.10 + 50 ms)`.
-There is no extrapolation of supported exposure cells. Aperture code zero
+The V3 timing law estimates finite exposures independently of the measured cells. Aperture code zero
 explicitly means a fixed/manual aperture not controlled by the SDK.
 
 With all SolarTrigger camera owners stopped, no active plan, and a real native
@@ -224,7 +224,8 @@ python3 -m tools.sony_wifi_characterize test-photo YOUR_MAC \
 
 Replace `YOUR_MAC` and settings with values supported by the actual camera.
 These are physical capture tests; confirm the card contents independently.
-The `test-photo` command checks the measured cell's timing budget without
+The `test-photo` command checks the computed timing budget for a currently
+advertised shutter without
 qualifying the camera or enabling Trigger. A failed or uncertain capture must
 not be replayed and an inherited pending marker must not be deleted to force
 success. A failed characterization preserves the previous candidate; it does
@@ -305,8 +306,8 @@ fastest and slowest eligible centers per size, plus a partial-phase BRK3
 center near 1/500. Three repetitions per cell give a maximum of
 18 single photos plus 153 bracket photos (171 total), fewer if choices
 are limited or centers coincide. Counts refer to physical photos.
-The old exhaustive measurement grid is reconstructed only for validation
-of an existing legacy reference; it is not used to acquire a new profile.
+The old exhaustive measurement grid remains available for historical analysis;
+it is not used to acquire or validate a new profile.
 
 Set the camera to Single Shooting before starting (the SDK must advertise
 writable shutter speed and ISO 100). A mixed run may finish in bracket mode.
@@ -320,8 +321,9 @@ The mixed candidate uses schema 2; historical single-only candidates remain
 schema 1 and readable. Each measured cell retains guarded SET and PHOTO
 budgets; bracket cells include frame count, 1 EV and predicted shutter times,
 not measured EXIF. Runtime admission remains blocked until operational
-qualification. Exact cell budgets must not be extrapolated to untested
-centers. Verify physical RAW count and exposure values independently.
+qualification. Per-cell budgets are retained as measurement evidence. Prediction uses the
+V3 timing law, not a per-cell lookup. Verify physical RAW count and exposure
+values independently.
 
 
 ## Shared Wi-Fi model references and physical-camera checks
@@ -339,13 +341,37 @@ System > Camera offers **Validate reference** for a connected camera whose
 model already has a reference. **Re-characterize reference** explicitly
 repeats the complete measurement campaign. The runtime, not the browser,
 resolves the reference, enforces exclusive camera ownership and chooses
-the test cells. The check compares the exact advertised measurement grid
-against the profile (including reconstructing the legacy exhaustive grid for old references); differences require full characterization. It tests
-one single exposure and one native bracket of every supported measured
-size, using a fast center near 1/500 s for 3/5 frames and the longest
-eclipse center near an 8 s maximum for 7/9 frames. For the A7 V this is
-25 RAW frames (1+3+5+7+9), with SDK callbacks and card-idle confirmation,
-and both SET and PHOTO must remain within their exact candidate budgets.
+the test cells from current SDK capabilities, independently of the original
+measurement grid. Missing or extra supported bracket modes require a new
+reference; a newly advertised shutter alone does not. The check tests three
+single speeds (near 1/4000, 1 and 8 seconds, twice each), BRK3 near 1/500
+twice, BRK5 near 1/500 once, BRK7 at its longest eclipse center once, and
+BRK9 at its fastest and longest eclipse centers once each. On the A7 V this
+is 42 RAW frames. SET and PHOTO must remain within the computed budgets.
+
+The backend timing model reuses the measured V3 contract:
+* SET = measured guarded SET overhead.
+* Single PHOTO = requested exposure + guarded single overhead. For exposures
+  up to 8 s, the overhead is derived from the existing observations in that
+  interval; longer exposures use the original all-speed coefficient.
+* Native BRK PHOTO = sum of predicted actual 1-EV exposure times + fixed
+  bracket overhead + (N-1) times inter-image overhead.
+
+The CLI can also calculate a budget without opening the camera or taking any
+photos, including while the runtime is active:
+```bash
+python3 -m tools.sony_wifi_characterize estimate YOUR_MAC --shutter 5
+python3 -m tools.sony_wifi_characterize estimate YOUR_MAC --shutter 1/125 --frames 9
+```
+The calculator requires no exact measured cell, including intermediate
+shutters and bracket centers. It accepts finite times through the Sony
+30 s grid; actual SDK availability, compatible settings and qualification
+remain separate capture requirements. Extrapolation beyond measured
+conditions is an estimate, not proof of scheduler readiness. Legacy
+references are retained unchanged, with the timing model derived from their
+observations; new reference checks record the live selection and settings
+and are recalculated on read. Old exact-cell PASS records are stale.
+
 An over-budget result is FAIL, never an automatic retry or promotion.
 An interrupted test cannot retain a previous PASS after capture begins.
 
@@ -356,7 +382,7 @@ can be copied to another installation using its model file (or original
 legacy file); do not copy credentials or per-camera check records. The
 SDK bridge does not currently expose a verified firmware version. A
 firmware/card/camera-configuration or network change warrants repeating
-the physical check even if the SDK model and advertised cells match.
+the physical check even if the SDK model and advertised modes match.
 No PASS here grants production admission: operational end-to-end scheduler
 qualification remains mandatory. The initial reference was measured at
 short Wi-Fi range; field results may differ.
@@ -390,8 +416,10 @@ the initialized settings and checks them before release, including AF/MF;
 it cannot silently revert to MF or accept a stale session.
 
 Initial settings are stored in the model candidate. Legacy measurements made
-without this initialization remain readable but require re-characterization;
-a changed initialization policy is not eligible for the short budget check.
+without this initialization remain readable and may undergo the short law
+check with current verified initialization settings saved in the check record.
+References with recorded initialization settings require an exact match;
+a successful check still does not grant production admission.
 The focus position is operator-owned. The SET/PHOTO preparation and release
 verify the guarded mode and inhibit automatic refocus; they never adjust focus.
 Production scheduling/admission remains separately blocked.
