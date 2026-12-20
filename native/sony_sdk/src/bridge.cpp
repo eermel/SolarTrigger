@@ -183,7 +183,9 @@ public:
         if(cmd=="initialize_eclipse"){
             arity(a,2);prepared_.reset();
             if(!properties_ready_)throw Failure("CAMERA_NOT_READY");
-            auto settings=active().initialize_eclipse(number(a[1],1)==1);
+            std::map<std::string,U64> settings;
+            try{settings=active().initialize_eclipse(number(a[1],1)==1);}
+            catch(const EclipseInitializationError& e){throw Failure(std::string("INITIALIZATION_FAILED_")+e.what());}
             std::string out="{";
             for(const auto& [name,value]:settings){if(out.size()>1)out+=",";out+=quote(name)+":"+std::to_string(value);}
             return out+"}";

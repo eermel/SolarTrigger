@@ -17,6 +17,7 @@ struct Report {
     bool ok() const { return completed == requested && received == requested; }
 };
 struct PreparedDiagnostic { State state; unsigned count; U64 shutter; U64 iso=100, aperture=0; bool production=false; std::map<std::string,U64> settings{}; };
+class EclipseInitializationError : public std::runtime_error { public: using std::runtime_error::runtime_error; };
 struct SessionInfo { Device device; State state; bool blocked; bool pending_capture; bool reconciliation_required; };
 
 // Owns all capture policy, session recovery state and orchestration. The CLI
@@ -66,7 +67,8 @@ private:
     std::string pending_;
     void ensure_safe();
     void verify_diagnostic_settings(const PreparedDiagnostic&);
-    std::map<std::string,U64> guard_operator_focus(std::optional<U64> expected = std::nullopt);
+    std::map<std::string,U64> guard_operator_focus(std::optional<U64> expected = std::nullopt, std::string* stage = nullptr);
+    void log_initialization_property(const Property&, U64 expected);
     Result take_prepared(unsigned count,unsigned timeout);
     bool pending() const;
     void mark_pending();

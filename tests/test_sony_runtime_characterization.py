@@ -232,7 +232,7 @@ def test_eclipse_initialization_does_not_change_operator_focus(tmp_path, monkeyp
     try:
         owner.tick()
         owner._client.call("set", "FocusMode", physical_mode)
-        with pytest.raises(SonyBridgeError):
+        with pytest.raises(SonyBridgeError, match="INITIALIZATION_FAILED_FocusMode"):
             owner.characterization_plan(focus_mode)
         assert owner._client.call("get", "FocusMode")["value"] == physical_mode
     finally:

@@ -24,6 +24,13 @@ DEFAULT_BINARY = Path(__file__).resolve().parents[1] / "native/sony_sdk/build-na
 _MAC = re.compile(r"(?:[0-9a-fA-F]{12}|(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{2}-){5}[0-9a-fA-F]{2})\Z")
 _OPERATION = re.compile(r"[a-z_]{1,32}\Z")
 _ERRORS = frozenset({"INVALID_REQUEST", "INVALID_MAC", "INVALID_CREDENTIALS", "DEVICE_BUSY", "DEVICE_NOT_FOUND", "AMBIGUOUS_DEVICE", "FINGERPRINT_CHANGED", "CONNECTION_FAILED", "SDK_OPERATION_FAILED", "NOT_CONNECTED", "SESSION_ACTIVE", "UNKNOWN_OPERATION", "RESPONSE_TOO_LARGE", "CAMERA_NOT_READY", "STALE_PREPARATION", "EXPIRED"})
+# Fixed native stages; arbitrary SDK messages are still rejected.
+_ERRORS |= frozenset("INITIALIZATION_FAILED_" + stage for stage in (
+    "Session", "FocusMode", "AFWithShutter", "PreAF", "ExposureProgramMode",
+    "TimeShiftShooting", "LongExposureNR", "ShutterType", "DriveMode",
+    "WhiteBalance", "FileType", "StillImageStoreDestination",
+    "RAW_FileCompressionType", "Readback",
+))
 
 
 def normalize_mac(value: str) -> str:

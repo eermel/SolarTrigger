@@ -130,14 +130,26 @@ void Session::verify_diagnostic_settings(const PreparedDiagnostic& plan){
         if(it==values.end()||it->second!=value)throw std::runtime_error("diagnostic setting mismatch: "+name);
     }
 }
-std::map<std::string,U64> Session::guard_operator_focus(std::optional<U64> expected){
+void Session::log_initialization_property(const Property& p,U64 expected){
+    // Only fixed property names, numeric values and capability flags. Never
+    // log provider strings or arbitrary SDK exception text.
+    std::string choices;
+    for(auto value:p.choices)choices+=std::to_string(value)+",";
+    log_.write(device().id,"initialize-check",p.name+" current="+std::to_string(p.value)+
+        " expected="+std::to_string(expected)+" readable="+std::to_string(p.readable)+
+        " writable="+std::to_string(p.writable)+" choices="+choices);
+}
+std::map<std::string,U64> Session::guard_operator_focus(std::optional<U64> expected,std::string* stage){
     // The operator owns the focus position and camera focus mode. Never switch
     // mode, send AF commands, or move an external focuser in a capture path.
+    if(stage)*stage="FocusMode";
     auto mode=read("FocusMode");
+    if(stage)log_initialization_property(mode,expected.value_or(mode.value));
     if(!mode.readable||(mode.value!=1&&mode.value!=2)||(expected&&mode.value!=*expected))
         throw std::runtime_error("operator must set camera focus mode to MF or the selected AF-S");
     std::map<std::string,U64> verified{{"FocusMode",mode.value}};
     auto off=[&](const std::string& name){
+        if(stage)*stage=name;
         auto props=camera_->properties();
         auto p=std::find_if(props.begin(),props.end(),[&](const Property& p){return p.name==name&&p.readable;});
         if(p==props.end()){
@@ -147,6 +159,7 @@ std::map<std::string,U64> Session::guard_operator_focus(std::optional<U64> expec
         // In MF the SDK may expose an inactive, non-writable preference.
         // MF already inhibits autofocus; require OFF whenever AF-S is active.
         const U64 value=name=="PreAF"?camera_->pre_af_off():1;
+        if(stage)log_initialization_property(*p,value);
         if(p->value!=value){
             if(!p->writable&&mode.value==1)return;
             set(name,value);
@@ -181,22 +194,27 @@ PreparedDiagnostic Session::prepare_diagnostic(unsigned count,U64 shutter){
 }
 std::map<std::string,U64> Session::initialize_eclipse(bool autofocus){
     // Numeric enumerations checked against the installed SDK in sony.cpp.
-    auto before=info();
-    if(before.blocked)throw std::runtime_error("session blocked");
-    eclipse_settings_.clear();eclipse_session_.reset();
-    std::map<std::string,U64> required;
-    auto ensure=[&](const std::string& name,U64 value){
-        auto p=read(name);
-        if(!p.readable)throw std::runtime_error("property not readable: "+name);
-        if(p.value!=value)set(name,value);
-        required[name]=value;
-    };
-    auto optional_property=[&](const std::string& name){
-        for(const auto& p:camera_->properties())if(p.name==name&&p.readable)return true;
-        return false;
-    };
+    std::string stage="Session";
     try{
-        required=guard_operator_focus(autofocus?2:1);
+        auto before=info();
+        if(before.blocked)throw std::runtime_error("session blocked");
+        eclipse_settings_.clear();eclipse_session_.reset();
+        std::map<std::string,U64> required;
+        auto ensure=[&](const std::string& name,U64 value){
+            stage=name;
+            auto p=read(name);
+            log_initialization_property(p,value);
+            if(!p.readable)throw std::runtime_error("property not readable: "+name);
+            if(p.value!=value)set(name,value);
+            required[name]=value;
+        };
+        auto optional_property=[&](const std::string& name){
+            stage=name;
+            for(const auto& p:camera_->properties())if(p.name==name&&p.readable)return true;
+            return false;
+        };
+        required=guard_operator_focus(autofocus?2:1,&stage);
+        stage="ExposureProgramMode";
         ensure("ExposureProgramMode",camera_->manual_exposure_mode());
         // Disable pre-capture before changing drive mode. Certain cameras
         // only allow TimeShift changes while continuous shooting is selected.
@@ -212,10 +230,13 @@ std::map<std::string,U64> Session::initialize_eclipse(bool autofocus){
         ensure("ShutterType",3);
         ensure("DriveMode",drive(1));
         required.erase("DriveMode"); // drive varies per exposure
+        stage="WhiteBalance";
         ensure("WhiteBalance",camera_->daylight_white_balance());
         ensure("FileType",2);
         ensure("StillImageStoreDestination",2);
+        stage="RAW_FileCompressionType";
         auto raw=read("RAW_FileCompressionType");
+        log_initialization_property(raw,raw.value);
         if(!raw.readable)throw std::runtime_error("RAW compression unavailable");
         // Full resolution lossless L / lossless / uncompressed only.
         auto suitable=[](U64 v){return v==5||v==2||v==0;};
@@ -227,19 +248,26 @@ std::map<std::string,U64> Session::initialize_eclipse(bool autofocus){
         }else if(!suitable(best))throw std::runtime_error("maximum-quality RAW unavailable");
         ensure("RAW_FileCompressionType",best);
         // Read everything again, not just the individual write responses.
+        stage="Readback";
         auto props=camera_->properties();
         for(const auto& [name,value]:required){
+            stage=name;
             auto p=std::find_if(props.begin(),props.end(),[&](const Property& p){return p.name==name&&p.readable;});
             if(name=="LongExposureNR"&&p==props.end())continue; // unavailable under electronic shutter
             if(p==props.end()||p->value!=value)throw std::runtime_error("initialization mismatch: "+name);
         }
         if(!optional_property("LongExposureNR"))required.erase("LongExposureNR");
+        stage="Session";
         auto after=info();
         if(after.blocked||!same_session(before.state,after.state))throw std::runtime_error("session changed during initialization");
         eclipse_settings_=required;eclipse_session_=after.state;
         log_.write(device().id,"initialize-eclipse",autofocus?"AF-S":"MF");
         return required;
-    }catch(...){blocked_=true;throw;}
+    }catch(...){
+        blocked_=true;
+        log_.write(device().id,"initialize-failed",stage);
+        throw EclipseInitializationError(stage);
+    }
 }
 PreparedDiagnostic Session::prepare_production(U64 shutter,U64 iso,U64 aperture,unsigned count){
     // Native continuous bracket, 1 EV. The guarded admission is unchanged.
