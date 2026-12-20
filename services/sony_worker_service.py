@@ -9,7 +9,7 @@ from services.camera_service import PreparedCapture
 from backend.sony_session_supervisor import SonySessionSupervisor
 from backend.sony_sdk_client import SonyBridgeError
 from backend.sony_worker_binding import sony_binding_mac
-from backend.sony_wifi_profile import load_candidate, load_reference_check, shutter_code, _confirmed_result
+from backend.sony_wifi_profile import characterization_summary, shutter_code, _confirmed_result
 from plugins.camera.base import CaptureResult
 import time
 
@@ -49,17 +49,7 @@ class SonyWorkerService:
 
     def _info_from_view(self, view):
         power = view.get("power") or {}
-        candidate = None
-        if self.model:
-            try:
-                profile = load_candidate(self.mac, self.model)
-                candidate = {"qualification": profile["qualification"], "created_at_utc": profile["created_at_utc"],
-                             "cells": len(profile["cells"]), "scope": "MODEL_WIFI",
-                             "source_mac": profile["mac_address"],
-                             "reference_check": (load_reference_check(profile, self.mac)
-                                                 if profile.get("initialization_settings") else {"status": "RECHARACTERIZE_REQUIRED"})}
-            except (OSError, ValueError, TypeError, KeyError, ArithmeticError):
-                pass
+        candidate = characterization_summary(self.mac, self.model) if self.model else None
         return {
             "model": self.model,
             "plugin": "sony_sdk",

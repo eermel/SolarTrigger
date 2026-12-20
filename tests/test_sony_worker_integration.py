@@ -385,3 +385,28 @@ def test_autonomous_worker_optics_monitor_persists_reference(registry):
         assert worker.read_info()['sony']['session']['captures'] == 0
     finally:
         runtime.shutdown()
+
+
+def test_unbound_registry_camera_uses_real_temporary_worker(registry, tmp_path):
+    from backend.sony_characterization_job import SonyCharacterizationJob
+    register(registry, MACS[0])
+    runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None,
+                                  sony_registry_factory=lambda: registry,
+                                  sony_profile_directory=tmp_path / 'profiles')
+    job = SonyCharacterizationJob(runtime, directory=tmp_path / 'profiles')
+    try:
+        assert runtime.active_camera_rig_ids() == ()
+        assert runtime.sony_characterization_candidates()[0]['state'] == 'CONNECT_ON_START'
+        job.start('sony:' + MACS[0])
+        until(lambda: job.snapshot()['question'] or not job.running, timeout=20)
+        assert job.snapshot()['question'], job.snapshot()
+        assert runtime.active_camera_rig_ids() == ()
+        job.shutdown(timeout=20)
+        assert job.snapshot()['result']['status'] == 'CANCELLED'
+        assert not runtime.sony_characterization_running()
+        # A fresh connection must be possible after the temporary owner exits.
+        with registry.open_registered(MACS[0]) as client:
+            assert client.call('status')['captures'] == 0
+    finally:
+        job.shutdown(timeout=20)
+        runtime.shutdown()

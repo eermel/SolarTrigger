@@ -435,6 +435,21 @@ def load_reference_check(profile, mac, directory=DIRECTORY):
         return {'status': 'INVALID'}
 
 
+def characterization_summary(mac, model, directory=DIRECTORY):
+    """Public reference state, independent of a connected camera or RIG."""
+    try:
+        profile = load_candidate(mac, model, directory)
+        return {"qualification": profile["qualification"],
+                "created_at_utc": profile["created_at_utc"],
+                "cells": len(profile["cells"]), "scope": "MODEL_WIFI",
+                "source_mac": profile["mac_address"],
+                "reference_check": (load_reference_check(profile, mac, directory)
+                                    if profile.get("initialization_settings")
+                                    else {"status": "RECHARACTERIZE_REQUIRED"})}
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError):
+        return None
+
+
 def invalidate_reference_check(profile, mac, directory=DIRECTORY):
     # A new attempt must not leave a previous PASS visible after a failed shot.
     _atomic_json(validation_path(mac, directory), dict(reference_digest=reference_digest(profile), status='INCOMPLETE'))

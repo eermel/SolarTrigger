@@ -309,3 +309,11 @@ def test_camera_maintenance_button_uses_unified_selection_without_refresh():
     assert "status.qualification_candidates" in characterization
     assert "option.dataset.characterized" in characterization
     assert "camera-characterization-start" in characterization
+
+
+def test_characterization_keeps_unavailable_registered_camera_visible():
+    source = frontend_source()
+    assert "option.disabled = entry.available === false" in source
+    assert "entry.state === 'CONNECT_ON_START'" in source
+    assert "entry.unavailable_reason" in source
+    assert "select.selectedOptions[0].disabled" in source

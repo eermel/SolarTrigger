@@ -2400,6 +2400,7 @@ function clearCameraAddLog() {
 let cameraCharacterizationQuestion = null;
 let cameraCharacterizationPolling = false;
 let cameraCharacterizationStarting = false;
+let cameraCharacterizationRunning = false;
 let cameraCharacterizationStartingMessage = '';
 let cameraQualificationLocator = '';
 let cameraQualificationAutoValidationJob = '';
@@ -2411,6 +2412,10 @@ function updateCameraReferenceActions() {
   if (!select || !main || !full) return;
   const shared = select.selectedOptions[0]?.dataset.referenceAction === 'validate-reference';
   main.textContent = shared ? 'Validate reference' : select.selectedOptions[0]?.dataset.referenceAction === 'recharacterize' ? 'Re-characterize reference' : 'Characterize & Validate';
+  const busy = cameraCharacterizationRunning || cameraCharacterizationStarting ||
+    Boolean(window.cameraValidationRunning) || cameraValidationStarting;
+  select.disabled = busy;
+  main.disabled = busy || !select.selectedOptions[0] || select.selectedOptions[0].disabled;
   full.hidden = !shared;
   full.disabled = main.disabled;
 }
@@ -2419,6 +2424,7 @@ function renderCameraCharacterizationStatus(status) {
   const select = document.getElementById('camera-characterization-select');
   if (!select) return;
 
+  cameraCharacterizationRunning = Boolean(status.running);
   if (Array.isArray(status.qualification_candidates)) {
     const selected = select.value;
     select.replaceChildren();
@@ -2427,20 +2433,27 @@ function renderCameraCharacterizationStatus(status) {
       option.value = entry.transport_locator || '';
       option.dataset.characterized = entry.characterized ? '1' : '0';
       option.dataset.referenceAction = entry.reference_action || '';
+      option.disabled = entry.available === false;
       const label = entry.display_label || entry.model || option.value;
       option.textContent = entry.characterized ? label : `NEW · ${label}`;
       if (entry.reference_check) option.textContent += ` · Reference: ${entry.reference_check.status}`;
+      if (entry.state === 'CONNECT_ON_START') option.textContent += ' · Connect on start';
+      else if (option.disabled && entry.state) {
+        option.textContent += ` · ${entry.state}`;
+        if (entry.unavailable_reason) option.textContent += ` (${entry.unavailable_reason})`;
+      }
       if (!entry.characterized) option.classList.add('camera-new-option');
       select.appendChild(option);
     }
     if ([...select.options].some(option => option.value === selected)) select.value = selected;
+    else if (!select.selectedOptions.length && select.options.length) select.selectedIndex = 0;
   }
 
   const characterizationBusy = Boolean(status.running) || cameraCharacterizationStarting;
   const validationBusy = Boolean(window.cameraValidationRunning) || cameraValidationStarting;
   select.disabled = characterizationBusy || validationBusy;
   document.getElementById('camera-characterization-start').disabled =
-    characterizationBusy || validationBusy || !select.options.length;
+    characterizationBusy || validationBusy || !select.selectedOptions[0] || select.selectedOptions[0].disabled;
   updateCameraReferenceActions();
   document.getElementById('camera-characterization-cancel').disabled =
     !status.running && !window.cameraValidationRunning;
@@ -2542,8 +2555,8 @@ async function startCameraCharacterizationAction(fullReference) {
   const option = select && select.selectedOptions ? select.selectedOptions[0] : null;
   const characterized = Boolean(option && option.dataset.characterized === '1');
   const validateReference = !fullReference && option?.dataset.referenceAction === 'validate-reference';
-  if (!locator) {
-    flash('Select a connected camera first.', 'red');
+  if (!locator || !option || option.disabled) {
+    flash('Select an available camera first.', 'red');
     return;
   }
   cameraQualificationLocator = locator;
@@ -7084,7 +7097,7 @@ function showTab(n) {
   const pageIds = ['devices-panel', 'page-0', 'page-1', 'page-2', 'page-exposure-opt', 'retired-page-5', 'page-3', 'controls-panel', 'page-4', 'add-camera-panel'];
   document.querySelectorAll('#pages > .page').forEach(p => p.classList.toggle('active', p.id === pageIds[n]));
   state.currentPage = n;
-  if (n === 9) loadSonyRegistered();
+  if (n === 9) { loadSonyRegistered(); void pollCameraCharacterization(); }
   if (n === 0 || n === 6) pollSonyCameraStatus();
   if (n === 3) {
     loadCameraConfigList();
@@ -7177,6 +7190,7 @@ setInterval(() => {
   if (countdownCircumstances) updateCountdowns(countdownCircumstances);
 }, 1000);
 setInterval(pollSonyCameraStatus, 5000);
+setInterval(() => { if (state.currentPage === 9) void pollCameraCharacterization(); }, 5000);
 // Camera toutes les 10s
 // Camera status is refreshed by Socket.IO status_update.  Keep the explicit
 // load at startup, but do not add a second periodic /api/status poll.
@@ -7267,13 +7281,10 @@ function renderCameraValidationStatus(status) {
   if (result && result.validation_id) cameraValidationLastResultId = result.validation_id;
 
   const cancel = document.getElementById('camera-characterization-cancel');
-  if (cancel) cancel.disabled = !status.running;
+  if (cancel) cancel.disabled = !status.running && !cameraCharacterizationRunning;
   const select = document.getElementById('camera-characterization-select');
   const start = document.getElementById('camera-characterization-start');
-  if (!status.running && !cameraCharacterizationStarting) {
-    if (select) select.disabled = false;
-    if (start) start.disabled = !select || !select.options.length;
-  }
+  if (start && select) updateCameraReferenceActions();
 }
 
 async function pollCameraValidation() {

@@ -53,7 +53,8 @@ class FakeWorker:
         self.info = {'model':'TEST', 'diagnostic_ready':True, 'sony':{'mac_address':MAC}}
     def sony_status(self):
         return self.info
-    def sony_characterization_plan(self):
+    def sony_characterization_plan(self, focus_mode=None):
+        assert focus_mode == 'operator'
         return {'cells': [(65536+125,100,0)], 'repeats':3, 'identity':{'captures':0}, 'capabilities':{}}
     def sony_characterization_sample(self, cell, identity, *, generation):
         assert generation == self.generation
@@ -64,8 +65,24 @@ class FakeWorker:
             'photo_ms':30, 'ready_ms':25, 'first_ms':10, 'last_ms':10, 'command_ms':5, 'events_ms':[10]}}
 
 
+class Registry:
+    def __init__(self):
+        self.records = [{
+            'device_id':'sony:'+MAC, 'backend':'sony_sdk', 'transport':'wifi',
+            'mac_address':MAC, 'model':'TEST', 'name':'Camera', 'auto_connect':True,
+        }]
+
+    def list(self):
+        return list(self.records)
+
+    def get(self, mac):
+        return next((r for r in self.records if r['mac_address'] == mac), None)
+
+
 def setup_job(tmp_path):
-    runtime = CameraWorkerRuntime()
+    registry = Registry()
+    runtime = CameraWorkerRuntime(sony_registry_factory=lambda: registry,
+                                  sony_profile_directory=tmp_path)
     worker = FakeWorker()
     runtime._registry[1] = worker
     runtime._camera_entries[1] = {'device_id':'sony:'+MAC, 'backend':'sony_sdk', 'transport':'wifi', 'mac_address':MAC, 'model':'TEST'}
@@ -237,3 +254,115 @@ def test_eclipse_initialization_does_not_change_operator_focus(tmp_path, monkeyp
         assert owner._client.call("get", "FocusMode")["value"] == physical_mode
     finally:
         owner.stop()
+
+def test_registry_candidates_without_rig_and_ephemeral_owner(tmp_path):
+    registry = Registry()
+    created = []
+
+    class TemporaryWorker(FakeWorker):
+        def configure_camera(self, entry):
+            assert entry['mac_address'] == MAC
+        def start(self):
+            self.started = True
+        def stop(self, timeout=2):
+            self.stopped = True
+            return True
+
+    def factory(**kwargs):
+        assert kwargs['rig_id'] == 0
+        worker = TemporaryWorker()
+        created.append(worker)
+        return worker
+
+    runtime = CameraWorkerRuntime(worker_factory=factory,
+                                  sony_registry_factory=lambda: registry,
+                                  sony_profile_directory=tmp_path)
+    job = SonyCharacterizationJob(runtime, directory=tmp_path)
+    candidate, = runtime.sony_characterization_candidates()
+    assert candidate['state'] == 'CONNECT_ON_START' and candidate['available']
+    assert runtime.active_camera_rig_ids() == () and not created
+    job.start('sony:'+MAC)
+    try:
+        wait_question(job)
+        assert len(created) == 1 and created[0].started
+        assert runtime.active_camera_rig_ids() == ()
+        busy, = runtime.sony_characterization_candidates()
+        assert not busy['available'] and busy['state'] == 'BUSY'
+        with pytest.raises(RuntimeError, match='SONY_CHARACTERIZATION_ACTIVE'):
+            runtime.reconcile({'rigs': []})
+    finally:
+        job.shutdown(timeout=5)
+    assert created[0].stopped
+    assert not runtime.sony_characterization_running()
+    assert not runtime._registry and not runtime._camera_entries
+    assert job.snapshot()['result']['status'] == 'CANCELLED'
+    assert not list(tmp_path.glob('*.json'))
+
+
+def test_registered_bound_unavailable_is_visible_and_not_admitted(tmp_path):
+    runtime, worker, _ = setup_job(tmp_path)
+    worker.info['diagnostic_ready'] = False
+    worker.info['sony'].update(state='RECOVERING', error='SESSION_BLOCKED')
+    candidate, = runtime.sony_characterization_candidates()
+    assert not candidate['available']
+    assert candidate['state'] == 'RECOVERING'
+    assert candidate['unavailable_reason'] == 'SESSION_BLOCKED'
+    with pytest.raises(ValueError):
+        runtime.reserve_sony_characterization('sony:'+MAC, replace_existing=False)
+    worker.info['diagnostic_ready'] = True
+    owner, entry, selected = runtime.reserve_sony_characterization('sony:'+MAC, replace_existing=False)
+    assert selected is worker and entry['focus_mode'] == 'operator'
+    assert not entry.get('standalone')
+    runtime.release_sony_characterization(owner)
+
+
+def test_failed_standalone_stop_keeps_runtime_reserved(tmp_path):
+    class Worker(FakeWorker):
+        def configure_camera(self, entry):
+            pass
+        def stop(self, timeout=2):
+            return False
+    registry = Registry()
+    runtime = CameraWorkerRuntime(worker_factory=lambda **kw: Worker(),
+                                  sony_registry_factory=lambda: registry,
+                                  sony_profile_directory=tmp_path)
+    owner, _, _ = runtime.reserve_sony_characterization('sony:'+MAC, replace_existing=False)
+    with pytest.raises(RuntimeError, match='SONY_CHARACTERIZATION_RELEASE_FAILED'):
+        runtime.release_sony_characterization(owner)
+    assert runtime.sony_characterization_running()
+    with pytest.raises(RuntimeError, match='SONY_CHARACTERIZATION_ACTIVE'):
+        runtime.reconcile({'rigs': []})
+
+
+@pytest.mark.parametrize('physical_mode', [1, 2])
+def test_operator_characterization_uses_physical_mode(tmp_path, monkeypatch, physical_mode):
+    if not BINARY.is_file():
+        pytest.skip("Build mock bridge first")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    registry = SonyCameraRegistry(tmp_path / "registry", partial(SonySdkClient, BINARY, allow_mock=True))
+    registry.register(MAC, "test-camera", "test-user", "test-password")
+    owner = SonySessionSupervisor(registry, MAC)
+    try:
+        owner.tick()
+        owner._client.call("set", "FocusMode", physical_mode)
+        plan = owner.characterization_plan('operator')
+        assert plan['identity']['captures'] == 0
+        assert plan['initialization_settings']['FocusMode'] == physical_mode
+        assert owner._client.call("get", "FocusMode")["value"] == physical_mode
+    finally:
+        owner.stop()
+
+
+def test_model_reference_available_without_rig_or_connection(tmp_path):
+    registry = Registry()
+    sample = {'shutter':65536+125,'iso':100,'aperture':0,'prepare_ms':20,
+              'photo_ms':30,'ready_ms':25,'first_ms':10,'last_ms':10,'command_ms':5,'events_ms':[10]}
+    save_candidate(make_candidate(MAC, 'TEST', [sample]*3), tmp_path)
+    runtime = CameraWorkerRuntime(sony_registry_factory=lambda: registry,
+                                  sony_profile_directory=tmp_path)
+    candidate, = runtime.sony_characterization_candidates()
+    assert candidate['characterized']
+    assert candidate['reference_action'] == 'recharacterize'
+    assert candidate['reference_check']['status'] == 'RECHARACTERIZE_REQUIRED'
+    with pytest.raises(ValueError):
+        runtime.reserve_sony_characterization('sony:'+MAC, replace_existing=False)

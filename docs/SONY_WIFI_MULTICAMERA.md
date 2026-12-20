@@ -369,12 +369,14 @@ A disconnected AF lens leaves the selected mode visible but unavailable, and
 initialization rejects it rather than silently switching to MF. USB lens AF
 is not exposed until a backend supplies affirmative capability evidence.
 
-The runtime applies the chosen policy before Sony Wi-Fi characterization:
+The runtime initializes the physical Sony for Wi-Fi characterization
+independently of RIG assignment. The operator's current camera focus mode
+is read from the SDK, not from a RIG's selected focus policy. Other settings:
 manual exposure, electronic shutter, RAW and maximum available lossless
 compression (full-size lossless L, lossless, or uncompressed), Daylight,
 card-only, Single initially, and TimeShift Shooting OFF on supported models.
-The operator sets the actual camera mode (MF for Manual/EAF, AF-S for Lens AF),
-and focuses before starting. Initialization verifies that choice, never changes
+The operator sets the actual camera mode (MF or AF-S),
+and focuses before starting. Initialization verifies the physical mode, never changes
 FocusMode, and disables AF with shutter and Pre-AF whenever AF-S is active.
 Pre-AF OFF is resolved from the installed SDK enum. No focus command, AF trigger,
 or EAF move is scheduled. AF-S users focus using the camera AF-ON button.
@@ -390,3 +392,22 @@ a changed initialization policy is not eligible for the short budget check.
 The focus position is operator-owned. The SET/PHOTO preparation and release
 verify the guarded mode and inhibit automatic refocus; they never adjust focus.
 Production scheduling/admission remains separately blocked.
+
+
+## Characterization without a RIG
+
+The persistent Sony registry supplies every characterization candidate, with
+model references and physical-camera validation status read from the profile
+store even when no session exists. A connected bound worker is reused by MAC
+only; a registered camera without an existing owner uses a private diagnostic
+process on explicit Start (no fake RIG is created or persisted). Its native
+MAC lock, generation/identity checks and the runtime's Trigger/IPC exclusion
+remain authoritative. The temporary process is stopped after completion,
+failure or cancellation; a failed stop retains ownership and blocks admission.
+Bound cameras whose sessions are not ready remain visible but disabled.
+Unowned cameras show Connect on start (availability is not yet verified).
+No RIG optics, focus selection or device assignment is changed.
+
+Changing physical focus modes can invalidate an existing initialization
+reference: validation still requires matching initialized settings; it does
+not silently authorize a timing profile for a different configuration.

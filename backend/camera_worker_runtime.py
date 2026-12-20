@@ -14,6 +14,8 @@ from backend.camera_process_worker import ProcessCameraWorker
 from backend.camera_worker import CameraWorker
 from backend.trigger_runtime import RuntimeClock
 from backend.sony_worker_binding import has_reserved_sony_identity, is_sony_sdk, sony_binding_mac
+from backend.sony_camera_registry import SonyCameraRegistry, SonyRegistryError
+from backend.sony_wifi_profile import DIRECTORY as SONY_PROFILE_DIRECTORY, characterization_summary
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,8 @@ class CameraWorkerRuntime:
         clock=None,
         worker_factory=ProcessCameraWorker,
         ipc_server_factory=None,
+        sony_registry_factory=SonyCameraRegistry,
+        sony_profile_directory=SONY_PROFILE_DIRECTORY,
     ) -> None:
         self._log = log_fn
         self._clock = clock or RuntimeClock()
@@ -101,6 +105,10 @@ class CameraWorkerRuntime:
         self._config: dict | None = None
         self._lock = threading.RLock()
         self._sony_characterization_owner = None
+        self._sony_characterization_worker = None
+        self._sony_characterization_cleanup_failed = False
+        self._sony_registry_factory = sony_registry_factory
+        self._sony_profile_directory = sony_profile_directory
 
     def _guard_characterization_locked(self):
         if self._sony_characterization_owner is not None:
@@ -110,52 +118,90 @@ class CameraWorkerRuntime:
         with self._lock:
             return self._sony_characterization_owner is not None
 
+    def _sony_bound_owner_locked(self, mac):
+        """Find an existing physical-camera owner, not a RIG requirement."""
+        for rig_id, entry in self._camera_entries.items():
+            if is_sony_sdk(entry) and sony_binding_mac(entry) == mac:
+                worker = self._registry.get(rig_id)
+                if worker is not None:
+                    return worker
+        return None
+
     def sony_characterization_candidates(self):
         with self._lock:
             candidates = []
-            if self._sony_characterization_owner is not None:
+            busy = bool(self._sony_characterization_owner is not None or
+                        self._ipc_session_ids or self._ipc_closing_session_ids or
+                        self._refresh_stopped_ipc_server_locked() is not None)
+            try:
+                records = self._sony_registry_factory().list()
+            except (SonyRegistryError, OSError):
+                # Registry failure must not make unrelated USB qualification
+                # unavailable. No Sony admission is possible in this state.
                 return candidates
-            for rig_id, entry in self._camera_entries.items():
-                if not is_sony_sdk(entry):
-                    continue
-                worker = self._registry.get(rig_id)
-                if worker is None:
-                    continue
-                try:
-                    info = worker.sony_status()
-                except Exception:
-                    continue
-                mac = sony_binding_mac(entry)
-                sony = info.get('sony') or {}
-                if (info.get('diagnostic_ready') is not True or sony.get('mac_address') != mac
-                        or info.get('model') != entry.get('model')):
-                    continue
-                characterized = bool(sony.get('characterization'))
-                candidates.append({'transport_locator': 'sony:' + mac, 'mac_address': mac,
-                    'rig_id': rig_id, 'model': entry['model'], 'backend': 'sony_sdk',
-                    'transport': 'wifi', 'display_label': entry['model'] + ' · Wi-Fi · RIG ' + str(rig_id),
-                    'present': True, 'characterized': characterized, 'pilotable': False,
-                    'reference_check': (sony.get('characterization') or {}).get('reference_check'),
-                    'reference_action': ('recharacterize' if (sony.get('characterization') or {}).get('reference_check', {}).get('status') == 'RECHARACTERIZE_REQUIRED'
-                                         else 'validate-reference' if characterized else 'start')})
+            for record in records:
+                mac = sony_binding_mac(record)
+                model = record['model']
+                profile = characterization_summary(mac, model, self._sony_profile_directory)
+                reference = (profile or {}).get('reference_check')
+                worker = self._sony_bound_owner_locked(mac)
+                # Unbound cameras have no session until the operator explicitly
+                # requests characterization. Unknown availability is not READY.
+                available = record.get('auto_connect') is True
+                state = 'CONNECT_ON_START' if available else 'DISABLED'
+                reason = None
+                if busy:
+                    available, state = False, 'BUSY'
+                elif worker is not None and available:
+                    try:
+                        info = worker.sony_status()
+                        sony = info.get('sony') or {}
+                        if sony.get('mac_address') == mac and info.get('model') == model:
+                            available = info.get('diagnostic_ready') is True
+                            state = sony.get('state') or ('READY' if available else 'UNAVAILABLE')
+                            reason = sony.get('error')
+                        else:
+                            available, state = False, 'UNAVAILABLE'
+                    except Exception:
+                        available, state = False, 'UNAVAILABLE'
+                candidates.append({
+                    'transport_locator': 'sony:' + mac, 'mac_address': mac,
+                    'model': model, 'backend': 'sony_sdk', 'transport': 'wifi',
+                    'display_label': record['name'] + ' · ' + model + ' · Wi-Fi',
+                    'present': True if state == 'READY' else None,
+                    'available': available, 'state': state, 'unavailable_reason': reason,
+                    'characterized': profile is not None, 'pilotable': False,
+                    'reference_check': reference,
+                    'reference_action': ('recharacterize' if (reference or {}).get('status') == 'RECHARACTERIZE_REQUIRED'
+                                         else 'validate-reference' if profile is not None else 'start'),
+                })
             return candidates
 
     def reserve_sony_characterization(self, locator, *, replace_existing):
-        """Called under Trigger admission, before the autonomous job starts."""
+        """Reserve a registered physical camera under Trigger admission."""
         with self._lock:
             self._guard_characterization_locked()
-            if self._guard_ipc_shutdown_locked() is not None or self._ipc_session_ids:
+            if (self._guard_ipc_shutdown_locked() is not None or self._ipc_session_ids
+                    or self._ipc_closing_session_ids):
                 raise RuntimeError('CAMERA_IPC_ACTIVE')
             matches = [c for c in self.sony_characterization_candidates()
-                       if c['transport_locator'] == locator and c['characterized'] == replace_existing]
+                       if c['transport_locator'] == locator and c['available']
+                       and c['characterized'] == replace_existing]
             if len(matches) != 1:
                 raise ValueError('Sony Wi-Fi camera unavailable or wrong characterization mode')
             entry = matches[0]
-            if self._config is not None:
-                rig = next(r for r in self._config.get('rigs', []) if r.get('rig_id') == entry['rig_id'])
-                from backend.rig_config import focus_mode
-                entry['focus_mode'] = focus_mode(rig)
-            worker = self._registry[entry['rig_id']]
+            record = self._sony_registry_factory().get(entry['mac_address'])
+            if record is None or record['model'] != entry['model'] or record.get('auto_connect') is not True:
+                raise ValueError('Sony registration changed')
+            worker = self._sony_bound_owner_locked(entry['mac_address'])
+            if worker is None:
+                # Slot zero is only a private diagnostic process label. It is
+                # never put in the RIG registry or exposed through camera IPC.
+                worker = self._worker_factory(rig_id=0, clock=self._clock, log_fn=self._log)
+                worker.configure_camera(record)
+                self._sony_characterization_worker = worker
+                entry['standalone'] = True
+            entry['focus_mode'] = 'operator'
             owner = object()
             self._sony_characterization_owner = owner
             return owner, entry, worker
@@ -164,7 +210,15 @@ class CameraWorkerRuntime:
         with self._lock:
             if self._sony_characterization_owner is not owner:
                 raise RuntimeError('Invalid characterization reservation')
+            if self._sony_characterization_worker is not None:
+                stopped, _ = self._stop_owned_worker(self._sony_characterization_worker, timeout=5.0)
+                if not stopped:
+                    # Keep ownership frozen if the child has not exited.
+                    self._sony_characterization_cleanup_failed = True
+                    raise RuntimeError('SONY_CHARACTERIZATION_RELEASE_FAILED')
+                self._sony_characterization_worker = None
             self._sony_characterization_owner = None
+            self._sony_characterization_cleanup_failed = False
 
     def run_portal_camera_mutation(self, callback):
         with self._lock:
@@ -814,6 +868,8 @@ class CameraWorkerRuntime:
         """
 
         with self._lock:
+            if self._sony_characterization_cleanup_failed:
+                self.release_sony_characterization(self._sony_characterization_owner)
             self._guard_characterization_locked()
             server = self._refresh_stopped_ipc_server_locked()
             workers = dict(self._registry)

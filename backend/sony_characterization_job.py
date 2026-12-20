@@ -3,9 +3,11 @@
 This produces measured candidates only. It never grants production admission.
 """
 import threading
+import time
 import uuid
 
 from backend.camera_characterization import CharacterizationJob, Cancelled
+from backend.sony_sdk_client import SonyBridgeError
 from backend.sony_wifi_profile import (make_candidate, save_candidate, DIRECTORY, cell_frames,
     load_candidate, validation_plan, reference_check, invalidate_reference_check, reference_digest)
 
@@ -39,9 +41,28 @@ class SonyCharacterizationJob(CharacterizationJob):
                 raise
         self._notify()
 
+    def _await_standalone_ready(self, entry, worker):
+        self.log('Connecting registered Sony Wi-Fi camera (no RIG required)')
+        worker.start()
+        deadline = time.monotonic() + 120.0
+        while time.monotonic() < deadline:
+            self.check()
+            info = worker.sony_status()
+            sony = info.get('sony') or {}
+            if (info.get('diagnostic_ready') is True and info.get('model') == entry['model']
+                    and sony.get('mac_address') == entry['mac_address']):
+                return
+            if sony.get('state') in ('ATTENTION', 'BLOCKED', 'DISABLED'):
+                raise SonyBridgeError(sony.get('error') or 'CAMERA_NOT_READY')
+            time.sleep(.25)
+        raise SonyBridgeError('CAMERA_NOT_READY')
+
     def _measure(self, owner, entry, worker, validate_reference=False):
         result = {'status': 'FAILED', 'files': [], 'schema_version': 1}
         try:
+            self.check()
+            if entry.get('standalone'):
+                self._await_standalone_ready(entry, worker)
             self.check()
             generation = worker.generation
             plan = (worker.sony_characterization_plan(entry['focus_mode']) if 'focus_mode' in entry
@@ -112,7 +133,12 @@ class SonyCharacterizationJob(CharacterizationJob):
             self.log('Characterization failed; no automatic retry: ' + result['error'])
         finally:
             # Never release the reservation while a sample is still running.
-            self.runtime.release_sony_characterization(owner)
+            try:
+                self.runtime.release_sony_characterization(owner)
+            except RuntimeError:
+                # Do not advertise ownership as released on a failed stop.
+                self.log('Standalone camera release failed; runtime remains blocked')
+                result = {**result, 'status': 'FAILED', 'error': 'SONY_CHARACTERIZATION_RELEASE_FAILED'}
             with self.condition:
                 self.result = result
                 self.running = False

@@ -282,9 +282,17 @@ class SonySessionSupervisor:
 
     def _initialize_eclipse_locked(self, focus_mode):
         """Caller owns the exclusive SDK session. No release is issued here."""
-        if focus_mode not in ('manual', 'eaf', 'autofocus'):
+        if focus_mode not in ('manual', 'eaf', 'autofocus', 'operator'):
             raise ValueError('Missing physical focus policy')
         identity = self._characterization_identity()
+        if focus_mode == 'operator':
+            # Characterization observes the physical mode, never the RIG's
+            # focus selection. The native guard verifies it again before any
+            # settings write; no automatic mode change or AF command.
+            physical = self._client.call('get', 'FocusMode', timeout_s=10)
+            if not physical.get('readable') or physical.get('value') not in (1, 2):
+                raise SonyBridgeError('INITIALIZATION_FAILED_FocusMode')
+            focus_mode = 'autofocus' if physical['value'] == 2 else 'manual'
         lens = self.snapshot().get('lens')
         if lens is None and focus_mode == 'autofocus':
             raise SonyBridgeError('LENS_STATUS_UNAVAILABLE')
