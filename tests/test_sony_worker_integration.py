@@ -343,7 +343,9 @@ def test_autonomous_characterization_real_process_and_mock_bridge(registry, tmp_
     from backend.sony_characterization_job import SonyCharacterizationJob
     from backend.sony_wifi_profile import load_candidate
     profile = register(registry, MACS[0])
-    runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None)
+    runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None,
+                                  sony_registry_factory=lambda: registry,
+                                  sony_profile_directory=tmp_path / 'profiles')
     job = SonyCharacterizationJob(runtime, directory=tmp_path / 'profiles')
     try:
         runtime.reconcile(config([profile]))
