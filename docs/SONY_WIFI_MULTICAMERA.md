@@ -293,3 +293,29 @@ An absent lens name is not proof that no optical instrument is physically mounte
 Lens serial/version and range are best-effort, and AF capability is reported only
 when the SDK provides affirmative evidence. The Sony Wi-Fi production capture
 qualification gate is unchanged.
+
+## Mixed single and native exposure-bracket characterization (1 EV)
+
+The autonomous System > Camera characterization retains all advertised finite
+single shutter speeds and adds representative native continuous brackets of
+3, 5, 7 and 9 frames, only when the camera advertises the matching DriveMode
+and the entire predicted shutter grid. It selects fast, intermediate and
+long centers (up to 8 s on the slowest view), with three repetitions per cell
+and a 500 physical-photo cap. A full A7 V capability set from the first
+hardware run yields 165 single photos plus 261 bracket photos (426 total).
+Counts in the UI refer to physical photos, not trigger operations.
+
+Set the camera to Single Shooting before starting (the SDK must advertise
+writable shutter speed and ISO 100). A mixed run may finish in bracket mode.
+Settings are not restored. The bridge preserves final readback, single-use
+tokens, capture counters, the durable uncertain-release marker and card-idle
+confirmation. If shutter/ISO/aperture is writable in the current bracket,
+it can be changed directly; otherwise preparation returns to Single first.
+No failed capture is replayed. The mock verifies callback counts, not EXIF.
+
+The mixed candidate uses schema 2; historical single-only candidates remain
+schema 1 and readable. Each measured cell retains guarded SET and PHOTO
+budgets; bracket cells include frame count, 1 EV and predicted shutter times,
+not measured EXIF. Runtime admission remains blocked until operational
+qualification. Exact cell budgets must not be extrapolated to untested
+centers. Verify physical RAW count and exposure values independently.

@@ -6,7 +6,7 @@ import threading
 import uuid
 
 from backend.camera_characterization import CharacterizationJob, Cancelled
-from backend.sony_wifi_profile import make_candidate, save_candidate, DIRECTORY
+from backend.sony_wifi_profile import make_candidate, save_candidate, DIRECTORY, cell_frames
 
 
 class SonyCharacterizationJob(CharacterizationJob):
@@ -47,20 +47,24 @@ class SonyCharacterizationJob(CharacterizationJob):
             if worker.generation != generation:
                 raise RuntimeError('WORKER_GENERATION_CHANGED')
             cells, repeats = plan['cells'], plan['repeats']
-            count = len(cells) * repeats
+            count = sum(cell_frames(cell) for cell in cells) * repeats
+            singles = sum(cell_frames(cell) == 1 for cell in cells) * repeats
+            self.log(f'Singles: {singles}; native 1-EV brackets: {len(cells)*repeats - singles}')
             self.log(f"{entry['model']} Wi-Fi: {count} RAW captures, ISO 100, fixed aperture")
             if not self.ask(f'{count} real RAW captures will be recorded on the card. '
                             'Set the desired fixed aperture; settings will change. Start?', kind='start'):
                 raise Cancelled('Operator declined')
             identity = plan['identity']
             observations = []
+            confirmed = 0
             for _ in range(repeats):
                 for cell in cells:
                     self.check()
                     measured = worker.sony_characterization_sample(cell, identity, generation=generation)
                     identity = measured['identity']
                     observations.append(measured['sample'])
-                    self.log(f'Confirmed {len(observations)}/{count} captures')
+                    confirmed += cell_frames(cell)
+                    self.log(f'Confirmed {confirmed}/{count} captures ({cell_frames(cell)} in last operation)')
             profile = make_candidate(entry['mac_address'], entry['model'], observations)
             profile['advertised_capabilities'] = plan['capabilities']
             with self.condition:
@@ -69,7 +73,7 @@ class SonyCharacterizationJob(CharacterizationJob):
                     raise RuntimeError('WORKER_GENERATION_CHANGED')
                 path = save_candidate(profile, self.directory)
                 result = {'status': 'CANDIDATE', 'qualification': 'CANDIDATE',
-                          'schema_version': 1, 'captures': count, 'files': [path.name],
+                          'schema_version': profile['schema_version'], 'captures': count, 'files': [path.name],
                           'production_ready': False}
             self.log('Candidate published; production qualification is still required')
         except Cancelled:

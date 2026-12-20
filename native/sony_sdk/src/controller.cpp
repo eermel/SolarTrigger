@@ -139,13 +139,13 @@ PreparedDiagnostic Session::prepare_diagnostic(unsigned count,U64 shutter){
         return {after.state,count,shutter};
     }catch(...){blocked_=true;throw;}
 }
-PreparedDiagnostic Session::prepare_production(U64 shutter,U64 iso,U64 aperture){
-    // Only single exposures have a defined production preparation here.
-    capture_budget(shutter,1,30);
+PreparedDiagnostic Session::prepare_production(U64 shutter,U64 iso,U64 aperture,unsigned count){
+    // Native continuous bracket, 1 EV. The guarded admission is unchanged.
+    capture_budget(shutter,count,30);
     if(!iso||iso>1024000||aperture>65535)throw std::runtime_error("invalid exposure settings");
     auto before=info();
     if(before.blocked)throw std::runtime_error("session blocked");
-    PreparedDiagnostic plan{before.state,1,shutter,iso,aperture,true};
+    PreparedDiagnostic plan{before.state,count,shutter,iso,aperture,true};
     try{
         auto ensure_setting=[&](const std::string& name,U64 value){
             auto p=read(name);
@@ -157,10 +157,22 @@ PreparedDiagnostic Session::prepare_production(U64 shutter,U64 iso,U64 aperture)
         ensure_setting("FocusMode",1);
         ensure_setting("FileType",2);
         ensure_setting("StillImageStoreDestination",2);
-        ensure_setting("DriveMode",drive(1));
-        ensure_setting("IsoSensitivity",iso);
-        ensure_setting("ShutterSpeed",shutter);
-        if(aperture)ensure_setting("FNumber",aperture);
+        // Change exposure in the currently selected bracket mode if the SDK
+        // advertises writability. If not, leave bracket mode before writing.
+        // Never retry an ambiguous write or a capture.
+        auto ensure_exposure=[&](const std::string& name,U64 value){
+            auto p=read(name);
+            if(!p.readable)throw std::runtime_error("property not readable: "+name);
+            if(p.value==value)return;
+            if(!p.writable && get(*camera_,"DriveMode")!=drive(1))
+                ensure_setting("DriveMode",drive(1));
+            ensure_setting(name,value);
+        };
+        if(count==1)ensure_setting("DriveMode",drive(1));
+        ensure_exposure("IsoSensitivity",iso);
+        ensure_exposure("ShutterSpeed",shutter);
+        if(aperture)ensure_exposure("FNumber",aperture);
+        ensure_setting("DriveMode",drive(count));
         verify_diagnostic_settings(plan);
         auto after=info();
         if(after.blocked||!same_session(before.state,after.state))

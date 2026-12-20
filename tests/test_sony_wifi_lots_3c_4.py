@@ -293,3 +293,37 @@ def test_register_releases_orphaned_binding(registry):
     assert saved[0]['rigs'][0]['devices']['camera'] is None
     assert config['rigs'][0]['devices']['camera'] == binding_from_record(record)
     assert result['camera']['registered'] and registry.get(MAC)['name'] == 'New'
+
+
+def test_mixed_characterization_bracket_evidence_and_native_counts(registry, tmp_path):
+    from backend.sony_wifi_profile import make_candidate, measure_cell, bracket_views
+    record = register(registry)
+    observations = []
+    with registry.open_registered(MAC) as client:
+        for frames in (1, 3, 5, 7, 9):
+            for _ in range(3):
+                observations.append(measure_cell(client, shutter_code('1/250'), 100, 0, frames))
+        assert client.call('status')['captures'] == 75
+    profile = make_candidate(MAC, record['model'], observations)
+    assert profile['schema_version'] == 2
+    assert profile['timing_contract']['supported_bracket_frames'] == [3, 5, 7, 9]
+    assert len(profile['cells']) == 5
+    assert all(c['samples'] == 3 for c in profile['cells'])
+    assert profile['cells'][-1]['predicted_views_s'] == bracket_views(shutter_code('1/250'), 9)
+    save_candidate(profile, tmp_path)
+    assert load_candidate(MAC, record['model'], tmp_path) == profile
+    observations[-1]['events_ms'].pop()
+    with pytest.raises(ValueError, match='Inconsistent observed durations'):
+        make_candidate(MAC, record['model'], observations)
+
+
+def test_native_bracket_token_cannot_be_replayed(registry):
+    register(registry)
+    with registry.open_registered(MAC) as client:
+        token = client.call('prepare_production', shutter_code('1/250'), 100, 0, 7)['token']
+        assert client.call('get', 'DriveMode')['value'] == 0x4031c
+        result = client.call('fire_production', token, 30, time.monotonic_ns()+5_000_000_000)
+        assert result['ok'] and result['received'] == result['expected'] == 7
+        with pytest.raises(SonyBridgeError, match='STALE_PREPARATION'):
+            client.call('fire_production', token, 30, time.monotonic_ns()+5_000_000_000)
+        assert client.call('status')['captures'] == 7

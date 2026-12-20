@@ -358,7 +358,8 @@ def test_autonomous_characterization_real_process_and_mock_bridge(registry, tmp_
         candidate = load_candidate(MACS[0], profile['model'], tmp_path / 'profiles')
         assert len(candidate['observations']) >= 3
         assert worker.read_info()['production_ready'] is False
-        assert worker.read_info()['sony']['session']['captures'] == len(candidate['observations'])
+        assert worker.read_info()['sony']['session']['captures'] == sum(s.get('frames', 1) for s in candidate['observations'])
+        assert candidate['timing_contract']['supported_bracket_frames'] == [3, 5, 7, 9]
     finally:
         job.shutdown()
         runtime.shutdown()

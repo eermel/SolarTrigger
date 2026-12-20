@@ -159,3 +159,22 @@ def test_http_sony_characterization_uses_remote_not_usb(monkeypatch):
         response = client.post('/api/camera-characterization/start', json={'locator':'sony:'+MAC})
         assert response.status_code == 202
         assert calls[-1] == ('start',{'locator':'sony:'+MAC,'replace_existing':False})
+
+
+def test_eclipse_bracket_plan_uses_advertised_modes_and_full_shutter_grid():
+    from backend.sony_exposure_planner import SONY_SPEEDS
+    from backend.sony_wifi_profile import BRACKET_DRIVE, bracket_views, cell_frames, shutter_code
+    raw = [
+        {'name': 'IsoSensitivity', 'readable': True, 'writable': True, 'choices': [100]},
+        {'name': 'ShutterSpeed', 'readable': True, 'writable': True,
+         'choices': [shutter_code(speed) for speed, _ in SONY_SPEEDS if 1/8000 <= _ <= 30]},
+        {'name': 'DriveMode', 'readable': True, 'writable': True, 'choices': [1, *BRACKET_DRIVE.values()]},
+    ]
+    plan = advertised_characterization_plan(raw)
+    assert len([c for c in plan['cells'] if cell_frames(c) == 1]) == 55
+    assert {cell_frames(c) for c in plan['cells']} == {1, 3, 5, 7, 9}
+    for size in BRACKET_DRIVE:
+        assert max(max(bracket_views(c[0], size)) for c in plan['cells'] if cell_frames(c) == size) == 8
+    assert sum(map(cell_frames, plan['cells'])) * plan['repeats'] == 426
+    raw[-1]['choices'] = [1, BRACKET_DRIVE[3]]
+    assert {cell_frames(c) for c in advertised_characterization_plan(raw)['cells']} == {1, 3}

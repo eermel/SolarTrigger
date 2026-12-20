@@ -47,7 +47,7 @@ def main(argv=None):
                 raise ValueError('test-photo requires exactly one exposure cell')
             profile = load_candidate(mac, record['model'])
             s, iso, aperture = requested[0]
-            matches = [c for c in profile['cells'] if c['iso'] == iso and c['aperture'] == aperture and exposure_seconds(c['shutter']) == exposure_seconds(s)]
+            matches = [c for c in profile['cells'] if c.get('frames', 1) == 1 and c['iso'] == iso and c['aperture'] == aperture and exposure_seconds(c['shutter']) == exposure_seconds(s)]
             if len(matches) != 1:
                 raise ValueError('Exposure cell not characterized')
             cell = matches[0]

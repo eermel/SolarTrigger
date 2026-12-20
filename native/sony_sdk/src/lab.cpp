@@ -27,7 +27,7 @@ void Log::capture(const std::string& id,const Result& r){std::lock_guard<std::mu
 Property property(Camera& c,const std::string& name){for(auto p:c.properties())if(p.name==name)return p;throw std::runtime_error("property unavailable: "+name);}
 U64 get(Camera& c,const std::string& name){auto p=property(c,name);if(!p.readable)throw std::runtime_error("property not readable: "+name);return p.value;}
 double set_verified(Camera& c,const std::string& name,U64 value,std::chrono::milliseconds timeout){check_interrupt();auto before=c.state();if(!before.connected)throw std::runtime_error("not connected");auto p=property(c,name);if(!p.readable||!p.writable)throw std::runtime_error("property not readable/writable: "+name);if(!p.choices.empty()&&std::find(p.choices.begin(),p.choices.end(),value)==p.choices.end())throw std::runtime_error("unsupported value: "+name);if(p.value==value)return 0;auto start=Clock::now();c.set(name,value);while(Clock::now()-start<timeout){check_interrupt();check(before,c.state());if(get(c,name)==value){check(before,c.state());return ms(start,Clock::now());}std::this_thread::sleep_for(20ms);}throw std::runtime_error("readback timeout: "+name);}
-U64 drive(unsigned n){switch(n){case 1:return 1;case 3:return 0x4030a;case 5:return 0x4030b;case 9:return 0x4030c;default:throw std::runtime_error("supported counts: 1,3,5,9");}}
+U64 drive(unsigned n){switch(n){case 1:return 1;case 3:return 0x4030a;case 5:return 0x4030b;case 7:return 0x4031c;case 9:return 0x4030c;default:throw std::runtime_error("supported counts: 1,3,5,7,9");}}
 std::chrono::milliseconds capture_budget(U64 shutter,unsigned count,unsigned minimum_seconds){
  drive(count);
  if(shutter>0xffffffffULL || minimum_seconds>300)throw std::runtime_error("unsupported capture budget");

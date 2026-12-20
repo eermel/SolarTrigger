@@ -37,7 +37,7 @@ public:
     // Experimental guarded diagnostic primitive. Not a qualified scheduler
     // timing contract; admission checks run before any shutter command.
     PreparedDiagnostic prepare_diagnostic(unsigned count, U64 shutter);
-    PreparedDiagnostic prepare_production(U64 shutter, U64 iso, U64 aperture);
+    PreparedDiagnostic prepare_production(U64 shutter, U64 iso, U64 aperture, unsigned count=1);
     bool matches_diagnostic(const PreparedDiagnostic&) const;
     Result fire_diagnostic(const PreparedDiagnostic&, unsigned timeout, U64 deadline_ns);
     Report benchmark(unsigned count,unsigned cycles,unsigned timeout,const RunObserver& = {});

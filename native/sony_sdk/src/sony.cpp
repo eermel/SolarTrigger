@@ -18,6 +18,7 @@
 namespace lab {
 namespace {
 using namespace SCRSDK;
+static_assert(CrDrive_Continuous_Bracket_10Ev_7pics == 0x4031c, "Sony SDK BRK7 encoding mismatch");
 using namespace std::chrono_literals;
 void checked(CrError e,const std::string& what){if(e!=CrError_None){std::ostringstream s;s<<what<<" SDK error 0x"<<std::hex<<static_cast<unsigned>(e);throw std::runtime_error(s.str());}}
 const std::pair<unsigned,const char*> names[]={

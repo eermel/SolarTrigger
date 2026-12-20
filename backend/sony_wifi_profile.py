@@ -12,11 +12,14 @@ from pathlib import Path
 import tempfile
 import time
 
-from backend.camera_timing_contract import SAFETY_POLICY, budget_ms, validate_timing_contract_v3
+from backend.camera_timing_contract import SAFETY_POLICY, budget_ms, derive_bracket_components, validate_timing_contract_v3
+from backend.sony_exposure_planner import SONY_SPEEDS
 from backend.runtime_paths import CAMERA_PROFILE_DIR
 from backend.sony_sdk_client import normalize_mac, SonyBridgeError
 
 DIRECTORY = CAMERA_PROFILE_DIR / 'sony_wifi'
+BRACKET_DRIVE = {3: 0x4030a, 5: 0x4030b, 7: 0x4031c, 9: 0x4030c}
+MAX_PHOTOS = 500
 
 
 def shutter_code(value):
@@ -47,18 +50,45 @@ def _cell(shutter, iso, aperture):
     return shutter, iso, aperture
 
 
-def _confirmed_result(result):
+def bracket_views(shutter, frames):
+    """Predicted 1-EV exposure grid, not EXIF evidence from the camera."""
+    if type(frames) is not int or frames not in (1, *BRACKET_DRIVE):
+        raise ValueError('Unsupported native bracket size')
+    if frames == 1:
+        return [exposure_seconds(shutter)]
+    center = exposure_seconds(shutter)
+    grid = [float(seconds) for _, seconds in SONY_SPEEDS]
+    views = []
+    for ev in range(-(frames // 2), frames // 2 + 1):
+        target = center * 2**ev
+        nearest = min(grid, key=lambda x: abs(math.log2(x / target)))
+        if abs(math.log2(nearest / target)) > .12 or nearest > 8:
+            raise ValueError('Bracket outside supported eclipse exposure range')
+        views.append(nearest)
+    if len(set(views)) != frames:
+        raise ValueError('Duplicate bracket exposure')
+    return views
+
+
+def cell_frames(cell):
+    frames = cell[3] if len(cell) == 4 else 1
+    if len(cell) not in (3, 4) or type(frames) is not int or frames not in (1, *BRACKET_DRIVE):
+        raise ValueError('Invalid characterization cell')
+    return frames
+
+
+def _confirmed_result(result, frames=1):
     if (not isinstance(result, dict) or result.get('ok') is not True
             or result.get('release_attempted') is not True
-            or type(result.get('received')) is not int or result['received'] != 1
-            or type(result.get('expected')) is not int or result['expected'] != 1
+            or type(result.get('received')) is not int or result['received'] != frames
+            or type(result.get('expected')) is not int or result['expected'] != frames
             or result.get('status') != 'EVENTS_OK'
-            or not isinstance(result.get('events_ms'), list) or len(result['events_ms']) != 1):
+            or not isinstance(result.get('events_ms'), list) or len(result['events_ms']) != frames):
         raise SonyBridgeError('CAPTURE_NOT_CONFIRMED')
     first = _duration(result['first_ms']); last = _duration(result['last_ms'])
     ready = _duration(result['ready_ms']); command = _duration(result['command_ms'])
-    event = _duration(result['events_ms'][0])
-    if not (first == last == event and ready >= max(last, command)):
+    events = [_duration(event) for event in result['events_ms']]
+    if not (first == events[0] and last == events[-1] and events == sorted(events) and ready >= max(last, command)):
         raise ValueError('Inconsistent capture observations')
     return {key: result[key] for key in ('first_ms', 'last_ms', 'ready_ms', 'command_ms', 'events_ms')}
 
@@ -98,11 +128,13 @@ def characterize(client, record, cells, *, repeats=3):
     return make_candidate(mac, record['model'], observations)
 
 
-def measure_cell(client, shutter, iso, aperture, *, expected_session=None):
+def measure_cell(client, shutter, iso, aperture, frames=1, *, expected_session=None):
     """One confirmed native sample; the caller owns the exclusive session."""
     _cell(shutter, iso, aperture)
     start = time.monotonic_ns()
-    token = client.call('prepare_production', shutter, iso, aperture, timeout_s=30)
+    views = bracket_views(shutter, frames)
+    args = (shutter, iso, aperture) if frames == 1 else (shutter, iso, aperture, frames)
+    token = client.call('prepare_production', *args, timeout_s=30)
     prepared = time.monotonic_ns()
     if not isinstance(token, dict) or type(token.get('token')) is not int or token['token'] <= 0:
         raise SonyBridgeError('INVALID_PREPARATION_RESPONSE')
@@ -111,18 +143,21 @@ def measure_cell(client, shutter, iso, aperture, *, expected_session=None):
         client.call('discard_production', token['token'], timeout_s=5)
         raise SonyBridgeError('STALE_PREPARATION')
     result = client.call('fire_production', token['token'], 30, prepared + 5_000_000_000,
-                         timeout_s=max(45, 2 * exposure_seconds(shutter) + 25))
+                         timeout_s=max(45, 2 * sum(views) + 25 + frames))
     ended = time.monotonic_ns()
-    confirmed = _confirmed_result(result)
-    return dict(shutter=shutter, iso=iso, aperture=aperture,
-                prepare_ms=(prepared-start)/1e6, photo_ms=(ended-prepared)/1e6, **confirmed)
+    confirmed = _confirmed_result(result, frames)
+    sample = dict(shutter=shutter, iso=iso, aperture=aperture,
+                  prepare_ms=(prepared-start)/1e6, photo_ms=(ended-prepared)/1e6, **confirmed)
+    if frames > 1:
+        sample.update(frames=frames, step_ev=1, predicted_views_s=views)
+    return sample
 
 
 def advertised_characterization_plan(raw):
-    """Only advertised finite shutter choices, at ISO100 and fixed aperture.
+    """All finite singles plus representative advertised 1-EV brackets.
 
-    This is a conservative single-exposure characterization, not proof of
-    other ISO/aperture combinations or native bracketing support.
+    Exercise the fastest usable center, 1/500 s, 1/30 s and the slowest
+    center covering up to 8 s. Never extrapolate per-cell budgets.
     """
     names = {'ShutterSpeed', 'IsoSensitivity', 'FNumber', 'DriveMode', 'FileType',
              'ShutterType', 'ExposureProgramMode', 'FocusMode', 'StillImageStoreDestination'}
@@ -147,8 +182,32 @@ def advertised_characterization_plan(raw):
             codes[fraction] = min(code, codes.get(fraction, code))
     if not codes or len(codes) * 3 > 500:
         raise ValueError('Unsupported number of finite shutter choices')
-    return {'cells': [(codes[s], 100, 0) for s in sorted(codes)],
-            'capabilities': capabilities, 'repeats': 3}
+    cells = [(codes[s], 100, 0) for s in sorted(codes)]
+    mode = capabilities.get('DriveMode', {})
+    advertised = mode.get('choices', []) if mode.get('readable') is True and mode.get('writable') is True else []
+    # Match the entire predicted bracket grid with the actual advertised
+    # shutters, not merely its centre. Skip out-of-range or clipped groups.
+    seconds = {float(s) for s in codes}
+    for frames, drive in BRACKET_DRIVE.items():
+        if drive not in advertised:
+            continue
+        possible = []
+        for center in sorted(codes):
+            try:
+                views = bracket_views(codes[center], frames)
+            except ValueError:
+                continue
+            if all(view in seconds for view in views):
+                possible.append(center)
+        if not possible:
+            continue
+        selected = {possible[0], possible[-1]}
+        for target in (1/500, 1/30):
+            selected.add(min(possible, key=lambda center: abs(math.log2(float(center)/target))))
+        cells.extend((codes[center], 100, 0, frames) for center in sorted(selected))
+    if sum(cell_frames(cell) for cell in cells) * 3 > MAX_PHOTOS:
+        raise ValueError('Too many planned physical photos')
+    return {'cells': cells, 'capabilities': capabilities, 'repeats': 3}
 
 
 def make_candidate(mac, model, observations):
@@ -158,44 +217,63 @@ def make_candidate(mac, model, observations):
     if not isinstance(observations, list) or not 1 <= len(observations) <= 500:
         raise ValueError('Invalid characterization observations')
     grouped = {}
+    singles = []
+    brackets = {}
     for sample in observations:
         key = _cell(sample['shutter'], sample['iso'], sample['aperture'])
+        frames = cell_frames((*key, sample.get('frames', 1)))
+        views = bracket_views(key[0], frames)
+        if frames > 1:
+            if sample.get('step_ev') != 1 or sample.get('predicted_views_s') != views:
+                raise ValueError('Invalid bracket exposure evidence')
+            brackets.setdefault(frames, []).append(max(0, sample['photo_ms'] - sum(views)*1000))
+        else:
+            singles.append(sample)
         for field in ('prepare_ms', 'photo_ms', 'ready_ms', 'first_ms', 'last_ms', 'command_ms'):
             _duration(sample[field])
         events = sample.get('events_ms')
-        if (not isinstance(events, list) or len(events) != 1
-                or _duration(events[0]) != sample['first_ms']
+        if (not isinstance(events, list) or len(events) != frames
+                or [_duration(event) for event in events] != sorted(events)
+                or events[0] != sample['first_ms'] or events[-1] != sample['last_ms']
                 or sample['photo_ms'] < sample['ready_ms']
-                or sample['ready_ms'] < max(sample['first_ms'], sample['command_ms'])
-                or sample['first_ms'] != sample['last_ms']):
+                or sample['ready_ms'] < max(sample['last_ms'], sample['command_ms'])):
             raise ValueError('Inconsistent observed durations')
-        grouped.setdefault(key, []).append(sample)
-    if not grouped or any(len(samples) < 3 for samples in grouped.values()):
+        grouped.setdefault((*key, frames), []).append(sample)
+    if not singles or not grouped or any(len(samples) < 3 for samples in grouped.values()):
         raise ValueError('At least three confirmed captures per exposure cell required')
-    # Full wall-time budget per measured cell; no extrapolation to untested cells.
-    cells = [dict(shutter=key[0], iso=key[1], aperture=key[2], samples=len(samples),
-                  prepare_budget_ms=budget_ms(s['prepare_ms'] for s in samples),
-                  photo_budget_ms=budget_ms(s['photo_ms'] for s in samples))
-             for key, samples in sorted(grouped.items())]
+    if sum(key[3] * len(samples) for key, samples in grouped.items()) > MAX_PHOTOS:
+        raise ValueError('Too many physical photos')
+    # Preserve the legacy single-only schema and exact calculated budgets.
+    cells = []
+    for key, samples in sorted(grouped.items()):
+        cell = dict(shutter=key[0], iso=key[1], aperture=key[2], samples=len(samples),
+                    prepare_budget_ms=budget_ms(s['prepare_ms'] for s in samples),
+                    photo_budget_ms=budget_ms(s['photo_ms'] for s in samples))
+        if key[3] > 1:
+            cell.update(frames=key[3], step_ev=1, predicted_views_s=bracket_views(key[0], key[3]))
+        cells.append(cell)
     prepare = max(c['prepare_budget_ms'] for c in cells)
-    overhead = budget_ms(max(0, s['photo_ms'] - exposure_seconds(s['shutter'])*1000) for s in observations)
+    overhead = budget_ms(max(0, s['photo_ms'] - exposure_seconds(s['shutter'])*1000) for s in singles)
+    components = derive_bracket_components(brackets) if brackets else None
     contract = dict(version=3, safety_policy=dict(SAFETY_POLICY), set_overhead_ms=prepare,
                     prepare_lead_ms=prepare, single_overhead_ms=overhead,
-                    supported_bracket_frames=[], bracket_overhead_ms=0, bracket_inter_image_ms=0)
-    validate_timing_contract_v3(contract, bracket_frames=[])
-    return dict(schema_version=1, config_type='sony_wifi_profile', transport='wifi', backend='sony_sdk',
+                    supported_bracket_frames=sorted(brackets),
+                    bracket_overhead_ms=budget_ms([components['raw_bracket_overhead_ms']]) if components else 0,
+                    bracket_inter_image_ms=budget_ms([components['raw_bracket_inter_image_ms']]) if components else 0)
+    validate_timing_contract_v3(contract, bracket_frames=sorted(brackets))
+    return dict(schema_version=2 if brackets else 1, config_type='sony_wifi_profile', transport='wifi', backend='sony_sdk',
                 mac_address=mac, model=model, created_at_utc=datetime.now(timezone.utc).isoformat(),
                 evidence_scope='SDK_CALLBACK_AND_CARD_IDLE', qualification='CANDIDATE',
                 timing_contract=contract, cells=cells, observations=observations)
 
 
 def validate_candidate(profile, mac, model):
-    if not isinstance(profile, dict) or any(profile.get(k) != v for k,v in dict(schema_version=1,
+    if not isinstance(profile, dict) or any(profile.get(k) != v for k,v in dict(
             config_type='sony_wifi_profile', transport='wifi', backend='sony_sdk', mac_address=normalize_mac(mac),
             model=model, qualification='CANDIDATE', evidence_scope='SDK_CALLBACK_AND_CARD_IDLE').items()):
         raise ValueError('Invalid or incompatible Sony Wi-Fi candidate')
     calculated = make_candidate(mac, model, profile['observations'])
-    if any(profile.get(key) != calculated[key] for key in ('timing_contract', 'cells')):
+    if any(profile.get(key) != calculated[key] for key in ('schema_version', 'timing_contract', 'cells')):
         raise ValueError('Candidate budgets do not match measurements')
     return profile
 

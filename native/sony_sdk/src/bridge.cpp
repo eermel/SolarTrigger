@@ -182,12 +182,12 @@ public:
         if(cmd=="capture"){arity(a,3);prepared_.reset();if(!properties_ready_)throw Failure("CAMERA_NOT_READY");auto n=number(a[1],9);if(n!=1&&n!=3&&n!=5&&n!=9)throw Failure("INVALID_REQUEST");auto timeout=number(a[2],300);if(!timeout)throw Failure("INVALID_REQUEST");return result_json(active().take(static_cast<unsigned>(n),static_cast<unsigned>(timeout)));}
         if(cmd=="prepare_diagnostic"||cmd=="prepare_production"){
             const bool production=cmd=="prepare_production";
-            arity(a,production?4:3);prepared_.reset();
+            if(production && a.size()==5)arity(a,5);else arity(a,production?4:3);prepared_.reset();
             if(!properties_ready_)throw Failure("CAMERA_NOT_READY");
-            auto n=production?1:number(a[1],9);if(n!=1&&n!=3&&n!=5&&n!=9)throw Failure("INVALID_REQUEST");
+            auto n=production?(a.size()==5?number(a[4],9):1):number(a[1],9);if(n!=1&&n!=3&&n!=5&&n!=7&&n!=9)throw Failure("INVALID_REQUEST");
             auto shutter=number(a[production?1:2],0xffffffffULL);
             if(preparation_id_==std::numeric_limits<U64>::max())throw Failure("SDK_OPERATION_FAILED");
-            prepared_=production?active().prepare_production(shutter,number(a[2],1024000),number(a[3],65535)):active().prepare_diagnostic(static_cast<unsigned>(n),shutter);
+            prepared_=production?active().prepare_production(shutter,number(a[2],1024000),number(a[3],65535),static_cast<unsigned>(n)):active().prepare_diagnostic(static_cast<unsigned>(n),shutter);
             ++preparation_id_;
             const auto& st=prepared_->state;
             return "{\"token\":"+std::to_string(preparation_id_)+",\"generation\":"+std::to_string(st.generation)+",\"faults\":"+std::to_string(st.faults)+",\"captures\":"+std::to_string(st.captures)+"}";

@@ -302,7 +302,7 @@ class SonySessionSupervisor:
             self._op_lock.release()
 
     def characterization_sample(self, cell, identity):
-        from backend.sony_wifi_profile import measure_cell
+        from backend.sony_wifi_profile import measure_cell, cell_frames
         if self._stop.is_set() or not self._op_lock.acquire(timeout=2):
             raise SonyBridgeError('SUPERVISOR_BUSY')
         try:
@@ -322,7 +322,7 @@ class SonySessionSupervisor:
                 raise
             self._publish('VERIFYING', last_capture_outcome='EVENTS_OK')
             self._observe()
-            next_identity = {**identity, 'captures': identity['captures'] + 1}
+            next_identity = {**identity, 'captures': identity['captures'] + cell_frames(cell)}
             if self._characterization_identity() != next_identity:
                 raise SonyBridgeError('STALE_PREPARATION')
             return {'sample': sample, 'identity': next_identity}
