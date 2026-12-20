@@ -19,7 +19,7 @@ const std::set<std::string> allowed={
     "IsoSensitivity", "ShutterSpeed", "FNumber", "FocusMode", "ShutterType",
     "FileType", "StillImageStoreDestination", "DriveMode", "ExposureProgramMode",
     "BracketOrder", "LongExposureNR", "WhiteBalance", "ImageStabilizationSteadyShot",
-    "SilentMode", "AFWithShutter", "ExposureStep", "RAW_FileCompressionType"
+    "SilentMode", "AFWithShutter", "ExposureStep", "RAW_FileCompressionType", "TimeShiftShooting"
 };
 bool same_session(const State& expected, const State& actual){
     return actual.connected && !actual.network_degraded &&
@@ -114,6 +114,7 @@ void Session::verify_diagnostic_settings(const PreparedDiagnostic& plan){
     if(plan.production){
         required["ExposureProgramMode"]=camera_->manual_exposure_mode();
         required["WhiteBalance"]=camera_->daylight_white_balance();
+        for(const auto& [name,value]:plan.settings)required[name]=value;
         if(plan.aperture)required["FNumber"]=plan.aperture;
     }
     for(const auto& [name,value]:required){
@@ -139,13 +140,77 @@ PreparedDiagnostic Session::prepare_diagnostic(unsigned count,U64 shutter){
         return {after.state,count,shutter};
     }catch(...){blocked_=true;throw;}
 }
+std::map<std::string,U64> Session::initialize_eclipse(bool autofocus){
+    // Numeric enumerations checked against the installed SDK in sony.cpp.
+    auto before=info();
+    if(before.blocked)throw std::runtime_error("session blocked");
+    eclipse_settings_.clear();eclipse_session_.reset();
+    std::map<std::string,U64> required;
+    auto ensure=[&](const std::string& name,U64 value){
+        auto p=read(name);
+        if(!p.readable)throw std::runtime_error("property not readable: "+name);
+        if(p.value!=value)set(name,value);
+        required[name]=value;
+    };
+    auto optional_property=[&](const std::string& name){
+        for(const auto& p:camera_->properties())if(p.name==name&&p.readable)return true;
+        return false;
+    };
+    try{
+        ensure("ExposureProgramMode",camera_->manual_exposure_mode());
+        // Disable pre-capture before changing drive mode. Certain cameras
+        // only allow TimeShift changes while continuous shooting is selected.
+        const auto model=device().model;
+        const bool time_shift_model=model=="ILCE-7M5"||model=="ILCE-1M2"||model=="ILCE-9M3";
+        if(time_shift_model||optional_property("TimeShiftShooting"))ensure("TimeShiftShooting",1);
+        // Long-exposure NR is unavailable with electronic shutter on A7 V;
+        // disable it first if currently accessible.
+        if(optional_property("LongExposureNR")){
+            auto nr=read("LongExposureNR");
+            if(nr.writable||nr.value==1)ensure("LongExposureNR",1);
+        }
+        ensure("ShutterType",3);
+        ensure("DriveMode",drive(1));
+        required.erase("DriveMode"); // drive varies per exposure
+        ensure("WhiteBalance",camera_->daylight_white_balance());
+        ensure("FileType",2);
+        ensure("StillImageStoreDestination",2);
+        auto raw=read("RAW_FileCompressionType");
+        if(!raw.readable)throw std::runtime_error("RAW compression unavailable");
+        // Full resolution lossless L / lossless / uncompressed only.
+        auto suitable=[](U64 v){return v==5||v==2||v==0;};
+        U64 best=raw.value;
+        if(!raw.choices.empty()){
+            bool found=false;
+            for(U64 v:{5ULL,2ULL,0ULL})if(std::find(raw.choices.begin(),raw.choices.end(),v)!=raw.choices.end()){best=v;found=true;break;}
+            if(!found)throw std::runtime_error("maximum-quality RAW unavailable");
+        }else if(!suitable(best))throw std::runtime_error("maximum-quality RAW unavailable");
+        ensure("RAW_FileCompressionType",best);
+        ensure("FocusMode",autofocus?2:1); // AF-S or MF
+        if(autofocus||optional_property("AFWithShutter"))ensure("AFWithShutter",autofocus?2:1);
+        // Read everything again, not just the individual write responses.
+        auto props=camera_->properties();
+        for(const auto& [name,value]:required){
+            auto p=std::find_if(props.begin(),props.end(),[&](const Property& p){return p.name==name&&p.readable;});
+            if(name=="LongExposureNR"&&p==props.end())continue; // unavailable under electronic shutter
+            if(p==props.end()||p->value!=value)throw std::runtime_error("initialization mismatch: "+name);
+        }
+        if(!optional_property("LongExposureNR"))required.erase("LongExposureNR");
+        auto after=info();
+        if(after.blocked||!same_session(before.state,after.state))throw std::runtime_error("session changed during initialization");
+        eclipse_settings_=required;eclipse_session_=after.state;
+        log_.write(device().id,"initialize-eclipse",autofocus?"AF-S":"MF");
+        return required;
+    }catch(...){blocked_=true;throw;}
+}
 PreparedDiagnostic Session::prepare_production(U64 shutter,U64 iso,U64 aperture,unsigned count){
     // Native continuous bracket, 1 EV. The guarded admission is unchanged.
     capture_budget(shutter,count,30);
     if(!iso||iso>1024000||aperture>65535)throw std::runtime_error("invalid exposure settings");
     auto before=info();
     if(before.blocked)throw std::runtime_error("session blocked");
-    PreparedDiagnostic plan{before.state,count,shutter,iso,aperture,true};
+    if(eclipse_session_ && (eclipse_session_->generation!=before.state.generation || eclipse_session_->faults!=before.state.faults))throw std::runtime_error("eclipse initialization stale");
+    PreparedDiagnostic plan{before.state,count,shutter,iso,aperture,true,eclipse_settings_};
     try{
         auto ensure_setting=[&](const std::string& name,U64 value){
             auto p=read(name);
@@ -154,7 +219,7 @@ PreparedDiagnostic Session::prepare_production(U64 shutter,U64 iso,U64 aperture,
         };
         ensure_setting("ExposureProgramMode",camera_->manual_exposure_mode());
         ensure_setting("WhiteBalance",camera_->daylight_white_balance());
-        ensure_setting("FocusMode",1);
+        if(eclipse_settings_.empty())ensure_setting("FocusMode",1);
         ensure_setting("FileType",2);
         ensure_setting("StillImageStoreDestination",2);
         // Change exposure in the currently selected bracket mode if the SDK
@@ -206,7 +271,8 @@ Result Session::fire_diagnostic(const PreparedDiagnostic& plan,unsigned timeout,
             if(!same_session(plan.state,camera_->state()))throw std::runtime_error("session changed before release");
             check_start_deadline(deadline_ns);
         };
-        auto r=capture(*camera_,plan.count,budget,400ms,admit,!plan.production);
+        auto focus=plan.settings.find("FocusMode");
+        auto r=capture(*camera_,plan.count,budget,400ms,admit,!plan.production,focus==plan.settings.end()?1:focus->second);
         log_.capture(device().id,r);
         if(r.ok || (marked&&!r.release_attempted)){
             clear_pending();uncertain_until_.reset();

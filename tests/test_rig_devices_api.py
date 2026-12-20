@@ -596,3 +596,23 @@ def test_sony_manual_and_auto_modes_share_reference(persisted_rig_api, monkeypat
         {"rig_id": 1, "optics": {"focal_length_mode": "auto", "focal_length_mm": 999}}]}).status_code == 400
     assert client.post("/api/rigs/devices", json={"rigs": [
         {"rig_id": 1, "optics": {"focal_length_source": "auto"}}]}).status_code == 400
+
+
+def test_focus_manual_and_detected_eaf_selection(persisted_rig_api, monkeypatch):
+    client, config_path, _, _, _ = persisted_rig_api
+    eaf = {"backend": "indi", "model": "EAF", "device_id": "test-eaf"}
+    monkeypatch.setattr(flask_module, "get_cached_inventory", lambda: {
+        "camera": [], "mount": [], "focuser": [{**eaf, "present": True, "pilotable": True}]
+    })
+    def set_mode(mode, binding=None):
+        return client.post("/api/rigs/devices", json={"rigs": [
+            {"rig_id": 1, "focus_mode": mode, "devices": {"focuser": binding}}
+        ]})
+    assert set_mode("eaf", eaf).status_code == 200
+    rig = json.loads(config_path.read_text())["rigs"][0]
+    assert rig["focus_mode"] == "eaf" and rig["devices"]["focuser"] == eaf
+    assert set_mode("manual").status_code == 200
+    rig = json.loads(config_path.read_text())["rigs"][0]
+    assert rig["focus_mode"] == "manual" and rig["devices"]["focuser"] is None
+    assert set_mode("eaf", {**eaf, "device_id": "missing"}).status_code == 400
+    assert set_mode("autofocus").status_code == 400

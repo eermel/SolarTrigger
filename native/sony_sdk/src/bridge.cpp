@@ -180,6 +180,14 @@ public:
         if(cmd=="get"){arity(a,2);return property_json(active().read(a[1]));}
         if(cmd=="set"){arity(a,3);prepared_.reset();if(!properties_ready_)throw Failure("CAMERA_NOT_READY");auto t=active().set(a[1],number(a[2],std::numeric_limits<U64>::max()));return "{\"verified_ms\":"+std::to_string(t)+"}";}
         if(cmd=="capture"){arity(a,3);prepared_.reset();if(!properties_ready_)throw Failure("CAMERA_NOT_READY");auto n=number(a[1],9);if(n!=1&&n!=3&&n!=5&&n!=9)throw Failure("INVALID_REQUEST");auto timeout=number(a[2],300);if(!timeout)throw Failure("INVALID_REQUEST");return result_json(active().take(static_cast<unsigned>(n),static_cast<unsigned>(timeout)));}
+        if(cmd=="initialize_eclipse"){
+            arity(a,2);prepared_.reset();
+            if(!properties_ready_)throw Failure("CAMERA_NOT_READY");
+            auto settings=active().initialize_eclipse(number(a[1],1)==1);
+            std::string out="{";
+            for(const auto& [name,value]:settings){if(out.size()>1)out+=",";out+=quote(name)+":"+std::to_string(value);}
+            return out+"}";
+        }
         if(cmd=="prepare_diagnostic"||cmd=="prepare_production"){
             const bool production=cmd=="prepare_production";
             if(production && a.size()==5)arity(a,5);else arity(a,production?4:3);prepared_.reset();

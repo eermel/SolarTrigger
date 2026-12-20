@@ -16,7 +16,7 @@ struct Report {
     std::map<std::string,std::vector<double>> setting_samples;
     bool ok() const { return completed == requested && received == requested; }
 };
-struct PreparedDiagnostic { State state; unsigned count; U64 shutter; U64 iso=100, aperture=0; bool production=false; };
+struct PreparedDiagnostic { State state; unsigned count; U64 shutter; U64 iso=100, aperture=0; bool production=false; std::map<std::string,U64> settings{}; };
 struct SessionInfo { Device device; State state; bool blocked; bool pending_capture; bool reconciliation_required; };
 
 // Owns all capture policy, session recovery state and orchestration. The CLI
@@ -37,6 +37,7 @@ public:
     // Experimental guarded diagnostic primitive. Not a qualified scheduler
     // timing contract; admission checks run before any shutter command.
     PreparedDiagnostic prepare_diagnostic(unsigned count, U64 shutter);
+    std::map<std::string,U64> initialize_eclipse(bool autofocus);
     PreparedDiagnostic prepare_production(U64 shutter, U64 iso, U64 aperture, unsigned count=1);
     bool matches_diagnostic(const PreparedDiagnostic&) const;
     Result fire_diagnostic(const PreparedDiagnostic&, unsigned timeout, U64 deadline_ns);
@@ -59,6 +60,8 @@ private:
     bool blocked_=false, closed_=false;
     std::optional<Time> uncertain_until_;
     std::string last_power_;
+    std::map<std::string,U64> eclipse_settings_;
+    std::optional<State> eclipse_session_;
     void recover_impl(bool automatic);
     std::string pending_;
     void ensure_safe();

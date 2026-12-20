@@ -178,3 +178,40 @@ def test_eclipse_bracket_plan_uses_advertised_modes_and_full_shutter_grid():
     assert sum(map(cell_frames, plan['cells'])) * plan['repeats'] == 426
     raw[-1]['choices'] = [1, BRACKET_DRIVE[3]]
     assert {cell_frames(c) for c in advertised_characterization_plan(raw)['cells']} == {1, 3}
+
+
+@pytest.mark.parametrize("focus_mode,no_lens,expected", [
+    ("manual", False, 1),
+    ("eaf", False, 1),
+    ("autofocus", False, 2),
+    ("manual", True, 1),
+    ("autofocus", True, None),
+])
+def test_explicit_focus_policy_and_eclipse_initialization(tmp_path, monkeypatch, focus_mode, no_lens, expected):
+    if not BINARY.is_file():
+        pytest.skip("Build mock bridge first")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    if no_lens:
+        monkeypatch.setenv("SOLARTRIGGER_MOCK_NO_LENS", "1")
+    registry = SonyCameraRegistry(tmp_path / "registry", partial(SonySdkClient, BINARY, allow_mock=True))
+    entry = registry.register(MAC, "test-camera", "test-user", "test-password")
+    owner = SonySessionSupervisor(registry, MAC)
+    try:
+        owner.tick()
+        from backend.lens_discovery import focus_view
+        view = focus_view({"focus_mode": focus_mode, "devices": {"camera": entry}}, {"sony": owner.snapshot()})
+        assert view == {"mode": focus_mode, "autofocus_available": not no_lens}
+        if expected is None:
+            with pytest.raises(SonyBridgeError, match="AUTOFOCUS_LENS_UNAVAILABLE"):
+                owner.characterization_plan(focus_mode)
+            return
+        plan = owner.characterization_plan(focus_mode)
+        settings = plan["initialization_settings"]
+        assert settings["FocusMode"] == expected
+        assert settings["ShutterType"] == 3 and settings["TimeShiftShooting"] == 1
+        assert settings["RAW_FileCompressionType"] == 5
+        assert plan["identity"]["captures"] == 0
+        owner.characterization_sample(plan["cells"][0], plan["identity"])
+        assert owner._client.call("get", "FocusMode")["value"] == expected
+    finally:
+        owner.stop()

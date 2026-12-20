@@ -193,7 +193,7 @@ def camera_operation_timeout_s(
         return _capture_timeout(estimate, count, base)
 
     if operation == 'sony_characterization_plan':
-        return max(base, 35.0)
+        return max(base, 125.0 if args and args[0] is not None else 35.0)
 
     if operation == 'sony_characterization_sample':
         # Two health checks, bounded SET, FIRE and confirmation; watchdog only.

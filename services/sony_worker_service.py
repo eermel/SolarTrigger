@@ -56,7 +56,8 @@ class SonyWorkerService:
                 candidate = {"qualification": profile["qualification"], "created_at_utc": profile["created_at_utc"],
                              "cells": len(profile["cells"]), "scope": "MODEL_WIFI",
                              "source_mac": profile["mac_address"],
-                             "reference_check": load_reference_check(profile, self.mac)}
+                             "reference_check": (load_reference_check(profile, self.mac)
+                                                 if profile.get("initialization_settings") else {"status": "RECHARACTERIZE_REQUIRED"})}
             except (OSError, ValueError, TypeError, KeyError, ArithmeticError):
                 pass
         return {
@@ -130,8 +131,8 @@ class SonyWorkerService:
         finally:
             self.supervisor.discard_diagnostic(prepared)
 
-    def sony_characterization_plan(self):
-        return self.supervisor.characterization_plan()
+    def sony_characterization_plan(self, focus_mode=None):
+        return self.supervisor.characterization_plan(focus_mode)
 
     def sony_characterization_sample(self, cell, identity):
         return self.supervisor.characterization_sample(cell, identity)

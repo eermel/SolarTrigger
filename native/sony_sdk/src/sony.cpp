@@ -19,6 +19,10 @@ namespace lab {
 namespace {
 using namespace SCRSDK;
 static_assert(CrDrive_Continuous_Bracket_10Ev_7pics == 0x4031c, "Sony SDK BRK7 encoding mismatch");
+static_assert(CrTimeShiftShooting_Off==1 && CrShutterType_ElectronicShutter==3 &&
+              CrRAWFile_LossLess==2 && CrRAWFile_LossLessL==5 && CrRAWFile_Uncompression==0 &&
+              CrFocus_MF==1 && CrFocus_AF_S==2 && CrAFWithShutter_Off==1 &&
+              CrAFWithShutter_On==2 && CrLongExposureNR_Off==1, "Sony initialization encoding mismatch");
 using namespace std::chrono_literals;
 void checked(CrError e,const std::string& what){if(e!=CrError_None){std::ostringstream s;s<<what<<" SDK error 0x"<<std::hex<<static_cast<unsigned>(e);throw std::runtime_error(s.str());}}
 const std::pair<unsigned,const char*> names[]={

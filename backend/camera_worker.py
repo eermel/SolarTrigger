@@ -409,10 +409,10 @@ class CameraWorker:
             slowest_override_seconds=slowest_override_seconds,
         )
 
-    def sony_characterization_plan(self):
+    def sony_characterization_plan(self, focus_mode=None):
         if not is_sony_sdk(self._camera_entry):
             raise ValueError('Sony SDK camera required')
-        return self._call('sony_characterization_plan', priority=PRIORITY_DIAGNOSTIC,
+        return self._call('sony_characterization_plan', focus_mode, priority=PRIORITY_DIAGNOSTIC,
                           reject_if_busy=True)
 
     def sony_characterization_sample(self, cell, identity):

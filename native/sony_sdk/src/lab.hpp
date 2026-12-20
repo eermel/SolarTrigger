@@ -55,7 +55,7 @@ Property property(Camera&,const std::string&);
 U64 get(Camera&,const std::string&);
 double set_verified(Camera&,const std::string&,U64,std::chrono::milliseconds timeout=std::chrono::seconds(5));
 void prepare(Camera&,unsigned count);
-Result capture(Camera&,unsigned count,std::chrono::milliseconds timeout=std::chrono::seconds(30),std::chrono::milliseconds quiet=std::chrono::milliseconds(400), const std::function<void(const State&)>& admission={}, bool pre_quiet=true);
+Result capture(Camera&,unsigned count,std::chrono::milliseconds timeout=std::chrono::seconds(30),std::chrono::milliseconds quiet=std::chrono::milliseconds(400), const std::function<void(const State&)>& admission={}, bool pre_quiet=true, U64 focus_mode=1);
 Stats stats(std::vector<double>);
 U64 drive(unsigned count);
 std::chrono::milliseconds capture_budget(U64 shutter,unsigned count,unsigned minimum_seconds=30);

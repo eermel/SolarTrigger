@@ -44,12 +44,18 @@ class SonyCharacterizationJob(CharacterizationJob):
         try:
             self.check()
             generation = worker.generation
-            plan = worker.sony_characterization_plan()
+            plan = (worker.sony_characterization_plan(entry['focus_mode']) if 'focus_mode' in entry
+                    else worker.sony_characterization_plan())
+            settings = plan.get('initialization_settings')
+            if settings is not None:
+                self.log('Verified eclipse settings: ' + ', '.join(f'{k}={v}' for k,v in sorted(settings.items())))
             if worker.generation != generation:
                 raise RuntimeError('WORKER_GENERATION_CHANGED')
             profile = None
             if validate_reference:
                 profile = load_candidate(entry['mac_address'], entry['model'], self.directory)
+                if settings is not None and profile.get('initialization_settings') != settings:
+                    raise RuntimeError('REFERENCE_INITIALIZATION_CHANGED')
                 cells = [cell for cell, _ in validation_plan(profile, plan['cells'])]
                 repeats = 1
                 self.log('Checking shared model reference on this physical camera')
@@ -78,6 +84,8 @@ class SonyCharacterizationJob(CharacterizationJob):
             if not validate_reference:
                 profile = make_candidate(entry['mac_address'], entry['model'], observations)
                 profile['advertised_capabilities'] = plan['capabilities']
+                if settings is not None:
+                    profile['initialization_settings'] = settings
             with self.condition:
                 self.check()  # cancellation and candidate publication are serialized
                 if worker.generation != generation:
@@ -100,7 +108,7 @@ class SonyCharacterizationJob(CharacterizationJob):
             result['status'] = 'CANCELLED'
             self.log('Characterization cancelled; model reference retained')
         except Exception as exc:
-            result['error'] = getattr(exc, 'code', None) or (str(exc) if str(exc) in ('REFERENCE_CAPABILITIES_CHANGED', 'FULL_ECLIPSE_REFERENCE_REQUIRED', 'REFERENCE_CHANGED') else type(exc).__name__)
+            result['error'] = getattr(exc, 'code', None) or (str(exc) if str(exc) in ('REFERENCE_CAPABILITIES_CHANGED', 'FULL_ECLIPSE_REFERENCE_REQUIRED', 'REFERENCE_CHANGED', 'REFERENCE_INITIALIZATION_CHANGED') else type(exc).__name__)
             self.log('Characterization failed; no automatic retry: ' + result['error'])
         finally:
             # Never release the reservation while a sample is still running.

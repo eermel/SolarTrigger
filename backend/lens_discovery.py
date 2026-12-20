@@ -128,6 +128,16 @@ def fresh_sony_lens(info, mac):
     return lens if isinstance(lens, dict) else None
 
 
+def focus_view(rig, info=None):
+    """Backend reports availability; user-selected mode remains persistent."""
+    from backend.rig_config import focus_mode
+    binding = (rig.get("devices") or {}).get("camera")
+    lens = fresh_sony_lens(info, sony_binding_mac(binding)) if is_sony_sdk(binding) else None
+    return {"mode": focus_mode(rig),
+            "autofocus_available": bool(lens and lens.get("detected") is True
+                                         and lens.get("autofocus_capable") is True)}
+
+
 def optics_view(rig, info=None):
     """Public display values; the browser never chooses a focal length."""
     optics = rig.get("optics") or {}

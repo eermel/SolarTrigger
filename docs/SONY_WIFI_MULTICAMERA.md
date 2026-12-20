@@ -357,3 +357,31 @@ the physical check even if the SDK model and advertised cells match.
 No PASS here grants production admission: operational end-to-end scheduler
 qualification remains mandatory. The initial reference was measured at
 short Wi-Fi range; field results may differ.
+
+## Explicit RIG focus and eclipse initialization
+
+Devices > RIG > Focus persists a single mode: Manual, EAF (a detected,
+assigned external focuser), or Lens autofocus (fresh SDK telemetry confirming
+an autofocus-capable lens). Legacy RIGs retain EAF when a focuser is assigned,
+otherwise default to Manual; detected AF never silently changes the choice.
+Selecting Manual or Lens autofocus releases the previous EAF assignment.
+A disconnected AF lens leaves the selected mode visible but unavailable, and
+initialization rejects it rather than silently switching to MF. USB lens AF
+is not exposed until a backend supplies affirmative capability evidence.
+
+The runtime applies the chosen policy before Sony Wi-Fi characterization:
+manual exposure, electronic shutter, RAW and maximum available lossless
+compression (full-size lossless L, lossless, or uncompressed), Daylight,
+card-only, Single initially, and TimeShift Shooting OFF on supported models.
+Manual/EAF sets MF and disables AF with shutter where available; lens AF sets
+AF-S with AF at shutter. Actual per-model property availability, writability
+and final readback must pass. Long-exposure NR is disabled where accessible
+(electronic shutter may make it unavailable). The native capture plan binds
+the initialized settings and checks them before release, including AF/MF;
+it cannot silently revert to MF or accept a stale session.
+
+Initial settings are stored in the model candidate. Legacy measurements made
+without this initialization remain readable but require re-characterization;
+a changed initialization policy is not eligible for the short budget check.
+AF-S at shutter is a preliminary operational policy; AF timing must be measured
+on the real lens, and production scheduling/admission remains separately blocked.

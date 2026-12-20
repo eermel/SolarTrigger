@@ -136,7 +136,8 @@ class CameraWorkerRuntime:
                     'transport': 'wifi', 'display_label': entry['model'] + ' · Wi-Fi · RIG ' + str(rig_id),
                     'present': True, 'characterized': characterized, 'pilotable': False,
                     'reference_check': (sony.get('characterization') or {}).get('reference_check'),
-                    'reference_action': 'validate-reference' if characterized else 'start'})
+                    'reference_action': ('recharacterize' if (sony.get('characterization') or {}).get('reference_check', {}).get('status') == 'RECHARACTERIZE_REQUIRED'
+                                         else 'validate-reference' if characterized else 'start')})
             return candidates
 
     def reserve_sony_characterization(self, locator, *, replace_existing):
@@ -150,6 +151,10 @@ class CameraWorkerRuntime:
             if len(matches) != 1:
                 raise ValueError('Sony Wi-Fi camera unavailable or wrong characterization mode')
             entry = matches[0]
+            if self._config is not None:
+                rig = next(r for r in self._config.get('rigs', []) if r.get('rig_id') == entry['rig_id'])
+                from backend.rig_config import focus_mode
+                entry['focus_mode'] = focus_mode(rig)
             worker = self._registry[entry['rig_id']]
             owner = object()
             self._sony_characterization_owner = owner

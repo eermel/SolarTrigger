@@ -1153,7 +1153,9 @@ function renderRigDevices(payload, inventoryOverride) {
         choices.push(current);
       }
 
-      const options = ['<option value="">None</option>'];
+      const focus = rig.focus || {mode: current ? 'eaf' : 'manual', autofocus_available: false};
+      const isFocus = category === 'focuser';
+      const options = [isFocus ? '<option value="">Manual</option>' : '<option value="">None</option>'];
       choices.forEach(choice => {
         const identity = rigDeviceIdentity(choice);
         const assignedRig = identity ? assignments[`${category}:${identity}`] : null;
@@ -1168,18 +1170,24 @@ function renderRigDevices(payload, inventoryOverride) {
         if (assignedRig && assignedRig !== rigId) return;
 
         let label = rigDeviceDisplayLabel(category, choice);
+        if (isFocus) label = 'EAF — ' + label;
         if (isCurrent && current.present === false) label += ' — expected / not detected';
         if (choice.pilotable === false && !isExternalAltAz) label += ' — not controllable';
 
         const optionBinding = isCurrent ? current : choice;
-        const disabled = choice.pilotable === false && !isExternalAltAz;
+        const disabled = (choice.pilotable === false && !isExternalAltAz) || (isFocus && choice.present === false);
         options.push(`<option value="${escapeDeviceText(encodedRigBinding(optionBinding))}"${disabled ? ' disabled' : ''}>${escapeDeviceText(label)}</option>`);
       });
-      const persisted = encodedRigBinding(current);
+      if (isFocus) {
+        const available = focus.autofocus_available === true;
+        options.push(`<option value="@lens-af"${available || focus.mode === 'autofocus' ? '' : ' hidden'}${available ? '' : ' disabled'}>Lens autofocus${available ? '' : ' — unavailable'}</option>`);
+      }
+      const persisted = isFocus ? (focus.mode === 'autofocus' ? '@lens-af' : focus.mode === 'eaf' ? encodedRigBinding(current) : '') : encodedRigBinding(current);
+      const sectionLabel = isFocus ? 'Focus' : DEVICE_LABELS[category];
       let block = `<div class="rig-device" data-rig-device="${category}">
-        <div class="card-title">${DEVICE_LABELS[category]}</div>
+        <div class="card-title">${sectionLabel}</div>
         <div class="field">
-          <div class="select-chev"><select id="rig-${rigId}-${category}-select" aria-label="${DEVICE_LABELS[category]} RIG ${rigId}" data-persisted-value="${escapeDeviceText(persisted)}" onchange="selectRigDevice(${rigId}, '${category}', this)">
+          <div class="select-chev"><select id="rig-${rigId}-${category}-select" aria-label="${sectionLabel} RIG ${rigId}" data-persisted-value="${escapeDeviceText(persisted)}" onchange="selectRigDevice(${rigId}, '${category}', this)">
             ${options.join('')}
           </select></div>
         </div>
@@ -1265,6 +1273,7 @@ let sonySelectedMac = null;
 let sonyRegistrationBusy = false;
 let sonyStatusPollBusy = false;
 const rigOpticsPending = new Set();
+const rigFocusPending = new Set();
 
 async function sonyRequest(operation, payload) {
   const options = {cache: 'no-store'};
@@ -1634,6 +1643,21 @@ async function persistRigFocalMode(rigId, select) {
   }
 }
 
+function renderRigFocusStatus(rig, item) {
+  const rigId = Number(rig.rig_id);
+  const select = document.getElementById(`rig-${rigId}-focuser-select`);
+  if (!select || rigFocusPending.has(rigId)) return;
+  if (item && item.mac_address !== rig.devices?.camera?.mac_address) return;
+  const option = [...select.options].find(option => option.value === '@lens-af');
+  if (!option) return;
+  const available = item?.focus?.autofocus_available === true;
+  const mode = item?.focus?.mode || rig.focus?.mode || 'manual';
+  rig.focus = {mode, autofocus_available: available};
+  option.hidden = !available && mode !== 'autofocus';
+  option.disabled = !available;
+  option.textContent = available ? 'Lens autofocus' : 'Lens autofocus — unavailable';
+}
+
 async function pollSonyCameraStatus() {
   if (sonyStatusPollBusy || ![0, 6].includes(state.currentPage)) return;
   if (!rigDevicesState.rigs.some(rig => rig.devices?.camera?.backend === 'sony_sdk')) return;
@@ -1645,11 +1669,13 @@ async function pollSonyCameraStatus() {
       const item = statuses.get(Number(rig.rig_id));
       renderSonyCameraStatus(rig.rig_id, item?.info);
       renderRigOpticsStatus(rig, item);
+      renderRigFocusStatus(rig, item);
     }
   } catch (_error) {
     for (const rig of rigDevicesState.rigs) {
       renderSonyCameraStatus(rig.rig_id, null);
       renderRigOpticsStatus(rig, null);
+      renderRigFocusStatus(rig, null);
     }
   } finally {
     sonyStatusPollBusy = false;
@@ -1971,11 +1997,17 @@ async function selectRigDevice(rigId, category, select) {
   const persistedValue = select.dataset.persistedValue || '';
   let binding = null;
   try {
-    binding = select.value ? JSON.parse(decodeURIComponent(select.value)) : null;
+    const lensAf = category === 'focuser' && select.value === '@lens-af';
+    binding = select.value && !lensAf ? JSON.parse(decodeURIComponent(select.value)) : null;
+    const patch = {rig_id: rigId, devices: {[category]: binding}};
+    if (category === 'focuser') {
+      rigFocusPending.add(Number(rigId));
+      patch.focus_mode = lensAf ? 'autofocus' : binding ? 'eaf' : 'manual';
+    }
     const response = await fetch('/api/rigs/devices', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({rigs: [{rig_id: rigId, devices: {[category]: binding}}]}),
+      body: JSON.stringify({rigs: [patch]}),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || `HTTP error ${response.status}`);
@@ -1984,6 +2016,9 @@ async function selectRigDevice(rigId, category, select) {
     select.value = persistedValue;
     flash(`Devices RIG : ${error.message}`, 'red');
     await loadRigDevices();
+  } finally {
+    rigFocusPending.delete(Number(rigId));
+    pollSonyCameraStatus();
   }
 }
 
@@ -2375,7 +2410,7 @@ function updateCameraReferenceActions() {
   const full = document.getElementById('camera-reference-recharacterize');
   if (!select || !main || !full) return;
   const shared = select.selectedOptions[0]?.dataset.referenceAction === 'validate-reference';
-  main.textContent = shared ? 'Validate reference' : 'Characterize & Validate';
+  main.textContent = shared ? 'Validate reference' : select.selectedOptions[0]?.dataset.referenceAction === 'recharacterize' ? 'Re-characterize reference' : 'Characterize & Validate';
   full.hidden = !shared;
   full.disabled = main.disabled;
 }

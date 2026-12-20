@@ -280,7 +280,30 @@ class SonySessionSupervisor:
         return {'connection_epoch': view['connection_epoch'],
                 **{key: view['session'][key] for key in _SESSION_COUNTS}}
 
-    def characterization_plan(self):
+    def _initialize_eclipse_locked(self, focus_mode):
+        """Caller owns the exclusive SDK session. No release is issued here."""
+        if focus_mode not in ('manual', 'eaf', 'autofocus'):
+            raise ValueError('Missing physical focus policy')
+        identity = self._characterization_identity()
+        lens = self.snapshot().get('lens')
+        if lens is None and focus_mode == 'autofocus':
+            raise SonyBridgeError('LENS_STATUS_UNAVAILABLE')
+        autofocus = focus_mode == 'autofocus'
+        if autofocus and not (lens.get('detected') is True and lens.get('autofocus_capable') is True):
+            raise SonyBridgeError('AUTOFOCUS_LENS_UNAVAILABLE')
+        self._prepared = None
+        settings = self._client.call('initialize_eclipse', int(autofocus), timeout_s=90)
+        if (not isinstance(settings, dict) or settings.get('FocusMode') != (2 if autofocus else 1)
+                or settings.get('ShutterType') != 3 or settings.get('FileType') != 2
+                or settings.get('RAW_FileCompressionType') not in (0, 2, 5)
+                or ('TimeShiftShooting' in settings and settings['TimeShiftShooting'] != 1)):
+            raise SonyBridgeError('INVALID_INITIALIZATION_RESPONSE')
+        self._observe()
+        if self._characterization_identity() != identity:
+            raise SonyBridgeError('STALE_PREPARATION')
+        return settings
+
+    def characterization_plan(self, focus_mode=None):
         from backend.sony_wifi_profile import advertised_characterization_plan
         if self._stop.is_set() or not self._op_lock.acquire(timeout=2):
             raise SonyBridgeError('SUPERVISOR_BUSY')
@@ -289,11 +312,12 @@ class SonySessionSupervisor:
                 raise SonyBridgeError('CAMERA_NOT_READY')
             self._observe()
             identity = self._characterization_identity()
+            settings = self._initialize_eclipse_locked(focus_mode) if focus_mode is not None else None
             plan = advertised_characterization_plan(self._client.call('properties', timeout_s=10))
             self._observe()
             if self._characterization_identity() != identity:
                 raise SonyBridgeError('STALE_PREPARATION')
-            return {**plan, 'identity': identity}
+            return {**plan, 'identity': identity, **({'initialization_settings': settings} if settings is not None else {})}
         except SonyBridgeError as exc:
             if exc.code in _TRANSPORT:
                 self._lost_transport(exc.code)
