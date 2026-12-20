@@ -1565,7 +1565,6 @@ function renderRigOpticsStatus(rig, item) {
   if (lens?.focus_mode) details.push(lens.focus_mode);
   if (lens?.autofocus_capable === true) details.push('AF available');
   if (lens?.serial) details.push(`S/N: ${lens.serial}`);
-  if (lens?.available_apertures?.length) details.push('Apertures: ' + lens.available_apertures.map(v => `f/${v}`).join(', '));
   text('lens-data', details.join(' · '));
   text('focal-source', optics.source === 'auto'
     ? (optics.status !== 'available' ? 'Last detected reference (not current)' : 'Camera reference')
