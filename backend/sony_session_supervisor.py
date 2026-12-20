@@ -14,6 +14,7 @@ from ipaddress import IPv4Address
 import threading
 import time
 
+from backend.lens_discovery import project_sony_lens
 from backend.sony_camera_registry import SonyRegistryError
 from backend.sony_sdk_client import SonyBridgeError, normalize_mac
 
@@ -116,7 +117,7 @@ class SonySessionSupervisor:
         self._epoch = 0
         self._view = {"mac_address": self.mac, "state": "STOPPED", "connection_epoch": 0,
                       "session": None, "properties_ready": False, "idle": False,
-                      "power": None, "ip_address": None, "error": None, "last_capture_outcome": None,
+                      "power": None, "ip_address": None, "lens": None, "error": None, "last_capture_outcome": None,
                       "observed_at_utc": None}
         self._observed_mono = None
 
@@ -139,7 +140,7 @@ class SonySessionSupervisor:
                 self._prepared = None
         with self._view_lock:
             if clear:
-                self._view.update(session=None, properties_ready=False, idle=False, power=None, ip_address=None)
+                self._view.update(session=None, properties_ready=False, idle=False, power=None, ip_address=None, lens=None)
             self._view.update(state=state, error=error, connection_epoch=self._epoch, **fields)
             if observed and state == "READY":
                 self._observed_mono = self._clock()
@@ -233,7 +234,7 @@ class SonySessionSupervisor:
         if not ready or not idle:
             self._publish("VERIFYING", error="CAMERA_NOT_READY", observed=True, **fields)
             return
-        self._publish("READY", observed=True, **fields)
+        self._publish("READY", observed=True, lens=project_sony_lens(raw.get("lens_properties")), **fields)
 
     def tick(self):
         """One idle poll; returns False if another operation owns this camera."""

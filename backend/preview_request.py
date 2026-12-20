@@ -113,17 +113,17 @@ def _rig_override(payload: dict[str, Any]) -> tuple[int | None, dict[str, Any] |
         "rig_override must be an object",
     )
     _require(
-        set(override) == {"optics", "photo"},
-        "rig_override must contain exactly optics and photo",
+        set(override) in ({"optics", "photo"}, {"photo"}),
+        "rig_override must contain photo and may contain optics",
     )
 
-    optics = override.get("optics")
+    optics = override.get("optics", {})
     _require(
         isinstance(optics, dict),
         "rig_override.optics must be an object",
     )
     _require(
-        set(optics) == {"focal_length_mm"},
+        set(optics) == {"focal_length_mm"} or "optics" not in override,
         "rig_override.optics must contain exactly focal_length_mm",
     )
 
@@ -197,9 +197,7 @@ def _rig_override(payload: dict[str, Any]) -> tuple[int | None, dict[str, Any] |
     )
 
     return rig_id, {
-        "optics": {
-            "focal_length_mm": focal,
-        },
+        "optics": {"focal_length_mm": focal} if "optics" in override else {},
         "photo": {
             "anti_trailing_enabled": photo["anti_trailing_enabled"],
             "motion_tolerance_px": tolerance,

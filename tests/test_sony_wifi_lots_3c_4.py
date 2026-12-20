@@ -69,7 +69,9 @@ def test_status_rejects_stale_worker_identity(registry):
     runtime = SimpleNamespace(get_for_rig=lambda rig_id: SimpleNamespace(read_info=lambda: {'sony': {'mac_address': OTHER, 'state': 'READY'}}))
     view = operate('status', {}, config_loader=lambda: config, runtime=runtime,
                    trigger_busy=lambda: False, registry_factory=lambda: registry)
-    assert view == {'cameras': [{'rig_id': 1, 'mac_address': MAC, 'info': None}]}
+    item, = view['cameras']
+    assert item['rig_id'] == 1 and item['mac_address'] == MAC and item['info'] is None
+    assert item['optics']['status'] == 'stale' and item['optics']['lens'] is None
 
 
 def test_production_set_photo_separate_token_and_single_use(registry):

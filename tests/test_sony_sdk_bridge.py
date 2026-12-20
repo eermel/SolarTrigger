@@ -248,3 +248,23 @@ def test_health_invalidates_old_ip_and_rechecks_after_reconnect(mock_factory, mo
         recovered = client.call('health')
         assert recovered['ip_address'] == '192.0.2.101'
         assert recovered['properties_ready'] and recovered['idle']
+
+
+def test_lens_health_reports_optics_without_capture(mock_factory):
+    from backend.lens_discovery import project_sony_lens
+    with mock_factory() as client:
+        client.call('connect', MACS[0], USER, PASSWORD, FP)
+        health = client.call('health')
+        lens = project_sony_lens(health['lens_properties'])
+        assert lens['detected'] and lens['focal_length_mm'] == 400
+        assert lens['aperture'] == 5.6 and lens['focus_mode'] == 'MF'
+        assert health['session']['captures'] == 0
+
+
+def test_lens_health_no_electronic_lens(mock_factory, monkeypatch):
+    from backend.lens_discovery import project_sony_lens
+    monkeypatch.setenv('SOLARTRIGGER_MOCK_NO_LENS', '1')
+    with mock_factory() as client:
+        client.call('connect', MACS[0], USER, PASSWORD, FP)
+        lens = project_sony_lens(client.call('health')['lens_properties'])
+        assert not lens['detected'] and lens['focal_length_mm'] is None

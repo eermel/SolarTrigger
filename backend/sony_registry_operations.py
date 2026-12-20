@@ -7,6 +7,7 @@ per-MAC lock remains the final ownership barrier.
 from urllib.parse import urlsplit
 from copy import deepcopy
 from backend.runtime_interlock import trigger_idle_section
+from backend.lens_discovery import optics_view, reset_camera_optics
 from backend.sony_camera_registry import SonyCameraRegistry, SonyRegistryError
 from backend.sony_sdk_client import normalize_mac
 from backend.sony_worker_binding import is_sony_sdk, sony_binding_mac
@@ -121,7 +122,7 @@ def operate(operation, payload, *, trigger_busy, config_loader, runtime,
                             view['diagnostic_ready'] = False
                 except Exception:
                     pass  # no stale READY or unrelated worker status
-            cameras.append({'rig_id': rig_id, 'mac_address': mac, 'info': view})
+            cameras.append({'rig_id': rig_id, 'mac_address': mac, 'info': view, 'optics': optics_view(rig, view)})
         return {'cameras': cameras}
     fields = {'discover': set(), 'register': {'mac_address', 'name', 'username', 'password'}, 'delete': {'mac_address'}}
     if operation not in fields or set(payload) != fields[operation]:
@@ -140,6 +141,7 @@ def operate(operation, payload, *, trigger_busy, config_loader, runtime,
                 devices = rig.get('devices') or {}
                 entry = devices.get('camera')
                 if is_sony_sdk(entry) and sony_binding_mac(entry) == mac:
+                    reset_camera_optics(rig, entry, None)
                     devices['camera'] = None
                     detached.append(rig['rig_id'])
             runtime.forget_sony_camera(mac, config,
@@ -154,6 +156,7 @@ def operate(operation, payload, *, trigger_busy, config_loader, runtime,
             if is_sony_sdk(entry) and sony_binding_mac(entry) == mac:
                 if registry.get(mac) is not None:
                     raise SonyRegistryError('CAMERA_BOUND')
+                reset_camera_optics(rig, entry, None)
                 devices['camera'] = None
                 orphaned.append(rig['rig_id'])
         if orphaned:

@@ -594,6 +594,13 @@ class CameraService:
             return None
         return dict(getattr(self.plugin, "get_vibration_capabilities", lambda: {})())
 
+    def read_lens_info(self):
+        """Explicit read-only USB optics discovery (never part of timed SET/PHOTO)."""
+        if not self.connected:
+            self.connect()
+        from backend.lens_discovery import project_gphoto_lens
+        return project_gphoto_lens(self.camera)
+
     def read_info(self):
         state = self.wake_state()
 

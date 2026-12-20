@@ -115,7 +115,33 @@ std::string utf16_ascii(const CrInt16u* p){if(!p)return {};auto n=p[0];if(n>2048
 class SonyCamera final: public Camera {
  Device d;std::shared_ptr<Runtime> runtime;std::shared_ptr<Callback> cb=std::make_shared<Callback>();CrDeviceHandle handle=0;std::mutex api;bool abandoned=false;bool release_needed=false;Credentials auth;Fingerprint fp;
  struct Props {CrDeviceHandle h;CrDeviceProperty* p=nullptr;CrInt32 n=0;explicit Props(CrDeviceHandle h_):h(h_){auto e=GetDeviceProperties(h,&p,&n);if(e!=CrError_None){if(p)ReleaseDeviceProperties(h,p);checked(e,"get properties");}}~Props(){if(p)ReleaseDeviceProperties(h,p);}};
- Property convert(const CrDeviceProperty& p){Property out;out.name=pname(p.GetCode());out.value=p.GetCurrentValue();out.readable=p.IsGetEnableCurrentValue();out.writable=p.IsSetEnableCurrentValue();out.type=static_cast<unsigned>(p.GetValueType());if(p.GetValueType()==CrDataType_STR){out.text=utf16_ascii(p.GetCurrentStr());return out;}unsigned width=0;switch(out.type&0x0f){case 1:width=1;break;case 2:width=2;break;case 3:width=4;break;case 4:width=8;break;default:break;}auto bytes=p.GetValueSize();auto ptr=p.GetValues();if((out.type&0xf000)==0x2000&&width&&ptr&&bytes%width==0&&bytes/width<=4096){for(unsigned off=0;off<bytes;off+=width){U64 val=0;std::memcpy(&val,ptr+off,width);out.choices.push_back(val);}}return out;}
+ Property convert(const CrDeviceProperty& p){Property out;out.name=pname(p.GetCode());out.value=p.GetCurrentValue();out.readable=p.IsGetEnableCurrentValue();out.writable=p.IsSetEnableCurrentValue();out.type=static_cast<unsigned>(p.GetValueType());if(p.GetValueType()==CrDataType_STR){out.text=utf16_ascii(p.GetCurrentStr());return out;}unsigned width=0;switch(out.type&0x0f){case 1:width=1;break;case 2:width=2;break;case 3:width=4;break;case 4:width=8;break;default:break;}auto bytes=p.GetValueSize();auto ptr=p.GetValues();
+ auto focus_name=[](U64 value)->std::string{
+   switch(value){
+    case CrFocus_MF: return "MF";
+    case CrFocus_AF_S: return "AF-S";
+    case CrFocus_AF_C: return "AF-C";
+    case CrFocus_AF_A: return "AF-A";
+    case CrFocus_DMF: return "DMF";
+    case CrFocus_AF_D: return "AF-D";
+    case CrFocus_PF: return "PF";
+    default: return {};
+   }
+ };
+ if(out.name=="FocusMode")out.text=focus_name(out.value);
+ if(out.name=="ZoomDistanceUnitSetting"){
+   if(out.value==CrZoomDistanceUnitSetting_mm)out.text="mm";
+   else if(out.value==CrZoomDistanceUnitSetting_percent)out.text="percent";
+ }
+ if(out.name=="FNumber"&&(out.value==CrFnumber_IrisClose||out.value==CrFnumber_Unknown||out.value==CrFnumber_Nothing))out.text="unavailable";
+ // Range values are three UInt32s (minimum, maximum, increment), not
+ // a discrete set of permissible values.
+ if(out.name=="ZoomDistance"&&p.GetValueType()==CrDataType_UInt32Range&&ptr&&bytes==3*sizeof(CrInt32u)){
+   for(unsigned off=0;off<bytes;off+=sizeof(CrInt32u)){CrInt32u v=0;std::memcpy(&v,ptr+off,sizeof(v));out.range.push_back(v);}
+ }
+ if((out.type&0xf000)==0x2000&&width&&ptr&&bytes%width==0&&bytes/width<=4096){for(unsigned off=0;off<bytes;off+=width){U64 val=0;std::memcpy(&val,ptr+off,width);out.choices.push_back(val);
+ if(out.name=="FocusMode"){auto label=focus_name(val);if(!label.empty())out.choice_texts.push_back(label);}
+ }}return out;}
  void ensure(){{std::lock_guard<std::mutex>l(runtime->m);if(runtime->unsafe)throw std::runtime_error("SDK lifecycle uncertain; restart lab");}if(!handle||abandoned||!cb->snapshot().connected)throw std::runtime_error("camera not connected");}
  void abandon(){std::lock_guard<std::mutex>l(runtime->m);runtime->unsafe=true;runtime->retired.push_back(cb);abandoned=true;}
  void set_raw(const std::string& n,U64 v){Props a(handle);auto code=pcode(n);for(CrInt32 i=0;i<a.n;++i){auto& p=a.p[i];if(p.GetCode()!=code)continue;if(!p.IsSetEnableCurrentValue())throw std::runtime_error("not writable: "+n);if(p.GetValueType()==CrDataType_STR)throw std::runtime_error("string write unsupported");auto q=convert(p);if(!q.choices.empty()&&std::find(q.choices.begin(),q.choices.end(),v)==q.choices.end())throw std::runtime_error("unsupported value: "+n);CrDeviceProperty write;write.SetCode(code);write.SetValueType(p.GetValueType());write.SetCurrentValue(v);checked(SetDeviceProperty(handle,&write),"set "+n);return;}throw std::runtime_error("property missing: "+n);}

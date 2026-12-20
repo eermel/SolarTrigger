@@ -16,7 +16,7 @@ using Clock = std::chrono::steady_clock;
 using Time = Clock::time_point;
 using U64 = std::uint64_t;
 extern std::atomic<bool> interrupted;
-struct Property { std::string name; U64 value=0; bool readable=false, writable=false; std::vector<U64> choices; std::string text; unsigned type=0; };
+struct Property { std::string name; U64 value=0; bool readable=false, writable=false; std::vector<U64> choices; std::string text; unsigned type=0; std::vector<U64> range{}; std::vector<std::string> choice_texts{}; };
 struct Device { std::string id, model, transport; bool auth=false; std::string ip_address{}; };
 struct Credentials { std::string fingerprint, user, password; };
 struct Event { std::string kind; U64 code=0; Time when=Clock::now(); };

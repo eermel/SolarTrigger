@@ -560,3 +560,39 @@ def test_rig_devices_post_is_blocked_while_trigger_active(
     assert config_path.read_bytes() == before
     assert emitted == []
     assert reloads == []
+
+
+def test_sony_manual_and_auto_modes_share_reference(persisted_rig_api, monkeypatch):
+    from types import SimpleNamespace
+    client, path, config, _, _ = persisted_rig_api
+    mac = "02:00:00:00:00:01"
+    config["rigs"][0]["devices"]["camera"] = {
+        "backend": "sony_sdk", "transport": "wifi", "device_id": "sony:" + mac,
+        "mac_address": mac,
+    }
+    config["rigs"][0]["optics"] = {
+        "focal_length_mm": 400, "focal_length_mode": "auto", "focal_length_source": "auto",
+    }
+    path.write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setattr(flask_module, "get_camera_worker_runtime",
+                        lambda **_: SimpleNamespace(reconcile=lambda c: None))
+    mounts = deepcopy(config["rigs"][0]["devices"])
+    response = client.post("/api/rigs/devices", json={"rigs": [
+        {"rig_id": 1, "optics": {"focal_length_mm": 430}}]})
+    assert response.status_code == 200
+    updated = json.loads(path.read_text())
+    assert updated["rigs"][0]["optics"] == {
+        "focal_length_mm": 430, "focal_length_mode": "manual", "focal_length_source": "manual",
+    }
+    assert updated["rigs"][0]["devices"] == mounts
+    response = client.post("/api/rigs/devices", json={"rigs": [
+        {"rig_id": 1, "optics": {"focal_length_mode": "auto"}}]})
+    assert response.status_code == 200
+    updated = json.loads(path.read_text())
+    assert updated["rigs"][0]["optics"] == {
+        "focal_length_mm": 430, "focal_length_mode": "auto", "focal_length_source": "manual",
+    }
+    assert client.post("/api/rigs/devices", json={"rigs": [
+        {"rig_id": 1, "optics": {"focal_length_mode": "auto", "focal_length_mm": 999}}]}).status_code == 400
+    assert client.post("/api/rigs/devices", json={"rigs": [
+        {"rig_id": 1, "optics": {"focal_length_source": "auto"}}]}).status_code == 400

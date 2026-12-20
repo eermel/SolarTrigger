@@ -299,6 +299,11 @@ def validate(obj: Any) -> None:
                     )
 
         _require(isinstance(rig.get("optics"), dict), f"{prefix}.optics must be an object")
+        for field in ("focal_length_mode", "focal_length_source"):
+            if field in rig["optics"]:
+                _require(rig["optics"][field] in ("auto", "manual"),
+                         f"{prefix}.optics.{field} must be auto or manual")
+
 
         photo = rig.get("photo")
         _require(isinstance(photo, dict), f"{prefix}.photo must be an object")

@@ -1242,3 +1242,8 @@ header {
 .sony-delete-button:hover:not(:disabled) { background: rgba(239,68,68,.10); }
 .sony-delete-button:focus-visible { outline: 2px solid #ef4444; outline-offset: 2px; }
 .sony-delete-button:disabled { opacity: .5; cursor: default; }
+
+/* Optics telemetry is read-only and stays inside the existing RIG layout. */
+.rig-lens-details { font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; margin-bottom: 8px; }
+.rig-lens-status, .rig-optics small { color: var(--text-dim); }
+.rig-lens-details[hidden], .rig-optics .field[hidden] { display: none; }

@@ -238,3 +238,58 @@ state-directory migration/reset handling, end-to-end file and physical timing
 validation, and multicamera hardware rehearsal are not delivered in this
 increment. No candidate can make the worker report `production_ready=true`.
 The existing USB characterization and validation flows are unchanged.
+
+## Lens discovery and RIG optics
+
+The native bridge exposes selected read-only optics properties in its existing
+idle health response (no extra Sony SDK transaction, capture, or SET).
+`ZoomDistance` is physical focal length in 0.001 mm units, not subject focus
+distance, a 35 mm equivalent, or digital zoom. The optional unit property must
+not report percent. A range is exposed only if the SDK returns its UInt32 range.
+Aperture is the SDK FNumber divided by 100. AF mode and advertised AF choices
+are distinct: MF does not mean that a physical lens is manual-only.
+
+The runtime monitors bound Sony rigs independently of the portal, including
+RIGs being configured while disabled.
+The only persisted planning value is **`rig.optics.focal_length_mm`**.
+Optional `focal_length_mode` (preference) and `focal_length_source` (last
+accepted source) contain only `auto` or `manual`, never another focal value.
+Missing mode defaults to automatic on Sony SDK and manual elsewhere.
+Manual entry updates this same value and opts out of automatic updates.
+A confirmed unavailable lens/focal length allows manual entry; a previously
+auto-derived number is cleared, while an existing manual reference is kept.
+The auto preference permits reacquisition until the operator explicitly
+selects or enters manual. A disconnected/stale camera never clears the last
+reference. A new camera identity never inherits its predecessor's auto value.
+
+Persistence is serialized against Trigger admission; the runtime also rejects
+changes during capture IPC leases. While a Trigger is active or starting,
+the monitor never alters reference values, logs a confirmed discrepancy once,
+and the compiled plan remains unchanged. Existing preflight identity includes
+the complete persisted RIG, so a focal change invalidates a prior preflight
+token instead of silently reusing stale planning inputs. Server-side UI
+previews use the canonical focal length and do not accept stale browser focal
+overrides for Sony SDK rigs.
+
+Devices keeps all existing Camera, Mount and Focuser/EAF bindings and adds
+lens metadata, a source selector, and the original focal length input.
+A USB camera can be queried explicitly with **Detect focal length**. Only
+unambiguous gPhoto widgets with explicit mm units are accepted; no EXIF photo
+is taken and USB cameras are not periodically awakened. A successful read
+fills the same reference; manual entry remains possible. Unsupported USB
+models remain manual.
+
+SDK compatibility and units:
+- https://amarburg.github.io/sony_remote_camera_sdk/dp/dp_ZoomDistance.html
+- https://amarburg.github.io/sony_remote_camera_sdk/dp/dp_FNumber.html
+- https://amarburg.github.io/sony_remote_camera_sdk/dp/dp_FocusMode.html
+
+**Physical qualification remains required.** In particular test A7 V with
+100–400 at several zoom positions, MF and AF, lens removal, reconnect, Z73/manual,
+two independent RIGs, and 1.4×/2× teleconverters. No teleconverter multiplier is
+inferred or applied; use only the focal length reported by the camera, and
+switch to manual if the reported value is not the effective physical focal length.
+An absent lens name is not proof that no optical instrument is physically mounted.
+Lens serial/version and range are best-effort, and AF capability is reported only
+when the SDK provides affirmative evidence. The Sony Wi-Fi production capture
+qualification gate is unchanged.

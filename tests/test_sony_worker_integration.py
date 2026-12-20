@@ -362,3 +362,25 @@ def test_autonomous_characterization_real_process_and_mock_bridge(registry, tmp_
     finally:
         job.shutdown()
         runtime.shutdown()
+
+
+def test_autonomous_worker_optics_monitor_persists_reference(registry):
+    from backend.lens_discovery import LensMonitor
+    sony = register(registry, MACS[0])
+    cfg = config([sony])
+    cfg['rigs'][0]['optics'] = {'focal_length_mm': None}
+    runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None)
+    saved = []
+    try:
+        runtime.reconcile(cfg)
+        worker = runtime.get_for_rig(1)
+        until(lambda: ready(worker))
+        monitor = LensMonitor(runtime, load_config=lambda: cfg,
+                              save_config=lambda updated: saved.append(updated['rigs'][0]['optics'].copy()),
+                              trigger_busy=lambda: False, log=lambda _: None)
+        until(lambda: bool(monitor.tick()))
+        assert saved == [{'focal_length_mm': 400, 'focal_length_source': 'auto'}]
+        assert runtime.get_policy_config_for_rig(1)['optics']['focal_length_mm'] == 400
+        assert worker.read_info()['sony']['session']['captures'] == 0
+    finally:
+        runtime.shutdown()

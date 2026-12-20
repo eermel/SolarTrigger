@@ -443,6 +443,30 @@ class CameraWorkerRuntime:
         finally:
             self._lock.release()
 
+    def run_usb_optics_read(self, callback):
+        from backend.generic_worker import BusyDeviceError
+        with self._lock:
+            self._guard_characterization_locked()
+            if self._ipc_session_ids or self._ipc_closing_session_ids:
+                raise BusyDeviceError("Camera IPC is active")
+            self._guard_ipc_shutdown_locked()
+            return callback()
+
+    def persist_optics_update(self, config, persist):
+        """Publish canonical optics without replacing any worker or leased plan."""
+        from backend.generic_worker import BusyDeviceError
+        with self._lock:
+            self._guard_characterization_locked()
+            if self._ipc_session_ids or self._ipc_closing_session_ids:
+                raise BusyDeviceError("Camera IPC is active")
+            persist()
+            if self._config is not None:
+                updated = {r["rig_id"]: r for r in config.get("rigs", [])}
+                for rig in self._config.get("rigs", []):
+                    new = updated.get(rig.get("rig_id"))
+                    if new is not None and rig.get("devices") == new.get("devices"):
+                        rig["optics"] = deepcopy(new.get("optics", {}))
+
     def get_policy_config_for_rig(self, rig_id: int) -> dict | None:
         """Return a policy-only configuration snapshot for an active rig."""
 

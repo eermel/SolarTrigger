@@ -54,7 +54,7 @@ std::string mac(const std::string& s){std::string compact;if(s.size()==12){compa
 std::string device_mac(const Device& d){auto i=d.id.rfind('/');if(!d.auth||i==std::string::npos)throw Failure("INVALID_MAC");return mac(d.id.substr(i+1));}
 std::string ip_json(const std::string& ip){in_addr addr{};return inet_pton(AF_INET,ip.c_str(),&addr)==1 && addr.s_addr!=0 ? quote(ip):"null";}
 std::string device_json(const Device& d){auto m=device_mac(d);return "{\"mac_address\":"+quote(m)+",\"model\":"+quote(d.model)+",\"transport\":\"wifi\",\"backend\":\"sony_sdk\",\"device_id\":"+quote("sony:"+m)+",\"ip_address\":"+ip_json(d.ip_address)+"}";}
-std::string property_json(const Property& p){std::ostringstream o;o<<"{\"name\":"<<quote(p.name)<<",\"value\":"<<p.value<<",\"readable\":"<<boolean(p.readable)<<",\"writable\":"<<boolean(p.writable)<<",\"text\":"<<quote(p.text)<<",\"choices\":[";bool first=true;for(auto v:p.choices){if(!first)o<<',';first=false;o<<v;}o<<"]}";return o.str();}
+std::string property_json(const Property& p){std::ostringstream o;o<<"{\"name\":"<<quote(p.name)<<",\"value\":"<<p.value<<",\"readable\":"<<boolean(p.readable)<<",\"writable\":"<<boolean(p.writable)<<",\"text\":"<<quote(p.text)<<",\"choices\":[";bool first=true;for(auto v:p.choices){if(!first)o<<',';first=false;o<<v;}o<<"]";if(!p.range.empty()){o<<",\"range\":[";first=true;for(auto v:p.range){if(!first)o<<',';first=false;o<<v;}o<<"]";}if(!p.choice_texts.empty()){o<<",\"choice_texts\":[";first=true;for(const auto& v:p.choice_texts){if(!first)o<<',';first=false;o<<quote(v);}o<<"]";}o<<"}";return o.str();}
 std::string result_json(const Result& r){std::ostringstream o;o<<std::setprecision(12)<<"{\"ok\":"<<boolean(r.ok)<<",\"expected\":"<<r.expected<<",\"received\":"<<r.received<<",\"status\":"<<quote(r.status)<<",\"command_ms\":"<<r.command_ms<<",\"first_ms\":"<<r.first_ms<<",\"last_ms\":"<<r.last_ms<<",\"ready_ms\":"<<r.ready_ms<<",\"release_attempted\":"<<boolean(r.release_attempted)<<",\"events_ms\":[";bool first=true;for(auto v:r.events_ms){if(!first)o<<',';first=false;o<<v;}o<<"]}";return o.str();}
 void credentials_valid(const Credentials& c,bool require_fp){if(c.user.empty()||c.password.empty()||c.user.size()>1024||c.password.size()>1024||c.user.find_first_of("\r\n")!=std::string::npos||c.password.find_first_of("\r\n")!=std::string::npos||(require_fp&&(c.fingerprint.empty()||c.fingerprint.size()>128)))throw Failure("INVALID_CREDENTIALS");}
 class Bridge {
@@ -96,9 +96,12 @@ class Bridge {
     std::string health(){
         const auto before=active().info();
         bool ready=false,idle=false;
-        std::string battery="null",source="unknown";
+        std::string battery="null",source="unknown",optics="[";
         if(before.state.connected&&!before.state.network_degraded){
             auto props=active().properties();
+            const std::set<std::string> lens_names={"LensModelName","LensSerialNumber","LensVersionNumber","ZoomDistance","ZoomDistanceUnitSetting","FNumber","FocusMode"};
+            for(const auto& p:props)if(lens_names.count(p.name)){if(optics.size()>1)optics+=",";optics+=property_json(p);}
+
             std::map<std::string,U64> values;
             for(const auto& p:props)if(p.readable)values.emplace(p.name,p.value);
             const std::set<std::string> essential={"DriveMode","ShutterSpeed","IsoSensitivity","FileType","FocusMode","StillImageStoreDestination","S1","S2","MediaSLOT1_WritingState","MediaSLOT1_ContentsInfoListUpdateTime","RecordingMedia"};
@@ -135,8 +138,9 @@ class Bridge {
             ready=false;idle=false;battery="null";source="unknown";ip_valid_=false;properties_ready_=false;
         }
         after=final;
+        const auto lens=ready&&idle ? optics+"]" : "null";
         auto ip=ip_valid_?ip_json(observed_ip_):"null";
-        return "{\"session\":"+status_json(after)+",\"properties_ready\":"+boolean(ready)+",\"idle\":"+boolean(idle)+",\"ip_address\":"+ip+",\"power\":{\"battery_percent\":"+battery+",\"external_power\":"+quote(source)+",\"charging\":null}}";
+        return "{\"session\":"+status_json(after)+",\"properties_ready\":"+boolean(ready)+",\"idle\":"+boolean(idle)+",\"ip_address\":"+ip+",\"lens_properties\":"+lens+",\"power\":{\"battery_percent\":"+battery+",\"external_power\":"+quote(source)+",\"charging\":null}}";
     }
     bool wait_properties(){const std::set<std::string> essential={"DriveMode","ShutterSpeed","IsoSensitivity","FileType","FocusMode","StillImageStoreDestination","S1","S2","MediaSLOT1_WritingState","MediaSLOT1_ContentsInfoListUpdateTime","RecordingMedia"};auto end=Clock::now()+8s;while(Clock::now()<end){if(!active().info().state.connected)return false;try{std::set<std::string> found;for(auto& p:active().properties())if(p.readable)found.insert(p.name);if(std::includes(found.begin(),found.end(),essential.begin(),essential.end()))return true;}catch(const std::exception&){}std::this_thread::sleep_for(100ms);}return false;}
 public:

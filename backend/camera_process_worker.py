@@ -296,6 +296,7 @@ class ProcessCameraWorker:
             "execute_photo",
             "get_battery_level",
             "read_info",
+            "read_lens_info",
             "sync_datetime",
             "probe_info",
             "test_photo",
@@ -948,6 +949,9 @@ class ProcessCameraWorker:
                     "observed_at_utc": timestamp,
                     "sony": {"mac_address": mac, "state": "UNAVAILABLE",
                              "observed_at_utc": timestamp, "information_stale": True}}
+
+    def read_lens_info(self):
+        return self._diagnostic_remote_call("read_lens_info")
 
     def read_info(self):
         return self._diagnostic_remote_call("read_info")

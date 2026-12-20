@@ -356,6 +356,9 @@ class RemoteCameraWorkerRuntime:
             raise ValueError("Invalid Sony operation")
         return self._client.call("sony." + operation, payload, timeout=5.0 if operation == "list" else 90.0)
 
+    def usb_optics_refresh(self, rig_id):
+        return self._client.call("camera.usb_optics_refresh", {"rig_id": rig_id}, timeout=90.0)
+
     def sony_test_photo(self, rig_id, mac, speed, **_kwargs):
         return self._client.call("camera.sony_test_photo", {
             "rig_id": rig_id, "mac_address": mac, "speed": speed,

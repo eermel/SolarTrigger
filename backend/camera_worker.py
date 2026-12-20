@@ -318,6 +318,10 @@ class CameraWorker:
             "get_battery_level", priority=PRIORITY_DIAGNOSTIC
         )
 
+    def read_lens_info(self):
+        return self._call("read_lens_info", priority=PRIORITY_DIAGNOSTIC,
+                          recover_connection=True, reject_if_busy=True)
+
     def read_info(self):
         # Diagnostic reads use the same recovery contract as Trigger SET/PHOTO
         # operations.  A failed libgphoto2 transaction invalidates the handle

@@ -1377,9 +1377,11 @@ def api_rigs_preview():
                 "error": f"RIG {preview_rig_id} does not exist in configuration"
             }), 400
 
-        target_rig.setdefault("optics", {}).update(
-            deepcopy(rig_override["optics"])
-        )
+        binding = (target_rig.get("devices") or {}).get("camera") or {}
+        if str(binding.get("backend", "")).strip().lower() != "sony_sdk":
+            target_rig.setdefault("optics", {}).update(
+                deepcopy(rig_override.get("optics", {}))
+            )
         target_rig.setdefault("photo", {}).update(
             deepcopy(rig_override["photo"])
         )
@@ -1728,29 +1730,6 @@ def api_rig_devices_post():
                     )
                 target["name"] = patch["name"]
 
-            if "optics" in patch:
-                optics_patch = patch["optics"]
-                if not isinstance(optics_patch, dict):
-                    raise ValueError(f"rigs[{index}].optics must be an object")
-
-                unknown_optics = set(optics_patch) - {"focal_length_mm"}
-                if unknown_optics:
-                    raise ValueError(
-                        f"rigs[{index}].optics contains unsupported fields: "
-                        + ", ".join(sorted(unknown_optics))
-                    )
-
-                if "focal_length_mm" in optics_patch:
-                    _validate_positive_number(
-                        optics_patch["focal_length_mm"],
-                        f"rigs[{index}].optics.focal_length_mm",
-                        nullable=True,
-                    )
-
-                target.setdefault("optics", {}).update(
-                    deepcopy(optics_patch)
-                )
-
             if "devices" in patch:
                 devices_patch = patch["devices"]
                 if not isinstance(devices_patch, dict):
@@ -1789,7 +1768,51 @@ def api_rig_devices_post():
                                 raise ValueError("Sony registry unavailable") from None
                         elif has_reserved_sony_identity(binding):
                             raise ValueError("Sony Wi-Fi identity requires sony_sdk backend")
+                    if category == "camera":
+                        from backend.lens_discovery import reset_camera_optics
+                        reset_camera_optics(target, (target.get("devices") or {}).get("camera"), binding)
                     target.setdefault("devices", {})[category] = deepcopy(binding)
+
+            if "optics" in patch:
+                optics_patch = patch["optics"]
+                if not isinstance(optics_patch, dict):
+                    raise ValueError(f"rigs[{index}].optics must be an object")
+
+                unknown_optics = set(optics_patch) - {"focal_length_mm", "focal_length_mode"}
+                if unknown_optics:
+                    raise ValueError(
+                        f"rigs[{index}].optics contains unsupported fields: "
+                        + ", ".join(sorted(unknown_optics))
+                    )
+
+                if "focal_length_mm" in optics_patch:
+                    _validate_positive_number(
+                        optics_patch["focal_length_mm"],
+                        f"rigs[{index}].optics.focal_length_mm",
+                        nullable=True,
+                    )
+
+                from backend.sony_worker_binding import is_sony_sdk
+                sony = is_sony_sdk((target.get("devices") or {}).get("camera"))
+                mode = optics_patch.get("focal_length_mode")
+                if "focal_length_mode" in optics_patch and mode not in ("auto", "manual"):
+                    raise ValueError("focal_length_mode must be auto or manual")
+                if mode == "auto" and (not sony or "focal_length_mm" in optics_patch):
+                    raise ValueError("Automatic focal length requires Sony SDK telemetry, not a supplied value")
+                optics = target.setdefault("optics", {})
+                if "focal_length_mm" in optics_patch:
+                    if optics_patch["focal_length_mm"] is not None:
+                        import math
+                        if isinstance(optics_patch["focal_length_mm"], float) and not math.isfinite(optics_patch["focal_length_mm"]):
+                            raise ValueError("focal_length_mm must be finite")
+                    optics["focal_length_mm"] = optics_patch["focal_length_mm"]
+                    if sony or "focal_length_mode" in optics:
+                        optics.update(focal_length_mode="manual", focal_length_source="manual")
+                elif mode is not None:
+                    optics["focal_length_mode"] = mode
+                    if mode == "manual":
+                        optics["focal_length_source"] = "manual"
+
 
         # RIG 1 is mandatory. Repair legacy configurations that may still
         # contain enabled=false before validating and persisting the file.
@@ -1832,6 +1855,33 @@ def api_rig_devices_post():
         "rigs": rigs_summary,
         "identity_warnings": list(manager.identity_warnings),
     })
+
+
+@app.route("/api/rigs/<int:rig_id>/optics/discover", methods=["POST"])
+def api_rig_usb_optics_discover(rig_id):
+    """Ask the runtime to perform an explicit, read-only USB optics discovery."""
+    from backend.lens_discovery import refresh_usb_optics
+    from backend.runtime_interlock import TriggerActiveError
+    from backend.sony_registry_operations import _persist_rig_config
+    from backend.runtime_rpc import RuntimeOutcomeUnknownError, RuntimeRemoteError
+    try:
+        runtime = get_camera_worker_runtime(log_fn=log.info)
+        if runtime_client_enabled():
+            result = runtime.usb_optics_refresh(rig_id)
+        else:
+            result = refresh_usb_optics(
+                runtime, rig_id, load_config=load_rig_configuration,
+                save_config=_persist_rig_config, trigger_busy=_trigger_active_or_starting,
+            )
+        return jsonify(result)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except (TriggerActiveError, BusyDeviceError):
+        return jsonify(error="Camera or Trigger is busy"), 409
+    except RuntimeOutcomeUnknownError:
+        return jsonify(error="Discovery outcome unknown; refresh RIG configuration"), 503
+    except (RuntimeRemoteError, RuntimeError, OSError):
+        return jsonify(error="Lens information unavailable; use manual focal length"), 503
 
 
 @app.route("/api/rigs/photo", methods=["GET", "POST"])
@@ -6191,9 +6241,14 @@ def _thread_camera_poll():
     try:
         from backend.sony_worker_binding import is_sony_sdk
         config = load_rig_configuration()
+        runtime = get_camera_worker_runtime(log_fn=log.info)
         if (not _trigger_active_or_starting()
                 and any(is_sony_sdk((r.get("devices") or {}).get("camera")) for r in config.get("rigs", []))):
-            get_camera_worker_runtime(log_fn=log.info).reconcile(config)
+            runtime.reconcile(config)
+        from backend.lens_discovery import LensMonitor
+        LensMonitor(runtime, load_config=load_rig_configuration,
+                    save_config=lambda config: save_rig_config(_resolve_rig_config_file(TRIGGER_DIR), config, preserve_owner=True),
+                    trigger_busy=_trigger_active_or_starting, log=log.info).start()
     except Exception:
         log.warning("Sony startup reconciliation failed")
 

@@ -299,23 +299,17 @@ def test_request_rig_previews_posts_intents_and_targets_requested_rig():
 
     body = fetch_helper.group("body")
 
-    assert "const rigState = Array.isArray(rigDevicesState.rigs)" in body
-    assert "rigState.optics.focal_length_mm" in body
-
+    # The canonical focal length is loaded server-side, not supplied by stale
+    # browser state. Only temporary photo controls participate in the preview.
+    assert "focal_length_mm" not in body
+    assert "rigDevicesState" not in body
     assert re.search(
         r"const\s+payload\s*=\s*\{.*?"
         r"intents\s*,.*?"
         r"rig_id:\s*Number\(rigId\).*?"
         r"rig_override:\s*\{.*?"
-        r"optics:\s*\{.*?"
-        r"focal_length_mm:.*?"
-        r"rigState\.optics\.focal_length_mm.*?"
-        r"\}.*?"
-        r"photo:\s*currentRigPhoto\.photo.*?"
-        r"\}.*?"
-        r"\}",
-        body,
-        re.DOTALL,
+        r"photo:\s*currentRigPhoto\.photo",
+        body, re.DOTALL,
     )
 
     assert "fetch('/api/rigs/preview'" in body
