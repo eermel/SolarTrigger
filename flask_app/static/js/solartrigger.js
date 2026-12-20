@@ -1119,16 +1119,18 @@ function renderRigDevices(payload, inventoryOverride) {
     );
 
     body.innerHTML = `
-      <div class="field rig-name-field">
-        <label for="rig-${rigId}-name">RIG NAME</label>
-        <input
-          type="text"
-          id="rig-${rigId}-name"
-          maxlength="64"
-          value="${escapeDeviceText(rigName)}"
-          data-persisted-value="${escapeDeviceText(rigName)}"
-          onchange="persistRigName(${rigId}, this)"
-        >
+      <div class="rig-device">
+        <div class="card-title"><label for="rig-${rigId}-name">RIG NAME</label></div>
+        <div class="field rig-name-field">
+          <input
+            type="text"
+            id="rig-${rigId}-name"
+            maxlength="64"
+            value="${escapeDeviceText(rigName)}"
+            data-persisted-value="${escapeDeviceText(rigName)}"
+            onchange="persistRigName(${rigId}, this)"
+          >
+        </div>
       </div>
     ` + RIG_DEVICE_CATEGORIES.map(category => {
       const current = rig.devices && rig.devices[category];
