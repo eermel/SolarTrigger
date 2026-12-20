@@ -6,7 +6,8 @@ import threading
 import uuid
 
 from backend.camera_characterization import CharacterizationJob, Cancelled
-from backend.sony_wifi_profile import make_candidate, save_candidate, DIRECTORY, cell_frames
+from backend.sony_wifi_profile import (make_candidate, save_candidate, DIRECTORY, cell_frames,
+    load_candidate, validation_plan, reference_check, invalidate_reference_check, reference_digest)
 
 
 class SonyCharacterizationJob(CharacterizationJob):
@@ -16,19 +17,19 @@ class SonyCharacterizationJob(CharacterizationJob):
         self.directory = directory
         self._thread = None
 
-    def start(self, locator, *, replace_existing=False):
+    def start(self, locator, *, replace_existing=False, validate_reference=False):
         # The caller holds Trigger admission until this reservation is published.
         with self.condition:
             if self.running:
                 raise RuntimeError('Characterization already running')
             owner, entry, worker = self.runtime.reserve_sony_characterization(
-                locator, replace_existing=replace_existing)
+                locator, replace_existing=replace_existing or validate_reference)
             self.running, self.cancelled = True, False
             self.question = self.answer = self.result = None
             self.logs.clear()
             self.job_id = uuid.uuid4().hex
             self._thread = threading.Thread(target=self._measure,
-                args=(owner, entry, worker), name='sony-characterization', daemon=True)
+                args=(owner, entry, worker, validate_reference), name='sony-characterization', daemon=True)
             try:
                 self._thread.start()
             except BaseException:
@@ -38,7 +39,7 @@ class SonyCharacterizationJob(CharacterizationJob):
                 raise
         self._notify()
 
-    def _measure(self, owner, entry, worker):
+    def _measure(self, owner, entry, worker, validate_reference=False):
         result = {'status': 'FAILED', 'files': [], 'schema_version': 1}
         try:
             self.check()
@@ -46,7 +47,14 @@ class SonyCharacterizationJob(CharacterizationJob):
             plan = worker.sony_characterization_plan()
             if worker.generation != generation:
                 raise RuntimeError('WORKER_GENERATION_CHANGED')
-            cells, repeats = plan['cells'], plan['repeats']
+            profile = None
+            if validate_reference:
+                profile = load_candidate(entry['mac_address'], entry['model'], self.directory)
+                cells = [cell for cell, _ in validation_plan(profile, plan['cells'])]
+                repeats = 1
+                self.log('Checking shared model reference on this physical camera')
+            else:
+                cells, repeats = plan['cells'], plan['repeats']
             count = sum(cell_frames(cell) for cell in cells) * repeats
             singles = sum(cell_frames(cell) == 1 for cell in cells) * repeats
             self.log(f'Singles: {singles}; native 1-EV brackets: {len(cells)*repeats - singles}')
@@ -54,6 +62,8 @@ class SonyCharacterizationJob(CharacterizationJob):
             if not self.ask(f'{count} real RAW captures will be recorded on the card. '
                             'Set the desired fixed aperture; settings will change. Start?', kind='start'):
                 raise Cancelled('Operator declined')
+            if validate_reference:
+                invalidate_reference_check(profile, entry['mac_address'], self.directory)
             identity = plan['identity']
             observations = []
             confirmed = 0
@@ -65,22 +75,32 @@ class SonyCharacterizationJob(CharacterizationJob):
                     observations.append(measured['sample'])
                     confirmed += cell_frames(cell)
                     self.log(f'Confirmed {confirmed}/{count} captures ({cell_frames(cell)} in last operation)')
-            profile = make_candidate(entry['mac_address'], entry['model'], observations)
-            profile['advertised_capabilities'] = plan['capabilities']
+            if not validate_reference:
+                profile = make_candidate(entry['mac_address'], entry['model'], observations)
+                profile['advertised_capabilities'] = plan['capabilities']
             with self.condition:
                 self.check()  # cancellation and candidate publication are serialized
                 if worker.generation != generation:
                     raise RuntimeError('WORKER_GENERATION_CHANGED')
-                path = save_candidate(profile, self.directory)
-                result = {'status': 'CANDIDATE', 'qualification': 'CANDIDATE',
-                          'schema_version': profile['schema_version'], 'captures': count, 'files': [path.name],
-                          'production_ready': False}
-            self.log('Candidate published; production qualification is still required')
+                if validate_reference:
+                    current = load_candidate(entry['mac_address'], entry['model'], self.directory)
+                    if reference_digest(current) != reference_digest(profile):
+                        raise RuntimeError('REFERENCE_CHANGED')
+                    check = reference_check(profile, entry['mac_address'], observations, self.directory)
+                    result = {**check, 'status': 'REFERENCE_' + check['status'],
+                              'qualification': 'CANDIDATE', 'files': []}
+                    self.log('Reference check: ' + check['status'] + '; production qualification is still required')
+                else:
+                    path = save_candidate(profile, self.directory)
+                    result = {'status': 'CANDIDATE', 'qualification': 'CANDIDATE',
+                              'schema_version': profile['schema_version'], 'captures': count,
+                              'files': [str(path.relative_to(self.directory))], 'production_ready': False}
+                    self.log('Shared model candidate published; production qualification is still required')
         except Cancelled:
             result['status'] = 'CANCELLED'
-            self.log('Characterization cancelled; previous candidate retained')
+            self.log('Characterization cancelled; model reference retained')
         except Exception as exc:
-            result['error'] = getattr(exc, 'code', type(exc).__name__)
+            result['error'] = getattr(exc, 'code', None) or (str(exc) if str(exc) in ('REFERENCE_CAPABILITIES_CHANGED', 'FULL_ECLIPSE_REFERENCE_REQUIRED', 'REFERENCE_CHANGED') else type(exc).__name__)
             self.log('Characterization failed; no automatic retry: ' + result['error'])
         finally:
             # Never release the reservation while a sample is still running.

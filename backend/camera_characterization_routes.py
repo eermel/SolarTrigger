@@ -130,13 +130,14 @@ def register_characterization_routes(app, trigger_snapshot, emit_fn=None):
         except RuntimeRpcError as exc:
             return jsonify(error=getattr(exc, 'code', None) or 'Sony characterization request rejected'), 409
 
-    def start_sony(payload, replace):
+    def start_sony(payload, replace, validate_reference=False):
         from backend.camera_validation import JOB as VALIDATION_JOB
         from backend.system_maintenance import JOB as SYSTEM_JOB, maintenance_helper_running
         def admit():
             if JOB.running or VALIDATION_JOB.running or SYSTEM_JOB.snapshot().get('running') or maintenance_helper_running():
                 return jsonify(error='Camera or system maintenance is running'), 409
-            return sony_request('start', {'locator': payload['locator'], 'replace_existing': replace})
+            return sony_request('start', {'locator': payload['locator'], 'replace_existing': replace,
+                                          **({'validate_reference': True} if validate_reference else {})})
         try:
             return start_maintenance_if_trigger_idle(lambda: _trigger_running(trigger_snapshot), admit)
         except TriggerActiveError:
@@ -209,6 +210,14 @@ def register_characterization_routes(app, trigger_snapshot, emit_fn=None):
             except RuntimeError as exc:
                 return jsonify(error=str(exc)), 409
         return jsonify(status="started", mode="recharacterize"), 202
+
+    @app.post("/api/camera-characterization/validate-reference")
+    def characterization_validate_reference():
+        payload = request.get_json(silent=True) or {}
+        if (not runtime_client_enabled() or not isinstance(payload, dict)
+                or not isinstance(payload.get('locator'), str) or not payload['locator'].startswith('sony:')):
+            return jsonify(error='Sony Wi-Fi camera locator required'), 400
+        return start_sony(payload, False, validate_reference=True)
 
     @app.post("/api/camera-characterization/answer")
     def characterization_answer():

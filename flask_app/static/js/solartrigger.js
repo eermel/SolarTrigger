@@ -2369,6 +2369,17 @@ let cameraCharacterizationStartingMessage = '';
 let cameraQualificationLocator = '';
 let cameraQualificationAutoValidationJob = '';
 
+function updateCameraReferenceActions() {
+  const select = document.getElementById('camera-characterization-select');
+  const main = document.getElementById('camera-characterization-start');
+  const full = document.getElementById('camera-reference-recharacterize');
+  if (!select || !main || !full) return;
+  const shared = select.selectedOptions[0]?.dataset.referenceAction === 'validate-reference';
+  main.textContent = shared ? 'Validate reference' : 'Characterize & Validate';
+  full.hidden = !shared;
+  full.disabled = main.disabled;
+}
+
 function renderCameraCharacterizationStatus(status) {
   const select = document.getElementById('camera-characterization-select');
   if (!select) return;
@@ -2380,8 +2391,10 @@ function renderCameraCharacterizationStatus(status) {
       const option = document.createElement('option');
       option.value = entry.transport_locator || '';
       option.dataset.characterized = entry.characterized ? '1' : '0';
+      option.dataset.referenceAction = entry.reference_action || '';
       const label = entry.display_label || entry.model || option.value;
       option.textContent = entry.characterized ? label : `NEW · ${label}`;
+      if (entry.reference_check) option.textContent += ` · Reference: ${entry.reference_check.status}`;
       if (!entry.characterized) option.classList.add('camera-new-option');
       select.appendChild(option);
     }
@@ -2393,6 +2406,7 @@ function renderCameraCharacterizationStatus(status) {
   select.disabled = characterizationBusy || validationBusy;
   document.getElementById('camera-characterization-start').disabled =
     characterizationBusy || validationBusy || !select.options.length;
+  updateCameraReferenceActions();
   document.getElementById('camera-characterization-cancel').disabled =
     !status.running && !window.cameraValidationRunning;
 
@@ -2483,11 +2497,16 @@ async function characterizationRequest(action, payload = {}) {
 }
 
 async function startCameraCharacterization() {
+  return startCameraCharacterizationAction(false);
+}
+
+async function startCameraCharacterizationAction(fullReference) {
   const button = document.getElementById('camera-characterization-start');
   const select = document.getElementById('camera-characterization-select');
   const locator = select ? select.value : '';
   const option = select && select.selectedOptions ? select.selectedOptions[0] : null;
   const characterized = Boolean(option && option.dataset.characterized === '1');
+  const validateReference = !fullReference && option?.dataset.referenceAction === 'validate-reference';
   if (!locator) {
     flash('Select a connected camera first.', 'red');
     return;
@@ -2502,21 +2521,24 @@ async function startCameraCharacterization() {
   renderCameraAddLog();
 
   cameraCharacterizationStarting = true;
-  cameraCharacterizationStartingMessage = characterized
+  cameraCharacterizationStartingMessage = validateReference ? 'Checking shared Sony model reference…' : characterized
     ? 'Starting camera re-characterization…'
     : 'Starting camera characterization…';
   if (button) button.disabled = true;
   if (select) select.disabled = true;
+  updateCameraReferenceActions();
   appendCameraAddLogLine('characterization', cameraCharacterizationStartingMessage);
   await waitForBrowserPaint();
 
   try {
-    await characterizationRequest(characterized ? 'recharacterize' : 'start', {locator});
+    if (validateReference) await characterizationRequest('validate-reference', {locator});
+    else await characterizationRequest(characterized ? 'recharacterize' : 'start', {locator});
   } catch (error) {
     cameraCharacterizationStarting = false;
     cameraCharacterizationStartingMessage = '';
     if (select) select.disabled = false;
     if (button) button.disabled = false;
+    updateCameraReferenceActions();
     appendCameraAddLogLine('characterization', `FAILED: ${error.message}`);
     flash(error.message, 'red');
     return;

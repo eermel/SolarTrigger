@@ -204,8 +204,8 @@ The exclusive development tool measures prepare and PHOTO wall time and the
 SDK callback/card-idle evidence for each requested, advertised exposure cell.
 It uses the same native bridge as the runtime and a pinned registered identity.
 The candidate profile is stored atomically under
-`var/generated/camera_profiles/sony_wifi/<MAC-without-colons>.json` with exact
-MAC, model, transport, raw observations and v3 timing budgets. No USB profile
+`var/generated/camera_profiles/sony_wifi/models/<SHA256-of-exact-SDK-model>.json`
+with the measured source MAC, model, transport, raw observations and v3 timing budgets. No USB profile
 is reused. Each cell requires at least three successful observations; a failed
 capture aborts publication. The budget policy is `ceil50(max * 1.10 + 50 ms)`.
 There is no extrapolation of supported exposure cells. Aperture code zero
@@ -319,3 +319,41 @@ budgets; bracket cells include frame count, 1 EV and predicted shutter times,
 not measured EXIF. Runtime admission remains blocked until operational
 qualification. Exact cell budgets must not be extrapolated to untested
 centers. Verify physical RAW count and exposure values independently.
+
+
+## Shared Wi-Fi model references and physical-camera checks
+
+A reference belongs to the exact SDK camera model and Sony Wi-Fi transport,
+not to the MAC that produced its measurements. The original MAC remains
+provenance; registration, credentials and session ownership remain
+per-camera. Older per-MAC candidates are read without rewriting/deleting
+them; exactly one valid legacy reference for a model is required when no
+model file exists. Multiple distinct legacy candidates require an explicit
+new characterization. A new full characterization atomically publishes
+the model reference and invalidates earlier checks by reference digest.
+
+System > Camera offers **Validate reference** for a connected camera whose
+model already has a reference. **Re-characterize reference** explicitly
+repeats the complete measurement campaign. The runtime, not the browser,
+resolves the reference, enforces exclusive camera ownership and chooses
+the test cells. The check compares the exact advertised measurement grid
+against the profile; differences require full characterization. It tests
+one single exposure and one native bracket of every supported measured
+size, using a fast center near 1/500 s for 3/5 frames and the longest
+eclipse center near an 8 s maximum for 7/9 frames. For the A7 V this is
+25 RAW frames (1+3+5+7+9), with SDK callbacks and card-idle confirmation,
+and both SET and PHOTO must remain within their exact candidate budgets.
+An over-budget result is FAIL, never an automatic retry or promotion.
+An interrupted test cannot retain a previous PASS after capture begins.
+
+Checks are stored separately under
+`var/generated/camera_profiles/sony_wifi/validations/<MAC-without-colons>.json`
+and are pinned to the exact model reference contents. The same reference
+can be copied to another installation using its model file (or original
+legacy file); do not copy credentials or per-camera check records. The
+SDK bridge does not currently expose a verified firmware version. A
+firmware/card/camera-configuration or network change warrants repeating
+the physical check even if the SDK model and advertised cells match.
+No PASS here grants production admission: operational end-to-end scheduler
+qualification remains mandatory. The initial reference was measured at
+short Wi-Fi range; field results may differ.

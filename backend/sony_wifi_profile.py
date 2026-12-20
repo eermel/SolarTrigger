@@ -1,10 +1,11 @@
-"""Per-MAC Wi-Fi characterization, independent of USB model profiles.
+"""Model-level Wi-Fi reference and per-device checks, independent of USB profiles.
 
 The evidence is an SDK callback and idle/card confirmation, not a sensor
 exposure timestamp. A candidate is never implicitly a Trigger qualification.
 """
 from datetime import datetime, timezone
 from fractions import Fraction
+import hashlib
 import json
 import math
 import os
@@ -210,6 +211,23 @@ def advertised_characterization_plan(raw):
     return {'cells': cells, 'capabilities': capabilities, 'repeats': 3}
 
 
+def _validate_observation(sample):
+    key = _cell(sample['shutter'], sample['iso'], sample['aperture'])
+    frames = cell_frames((*key, sample.get('frames', 1)))
+    views = bracket_views(key[0], frames)
+    if frames > 1 and (sample.get('step_ev') != 1 or sample.get('predicted_views_s') != views):
+        raise ValueError('Invalid bracket exposure evidence')
+    for field in ('prepare_ms', 'photo_ms', 'ready_ms', 'first_ms', 'last_ms', 'command_ms'):
+        _duration(sample[field])
+    events = sample.get('events_ms')
+    if (not isinstance(events, list) or len(events) != frames
+            or [_duration(event) for event in events] != sorted(events)
+            or events[0] != sample['first_ms'] or events[-1] != sample['last_ms']
+            or sample['photo_ms'] < sample['ready_ms']
+            or sample['ready_ms'] < max(sample['last_ms'], sample['command_ms'])):
+        raise ValueError('Inconsistent observed durations')
+
+
 def make_candidate(mac, model, observations):
     mac = normalize_mac(mac)
     if not isinstance(model, str) or not model:
@@ -229,15 +247,7 @@ def make_candidate(mac, model, observations):
             brackets.setdefault(frames, []).append(max(0, sample['photo_ms'] - sum(views)*1000))
         else:
             singles.append(sample)
-        for field in ('prepare_ms', 'photo_ms', 'ready_ms', 'first_ms', 'last_ms', 'command_ms'):
-            _duration(sample[field])
-        events = sample.get('events_ms')
-        if (not isinstance(events, list) or len(events) != frames
-                or [_duration(event) for event in events] != sorted(events)
-                or events[0] != sample['first_ms'] or events[-1] != sample['last_ms']
-                or sample['photo_ms'] < sample['ready_ms']
-                or sample['ready_ms'] < max(sample['last_ms'], sample['command_ms'])):
-            raise ValueError('Inconsistent observed durations')
+        _validate_observation(sample)
         grouped.setdefault((*key, frames), []).append(sample)
     if not singles or not grouped or any(len(samples) < 3 for samples in grouped.values()):
         raise ValueError('At least three confirmed captures per exposure cell required')
@@ -284,7 +294,18 @@ def candidate_path(mac, directory=DIRECTORY):
 
 def save_candidate(profile, directory=DIRECTORY):
     validate_candidate(profile, profile['mac_address'], profile['model'])
-    target = candidate_path(profile['mac_address'], directory)
+    return _atomic_json(reference_path(profile['model'], directory), profile)
+
+
+def reference_path(model, directory=DIRECTORY):
+    if not isinstance(model, str) or not model:
+        raise ValueError('Missing model')
+    # Exact SDK model identity (no aliases, fuzzy matches or path interpolation).
+    digest = hashlib.sha256(model.encode('utf-8')).hexdigest()
+    return Path(directory) / 'models' / (digest + '.json')
+
+
+def _atomic_json(target, profile):
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, path = tempfile.mkstemp(prefix='.candidate-', dir=target.parent)
     try:
@@ -300,6 +321,120 @@ def save_candidate(profile, directory=DIRECTORY):
     return target
 
 
+def _read_reference(path, model):
+    with path.open() as stream:
+        profile = json.load(stream)
+    return validate_candidate(profile, profile['mac_address'], model)
+
+
 def load_candidate(mac, model, directory=DIRECTORY):
-    with candidate_path(mac, directory).open() as stream:
-        return validate_candidate(json.load(stream), mac, model)
+    """Resolve the model reference, retaining the original measured MAC."""
+    normalize_mac(mac)
+    try:
+        return _read_reference(reference_path(model, directory), model)
+    except FileNotFoundError:
+        pass
+    # Backward compatibility: old MAC files remain untouched. Do not silently
+    # choose between competing measurements for the same model.
+    matches = []
+    for path in sorted(Path(directory).glob('*.json')):
+        try:
+            profile = _read_reference(path, model)
+            if path == candidate_path(profile['mac_address'], directory):
+                matches.append(profile)
+        except (OSError, ValueError, TypeError, KeyError, ArithmeticError):
+            continue
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise ValueError('Multiple legacy references; explicitly characterize the model')
+    raise FileNotFoundError('No Sony Wi-Fi model reference')
+
+
+def reference_digest(profile):
+    return hashlib.sha256(json.dumps(profile, sort_keys=True, separators=(',', ':'),
+                                    allow_nan=False).encode('utf-8')).hexdigest()
+
+
+def _cell_key(cell):
+    shutter, iso, aperture = cell[:3]
+    return (Fraction(shutter >> 16, shutter & 65535), iso, aperture, cell_frames(cell))
+
+
+def validation_plan(profile, live_cells):
+    """Representative check: single plus every supported bracket size (25 for A7 V).
+
+    A check of measured per-cell budgets, not a scheduler qualification.
+    Never apply a budget to a different or unmeasured exposure.
+    """
+    refs = {_cell_key((c['shutter'], c['iso'], c['aperture'], c.get('frames', 1))): c
+            for c in profile['cells']}
+    live = {_cell_key(c): c for c in live_cells}
+    if set(refs) != set(live):
+        raise ValueError('REFERENCE_CAPABILITIES_CHANGED')
+    sizes = {key[3] for key in live}
+    if 1 not in sizes or not sizes.intersection(BRACKET_DRIVE):
+        raise ValueError('FULL_ECLIPSE_REFERENCE_REQUIRED')
+    selected = []
+    for frames in sorted(sizes):
+        choices = [key for key in live if key[3] == frames]
+        # Partial-phase fast shots; long exposures for totality.
+        wanted = Fraction(1, 500) if frames <= 5 else Fraction(8, 2**(frames//2))
+        key = min(choices, key=lambda k: (abs(math.log2(float(k[0]/wanted))), k))
+        selected.append((live[key], refs[key]))
+    return selected
+
+
+def validation_path(mac, directory=DIRECTORY):
+    return Path(directory) / 'validations' / candidate_path(mac, directory).name
+
+
+def reference_check(profile, mac, measurements, directory=DIRECTORY, *, publish=True):
+    """Persist physical-boîtier evidence only, never production admission."""
+    mac = normalize_mac(mac)
+    validate_candidate(profile, profile['mac_address'], profile['model'])
+    expected = validation_plan(profile, [(c['shutter'], c['iso'], c['aperture'], c.get('frames', 1))
+                                         for c in profile['cells']])
+    if len(measurements) != len(expected):
+        raise ValueError('Incomplete reference validation')
+    checks = []
+    for sample, (cell, budget) in zip(measurements, expected):
+        key = _cell_key((sample['shutter'], sample['iso'], sample['aperture'], sample.get('frames', 1)))
+        if key != _cell_key(cell):
+            raise ValueError('Unexpected validation cell')
+        _validate_observation(sample)
+        passed = (sample['prepare_ms'] <= budget['prepare_budget_ms']
+                  and sample['photo_ms'] <= budget['photo_budget_ms'])
+        checks.append(dict(sample=sample, prepare_budget_ms=budget['prepare_budget_ms'],
+                           photo_budget_ms=budget['photo_budget_ms'], passed=passed))
+    result = dict(schema_version=1, mac_address=mac, model=profile['model'], transport='wifi',
+                  reference_digest=reference_digest(profile), checked_at_utc=datetime.now(timezone.utc).isoformat(),
+                  status='PASS' if all(c['passed'] for c in checks) else 'FAIL',
+                  captures=sum(cell_frames(c) for c, _ in expected), checks=checks,
+                  production_ready=False)
+    if publish:
+        _atomic_json(validation_path(mac, directory), result)
+    return result
+
+
+def load_reference_check(profile, mac, directory=DIRECTORY):
+    try:
+        with validation_path(mac, directory).open() as stream:
+            record = json.load(stream)
+        if record['reference_digest'] != reference_digest(profile):
+            return {'status': 'STALE'}
+        if record.get('status') == 'INCOMPLETE':
+            return {'status': 'INCOMPLETE'}
+        calculated = reference_check(profile, mac, [c['sample'] for c in record['checks']], directory, publish=False)
+        if any(calculated[k] != record[k] for k in calculated if k != 'checked_at_utc'):
+            raise ValueError('Invalid validation evidence')
+        return {k: record[k] for k in ('status', 'captures', 'checked_at_utc')}
+    except FileNotFoundError:
+        return {'status': 'REQUIRED'}
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError):
+        return {'status': 'INVALID'}
+
+
+def invalidate_reference_check(profile, mac, directory=DIRECTORY):
+    # A new attempt must not leave a previous PASS visible after a failed shot.
+    _atomic_json(validation_path(mac, directory), dict(reference_digest=reference_digest(profile), status='INCOMPLETE'))

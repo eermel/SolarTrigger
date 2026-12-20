@@ -18,6 +18,7 @@ def main(argv=None):
     parser.add_argument('--iso', type=int, action='append', default=[])
     parser.add_argument('--aperture-code', type=int, required=False, help='Sony SDK aperture code, e.g. 560 for f/5.6; 0 means leave a fixed manual aperture unchanged')
     parser.add_argument('--repeats', type=int, default=3)
+    parser.add_argument('--replace-reference', action='store_true', help='Explicitly replace an existing shared model reference')
     parser.add_argument('--yes', action='store_true', help='Explicitly approve real captures and changes to camera settings')
     args = parser.parse_args(argv)
     try:
@@ -38,6 +39,13 @@ def main(argv=None):
             raise RuntimeError('Stop SolarTrigger runtime before characterization')
         requested = [(shutter_code(s), iso, args.aperture_code) for s in args.shutter for iso in args.iso]
         if args.operation == 'characterize':
+            if not args.replace_reference:
+                try:
+                    load_candidate(mac, record['model'])
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise ValueError('Shared reference already exists; use --replace-reference explicitly')
             with registry.open_registered(mac) as client:
                 profile = characterize(client, record, requested, repeats=args.repeats)
             path = save_candidate(profile)

@@ -676,14 +676,15 @@ class RuntimeController:
             job = self.sony_characterization
             if action == 'status' and not payload:
                 return {**job.snapshot(), 'candidates': self.camera_runtime.sony_characterization_candidates()}
-            if action == 'start' and set(payload) == {'locator', 'replace_existing'}:
-                if not isinstance(payload['locator'], str) or type(payload['replace_existing']) is not bool:
+            if action == 'start' and set(payload) in ({'locator', 'replace_existing'}, {'locator', 'replace_existing', 'validate_reference'}):
+                if not isinstance(payload['locator'], str) or type(payload['replace_existing']) is not bool or type(payload.get('validate_reference', False)) is not bool or (payload['replace_existing'] and payload.get('validate_reference')):
                     raise ValueError('Invalid characterization request')
                 def start():
                     from backend.system_maintenance import maintenance_helper_running
                     if maintenance_helper_running():
                         raise RuntimeError('System maintenance active')
-                    job.start(payload['locator'], replace_existing=payload['replace_existing'])
+                    job.start(payload['locator'], replace_existing=payload['replace_existing'],
+                              validate_reference=payload.get('validate_reference', False))
                 self.trigger.run_camera_diagnostic(start)
                 return {'status': 'started'}
             if action == 'answer' and set(payload) == {'question_id', 'answer'}:

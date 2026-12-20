@@ -134,7 +134,9 @@ class CameraWorkerRuntime:
                 candidates.append({'transport_locator': 'sony:' + mac, 'mac_address': mac,
                     'rig_id': rig_id, 'model': entry['model'], 'backend': 'sony_sdk',
                     'transport': 'wifi', 'display_label': entry['model'] + ' · Wi-Fi · RIG ' + str(rig_id),
-                    'present': True, 'characterized': characterized, 'pilotable': False})
+                    'present': True, 'characterized': characterized, 'pilotable': False,
+                    'reference_check': (sony.get('characterization') or {}).get('reference_check'),
+                    'reference_action': 'validate-reference' if characterized else 'start'})
             return candidates
 
     def reserve_sony_characterization(self, locator, *, replace_existing):
