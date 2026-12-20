@@ -9,6 +9,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>SolarEclipse</title>
+<link rel="icon" type="image/png" href="/static/SolarTrigger_icon.png">
+<link rel="apple-touch-icon" href="/static/SolarTrigger_icon.png">
 <script src="/static/js/socket.io.min.js"></script>
 <link rel="stylesheet" href="/static/css/solartrigger.css">
 </head>
@@ -21,7 +23,7 @@
   <!-- HEADER -->
   <header>
 <div class="header-logo">
-  SOLAR<br><span>ECLIPSE</span>
+  <img src="/static/SolarTrigger_icon.png" alt="SolarTrigger" width="28" height="28">
 </div>
 <div id="header-time">
   <div style="display:flex;align-items:center;gap:8px;justify-content:center">
@@ -101,6 +103,30 @@
         <div class="card">
           <div class="card-title">Device discovery</div>
           <button class="btn btn-primary btn-full" id="add-camera-rescan" onclick="refreshRigDevices()">↻ Refresh devices</button>
+        </div>
+
+        <div class="card" id="sony-wifi-registration">
+          <div class="card-title">Sony Camera Registration</div>
+          <button type="button" class="btn btn-primary btn-full" id="sony-discover-button" onclick="discoverSonyCameras()">Discover Sony Wi-Fi cameras</button>
+          <div id="sony-discovery-results" aria-live="polite"></div>
+          <form id="sony-registration-form" hidden autocomplete="off" onsubmit="registerSonyCamera(event)">
+            <div class="sony-identity-grid">
+              <div class="field"><label>Camera model</label><output id="sony-registration-model"></output></div>
+              <div class="field"><label>MAC address</label><output id="sony-registration-mac"></output></div>
+              <div class="field"><label>IP address</label><output id="sony-registration-ip"></output></div>
+              <div class="field"><label>Fingerprint</label><output id="sony-registration-fingerprint">Automatic</output></div>
+            </div>
+            <div class="field"><label for="sony-registration-name">Camera name</label><input id="sony-registration-name" maxlength="128" required></div>
+            <div class="sony-credential-grid">
+              <div class="field"><label for="sony-registration-access-id">Username</label><input id="sony-registration-access-id" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="1024" required></div>
+              <div class="field"><label for="sony-registration-access-code">Password</label><input id="sony-registration-access-code" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="1024" required></div>
+            </div>
+            <p class="sony-registration-help">Where to find your credentials<br>MENU → Network → Network Option → Access Authen. Info<br>Credentials are stored locally for automatic reconnection.</p>
+            <div class="sony-registration-actions"><button type="button" class="btn sony-secondary" onclick="cancelSonyRegistration()">Cancel</button><button type="submit" class="btn btn-primary" id="sony-register-button">Register camera</button></div>
+          </form>
+          <div id="sony-registration-status" role="status" aria-live="polite"></div>
+          <div class="sony-registered-heading" id="sony-registered-heading" hidden>REGISTERED SONY CAMERAS</div>
+          <div id="sony-registered-list" aria-live="polite"></div>
         </div>
 
         <div class="card">
@@ -953,6 +979,22 @@
               </div>
 
 
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">Sony Wi-Fi:</span>
+                <span class="cam-rig-meta-value sony-camera-status">—</span>
+              </div>
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">IP address:</span>
+                <span class="cam-rig-meta-value sony-camera-ip">—</span>
+              </div>
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">Power source:</span>
+                <span class="cam-rig-meta-value sony-camera-power">—</span>
+              </div>
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">Production:</span>
+                <span class="cam-rig-meta-value sony-camera-production">—</span>
+              </div>
               <div class="cam-rig-meta-row">
                 <span class="cam-rig-meta-label">Last update:</span>
                 <span class="cam-rig-meta-value cam-rig-last-read">—</span>
@@ -1006,6 +1048,22 @@
               </div>
 
 
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">Sony Wi-Fi:</span>
+                <span class="cam-rig-meta-value sony-camera-status">—</span>
+              </div>
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">IP address:</span>
+                <span class="cam-rig-meta-value sony-camera-ip">—</span>
+              </div>
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">Power source:</span>
+                <span class="cam-rig-meta-value sony-camera-power">—</span>
+              </div>
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">Production:</span>
+                <span class="cam-rig-meta-value sony-camera-production">—</span>
+              </div>
               <div class="cam-rig-meta-row">
                 <span class="cam-rig-meta-label">Last update:</span>
                 <span class="cam-rig-meta-value cam-rig-last-read">—</span>
@@ -1059,6 +1117,22 @@
               </div>
 
 
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">Sony Wi-Fi:</span>
+                <span class="cam-rig-meta-value sony-camera-status">—</span>
+              </div>
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">IP address:</span>
+                <span class="cam-rig-meta-value sony-camera-ip">—</span>
+              </div>
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">Power source:</span>
+                <span class="cam-rig-meta-value sony-camera-power">—</span>
+              </div>
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">Production:</span>
+                <span class="cam-rig-meta-value sony-camera-production">—</span>
+              </div>
               <div class="cam-rig-meta-row">
                 <span class="cam-rig-meta-label">Last update:</span>
                 <span class="cam-rig-meta-value cam-rig-last-read">—</span>
@@ -1112,6 +1186,22 @@
               </div>
 
 
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">Sony Wi-Fi:</span>
+                <span class="cam-rig-meta-value sony-camera-status">—</span>
+              </div>
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">IP address:</span>
+                <span class="cam-rig-meta-value sony-camera-ip">—</span>
+              </div>
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">Power source:</span>
+                <span class="cam-rig-meta-value sony-camera-power">—</span>
+              </div>
+              <div class="cam-rig-meta-row sony-camera-meta" hidden>
+                <span class="cam-rig-meta-label">Production:</span>
+                <span class="cam-rig-meta-value sony-camera-production">—</span>
+              </div>
               <div class="cam-rig-meta-row">
                 <span class="cam-rig-meta-label">Last update:</span>
                 <span class="cam-rig-meta-value cam-rig-last-read">—</span>

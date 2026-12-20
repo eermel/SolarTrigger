@@ -70,9 +70,26 @@ class Bridge {
     U64 preparation_id_=0;
     U64 ip_generation_=0, ip_faults_=0;
     bool ip_valid_=false;
+    std::string observed_ip_;
+    Clock::time_point next_ip_probe_{};
     Session& active(){if(!selected_)throw Failure("NOT_CONNECTED");return controller_.session(*selected_);}
     static void arity(const std::vector<std::string>& a,size_t n){if(a.size()!=n)throw Failure("INVALID_REQUEST");}
-    Device find(const std::string& address){std::optional<Device> found;for(const auto& d:controller_.discover()){if(!d.auth)continue;std::string m;try{m=device_mac(d);}catch(const Failure&){continue;}if(m==address){if(found)throw Failure("AMBIGUOUS_DEVICE");found=d;}}if(!found)throw Failure("DEVICE_NOT_FOUND");return *found;}
+    Device find(const std::string& address, bool enrollment){
+        // Discovery is safe to repeat before authentication. Keep the MAC lock
+        // and never retry Connect, fingerprint failures or ambiguous identities.
+        const unsigned attempts = enrollment ? 4 : 1;
+        for(unsigned attempt=0; attempt<attempts; ++attempt){
+            std::optional<Device> found;
+            for(const auto& d:controller_.discover()){
+                if(!d.auth)continue;
+                std::string m;try{m=device_mac(d);}catch(const Failure&){continue;}
+                if(m==address){if(found)throw Failure("AMBIGUOUS_DEVICE");found=d;}
+            }
+            if(found)return *found;
+            if(attempt+1<attempts)std::this_thread::sleep_for(750ms);
+        }
+        throw Failure("DEVICE_NOT_FOUND");
+    }
     static std::string status_json(const SessionInfo& s){return "{\"connected\":"+std::string(boolean(s.state.connected))+",\"blocked\":"+boolean(s.blocked)+",\"network_degraded\":"+boolean(s.state.network_degraded)+",\"generation\":"+std::to_string(s.state.generation)+",\"faults\":"+std::to_string(s.state.faults)+",\"captures\":"+std::to_string(s.state.captures)+",\"pending_capture\":"+boolean(s.pending_capture)+",\"reconciliation_required\":"+boolean(s.reconciliation_required)+"}";}
     std::string status(){return status_json(active().info());}
     // One authoritative property read. No release, SET or capture is performed.
@@ -90,12 +107,35 @@ class Bridge {
             auto b=values.find("BatteryRemain");if(b!=values.end()&&b->second<=100)battery=std::to_string(b->second);
             auto l=values.find("BatteryLevel");if(l!=values.end())source=power_source(l->second);
         }
-        const auto after=active().info();
+        auto after=active().info();
         if(!after.state.connected||after.state.network_degraded||before.state.generation!=after.state.generation||before.state.faults!=after.state.faults||before.state.captures!=after.state.captures){ready=false;idle=false;battery="null";source="unknown";}
         properties_ready_=ready;
         // Never reuse a discovery address after a link fault.
         if(!after.state.connected||after.state.network_degraded||after.state.generation!=ip_generation_||after.state.faults!=ip_faults_)ip_valid_=false;
-        auto ip=ip_valid_?ip_json(after.device.ip_address):"null";
+        if(!ip_valid_&&ready&&idle&&!prepared_&&!after.blocked&&!after.pending_capture&&!after.reconciliation_required&&Clock::now()>=next_ip_probe_){
+            next_ip_probe_=Clock::now()+15s;
+            try {
+                const auto mac=device_mac(after.device);
+                std::optional<Device> found;
+                for(const auto& d:controller_.discover()){
+                    if(!d.auth)continue;
+                    std::string candidate;try{candidate=device_mac(d);}catch(const Failure&){continue;}
+                    if(candidate!=mac||d.model!=after.device.model)continue;
+                    if(found)throw Failure("AMBIGUOUS_DEVICE");
+                    found=d;
+                }
+                const auto current=active().info();
+                if(found&&current.state.connected&&!current.state.network_degraded&&current.state.generation==after.state.generation&&current.state.faults==after.state.faults&&ip_json(found->ip_address)!="null"){
+                    observed_ip_=found->ip_address;ip_generation_=current.state.generation;ip_faults_=current.state.faults;ip_valid_=true;
+                }
+            } catch(const std::exception&){} // telemetry is best effort
+        }
+        const auto final=active().info();
+        if(!final.state.connected||final.state.network_degraded||final.state.generation!=after.state.generation||final.state.faults!=after.state.faults||final.state.captures!=after.state.captures){
+            ready=false;idle=false;battery="null";source="unknown";ip_valid_=false;properties_ready_=false;
+        }
+        after=final;
+        auto ip=ip_valid_?ip_json(observed_ip_):"null";
         return "{\"session\":"+status_json(after)+",\"properties_ready\":"+boolean(ready)+",\"idle\":"+boolean(idle)+",\"ip_address\":"+ip+",\"power\":{\"battery_percent\":"+battery+",\"external_power\":"+quote(source)+",\"charging\":null}}";
     }
     bool wait_properties(){const std::set<std::string> essential={"DriveMode","ShutterSpeed","IsoSensitivity","FileType","FocusMode","StillImageStoreDestination","S1","S2","MediaSLOT1_WritingState","MediaSLOT1_ContentsInfoListUpdateTime","RecordingMedia"};auto end=Clock::now()+8s;while(Clock::now()<end){if(!active().info().state.connected)return false;try{std::set<std::string> found;for(auto& p:active().properties())if(p.readable)found.insert(p.name);if(std::includes(found.begin(),found.end(),essential.begin(),essential.end()))return true;}catch(const std::exception&){}std::this_thread::sleep_for(100ms);}return false;}
@@ -117,7 +157,7 @@ public:
             const bool enrol=cmd=="register";arity(a,enrol?4:5);if(connection_attempted_)throw Failure("SESSION_ACTIVE");
             auto address=mac(a[1]);Credentials c{enrol?"":a[4],a[2],a[3]};credentials_valid(c,!enrol);
             auto lock=std::make_unique<Lock>(state_dir()+"/camera-"+address+".lock",LOCK_EX);
-            auto d=find(address);auto fp=controller_.fingerprint(d);if(enrol)c.fingerprint=fp;else if(c.fingerprint!=fp)throw Failure("FINGERPRINT_CHANGED");
+            auto d=find(address,enrol);auto fp=controller_.fingerprint(d);if(enrol)c.fingerprint=fp;else if(c.fingerprint!=fp)throw Failure("FINGERPRINT_CHANGED");
             // Do not save credentials in the lab credential store. The backend
             // is the sole registration owner and persists only after success.
             camera_lock_=std::move(lock);
@@ -125,7 +165,8 @@ public:
             try{selected_=controller_.connect(d,c,false);}catch(const std::exception&){throw Failure("CONNECTION_FAILED");}
             const auto initial=active().info();
             ip_generation_=initial.state.generation;ip_faults_=initial.state.faults;
-            ip_valid_=initial.state.connected&&!initial.state.network_degraded&&ip_generation_==1&&ip_faults_==0;
+            observed_ip_=d.ip_address;
+            ip_valid_=initial.state.connected&&!initial.state.network_degraded&&ip_generation_==1&&ip_faults_==0&&ip_json(observed_ip_)!="null";
             properties_ready_=wait_properties();
             return "{\"device\":"+device_json(d)+",\"fingerprint\":"+quote(fp)+",\"properties_ready\":"+boolean(properties_ready_)+",\"session\":"+status()+"}";
         }
@@ -135,20 +176,21 @@ public:
         if(cmd=="get"){arity(a,2);return property_json(active().read(a[1]));}
         if(cmd=="set"){arity(a,3);prepared_.reset();if(!properties_ready_)throw Failure("CAMERA_NOT_READY");auto t=active().set(a[1],number(a[2],std::numeric_limits<U64>::max()));return "{\"verified_ms\":"+std::to_string(t)+"}";}
         if(cmd=="capture"){arity(a,3);prepared_.reset();if(!properties_ready_)throw Failure("CAMERA_NOT_READY");auto n=number(a[1],9);if(n!=1&&n!=3&&n!=5&&n!=9)throw Failure("INVALID_REQUEST");auto timeout=number(a[2],300);if(!timeout)throw Failure("INVALID_REQUEST");return result_json(active().take(static_cast<unsigned>(n),static_cast<unsigned>(timeout)));}
-        if(cmd=="prepare_diagnostic"){
-            arity(a,3);prepared_.reset();
+        if(cmd=="prepare_diagnostic"||cmd=="prepare_production"){
+            const bool production=cmd=="prepare_production";
+            arity(a,production?4:3);prepared_.reset();
             if(!properties_ready_)throw Failure("CAMERA_NOT_READY");
-            auto n=number(a[1],9);if(n!=1&&n!=3&&n!=5&&n!=9)throw Failure("INVALID_REQUEST");
-            auto shutter=number(a[2],0xffffffffULL);
+            auto n=production?1:number(a[1],9);if(n!=1&&n!=3&&n!=5&&n!=9)throw Failure("INVALID_REQUEST");
+            auto shutter=number(a[production?1:2],0xffffffffULL);
             if(preparation_id_==std::numeric_limits<U64>::max())throw Failure("SDK_OPERATION_FAILED");
-            prepared_=active().prepare_diagnostic(static_cast<unsigned>(n),shutter);
+            prepared_=production?active().prepare_production(shutter,number(a[2],1024000),number(a[3],65535)):active().prepare_diagnostic(static_cast<unsigned>(n),shutter);
             ++preparation_id_;
             const auto& st=prepared_->state;
             return "{\"token\":"+std::to_string(preparation_id_)+",\"generation\":"+std::to_string(st.generation)+",\"faults\":"+std::to_string(st.faults)+",\"captures\":"+std::to_string(st.captures)+"}";
         }
-        if(cmd=="fire_diagnostic"){
+        if(cmd=="fire_diagnostic"||cmd=="fire_production"){
             arity(a,4);auto token=number(a[1],std::numeric_limits<U64>::max());
-            if(!prepared_||token!=preparation_id_)throw Failure("STALE_PREPARATION");
+            if(!prepared_||token!=preparation_id_||prepared_->production!=(cmd=="fire_production"))throw Failure("STALE_PREPARATION");
             auto plan=*prepared_;prepared_.reset(); // consume before any admission attempt
             auto timeout=number(a[2],300);if(!timeout)throw Failure("INVALID_REQUEST");
             auto deadline=number(a[3],std::numeric_limits<U64>::max());
@@ -157,7 +199,7 @@ public:
             if(!active().matches_diagnostic(plan))throw Failure("STALE_PREPARATION");
             return result_json(active().fire_diagnostic(plan,static_cast<unsigned>(timeout),deadline));
         }
-        if(cmd=="discard_diagnostic"){arity(a,2);auto token=number(a[1],std::numeric_limits<U64>::max());if(prepared_&&token==preparation_id_)prepared_.reset();return "null";}
+        if(cmd=="discard_diagnostic"||cmd=="discard_production"){arity(a,2);auto token=number(a[1],std::numeric_limits<U64>::max());if(prepared_&&token==preparation_id_&&prepared_->production==(cmd=="discard_production"))prepared_.reset();return "null";}
         if(cmd=="power"){arity(a,1);return "{\"status\":"+quote(active().power())+"}";}
         if(cmd=="recover_auto"){arity(a,1);prepared_.reset();active().recover_auto();return status();}
         if(cmd=="quit"){arity(a,1);return "null";}

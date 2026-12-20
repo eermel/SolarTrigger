@@ -192,6 +192,12 @@ def camera_operation_timeout_s(
         )
         return _capture_timeout(estimate, count, base)
 
+    if operation == "test_sony_photo" and args:
+        # Sony's atomic diagnostic includes a health query, preparation and
+        # capture confirmation. Keep the parent and child watchdogs aligned.
+        seconds = _speed_seconds(args[0]) or 0.0
+        return max(base, 8.0 + 25.0 + max(30.0, 2 * seconds + 11.0) + 15.0)
+
     if operation in {
         "execute_photo",
         "test_photo_fast",

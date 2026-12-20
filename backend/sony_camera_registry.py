@@ -236,6 +236,15 @@ class SonyCameraRegistry:
             self._save(directory, mac, record)
             return self._public(record)
 
+    def delete(self, mac_address):
+        """Remove only the private registration, never characterization data."""
+        mac = normalize_mac(mac_address)
+        with self._locked(mac) as directory:
+            if self._read(directory, mac) is None:
+                raise SonyRegistryError("NOT_REGISTERED")
+            os.unlink(self._filename(mac), dir_fd=directory)
+            os.fsync(directory)
+
     def rename(self, mac_address, name):
         mac = normalize_mac(mac_address)
         name = _string(name.strip() if isinstance(name, str) else name, 128, "INVALID_CAMERA_NAME")

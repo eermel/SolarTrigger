@@ -328,7 +328,7 @@ def load(path: str | PathLike[str]) -> Any:
     return obj
 
 
-def save(path: str | PathLike[str], obj: Any) -> None:
+def save(path: str | PathLike[str], obj: Any, *, preserve_owner: bool = False) -> None:
     """Validate *obj* and atomically persist it as indented UTF-8 JSON."""
 
     validate(obj)
@@ -353,10 +353,10 @@ def save(path: str | PathLike[str], obj: Any) -> None:
             os.fsync(stream.fileno())
 
         if destination.exists():
-            os.chmod(
-                temporary_path,
-                destination.stat().st_mode & 0o777,
-            )
+            existing = destination.stat()
+            if preserve_owner and os.geteuid() == 0:
+                os.chown(temporary_path, existing.st_uid, existing.st_gid)
+            os.chmod(temporary_path, existing.st_mode & 0o777)
         else:
             os.chmod(temporary_path, 0o644)
 

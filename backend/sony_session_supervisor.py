@@ -125,6 +125,8 @@ class SonySessionSupervisor:
         with self._view_lock:
             view = deepcopy(self._view)
             view["age_s"] = None if self._observed_mono is None else max(0.0, self._clock() - self._observed_mono)
+            view["information_stale"] = (view["state"] != "READY" or self._observed_mono is None
+                                         or view["age_s"] > self.poll_s + self.health_timeout_s)
             return view
 
     def _publish(self, state, *, error=None, clear=False, observed=False, **fields):
@@ -138,10 +140,8 @@ class SonySessionSupervisor:
         with self._view_lock:
             if clear:
                 self._view.update(session=None, properties_ready=False, idle=False, power=None, ip_address=None)
-                self._observed_mono = None
-                self._view["observed_at_utc"] = None
             self._view.update(state=state, error=error, connection_epoch=self._epoch, **fields)
-            if observed:
+            if observed and state == "READY":
                 self._observed_mono = self._clock()
                 self._view["observed_at_utc"] = datetime.now(timezone.utc).isoformat()
 
@@ -253,6 +253,21 @@ class SonySessionSupervisor:
             self._attention = True
             self._publish("ATTENTION", error="SUPERVISOR_IO_FAILED", clear=True)
             return True
+        finally:
+            self._op_lock.release()
+
+    def refresh_info(self):
+        """Explicit health query, with no connect or capture side effects."""
+        if self._stop.is_set() or not self._op_lock.acquire(blocking=False):
+            raise SonyBridgeError("SUPERVISOR_BUSY")
+        try:
+            if self._client is None:
+                raise SonyBridgeError("CAMERA_NOT_READY")
+            self._observe()
+            view = self.snapshot()
+            if view["state"] != "READY" or view["information_stale"]:
+                raise SonyBridgeError("CAMERA_NOT_READY")
+            return view
         finally:
             self._op_lock.release()
 

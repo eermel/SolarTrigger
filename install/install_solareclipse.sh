@@ -589,8 +589,8 @@ sync_eclipse_datasets "$PACKAGE_DIR" "$APP_DIR"
 
 # Sons runtime et sons servis par Flask.
 if [ -d "$PACKAGE_DIR/Sounds" ]; then
-    cp "$PACKAGE_DIR/Sounds/"*.wav "$SOUNDS_DIR/"
-    cp "$PACKAGE_DIR/Sounds/"*.wav "$APP_DIR/static/sounds/"
+    cp -a "$PACKAGE_DIR/Sounds/." "$SOUNDS_DIR/"
+    cp -a "$PACKAGE_DIR/Sounds/." "$APP_DIR/static/sounds/"
     success "Audio files → $SOUNDS_DIR + $APP_DIR/static/sounds"
 else
     error "Sounds/ directory not found in $PACKAGE_DIR"

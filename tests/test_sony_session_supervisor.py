@@ -180,3 +180,39 @@ def test_unavailable_ip_is_cleared_on_stop():
     assert owner.snapshot()["ip_address"] == "192.0.2.1"
     assert owner.stop()
     assert owner.snapshot()["ip_address"] is None
+
+
+def test_last_valid_observation_survives_recovery_and_explicit_read(monkeypatch):
+    from datetime import datetime, timezone, timedelta
+    import backend.sony_session_supervisor as module
+    class Clock(datetime):
+        current = datetime(2026, 12, 16, tzinfo=timezone.utc)
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz)
+    monkeypatch.setattr(module, "datetime", Clock)
+    client = FakeClient()
+    owner = SonySessionSupervisor(FakeRegistry(client), MACS[0])
+    try:
+        owner.tick()
+        first = owner.snapshot()["observed_at_utc"]
+        assert first == Clock.current.isoformat()
+        assert not owner.snapshot()["information_stale"]
+        Clock.current += timedelta(seconds=2)
+        client.degraded = True
+        owner.tick()
+        assert owner.snapshot()["state"] == "RECOVERING"
+        assert owner.snapshot()["observed_at_utc"] == first
+        assert owner.snapshot()["information_stale"]
+        owner._publish("OFFLINE", clear=True)
+        assert owner.snapshot()["observed_at_utc"] == first
+        client.degraded = False
+        owner.tick()
+        assert owner.snapshot()["state"] == "READY"
+        assert owner.snapshot()["observed_at_utc"] == Clock.current.isoformat()
+        Clock.current += timedelta(seconds=2)
+        view = owner.refresh_info()
+        assert view["observed_at_utc"] == Clock.current.isoformat()
+        assert not view["information_stale"]
+    finally:
+        owner.stop()

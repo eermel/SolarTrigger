@@ -806,6 +806,23 @@ class TriggerService:
                 or (proc is not None and proc.poll() is None)
             )
 
+    def run_camera_diagnostic(self, callback):
+        """Exclude START (including autonomous recovery) throughout a diagnostic.
+
+        Acquire in the existing Trigger -> camera-runtime lock order. Never
+        queue a diagnostic behind an in-progress Trigger START.
+        """
+        from backend.generic_worker import BusyDeviceError
+        from backend.runtime_interlock import TriggerActiveError
+        if not self._lock.acquire(blocking=False):
+            raise BusyDeviceError("Trigger admission is busy")
+        try:
+            if self.any_active_or_starting():
+                raise TriggerActiveError("Trigger is running or starting")
+            return callback()
+        finally:
+            self._lock.release()
+
     def any_active_or_starting(self) -> bool:
         with self._lock:
             for rig_id in range(1, 5):

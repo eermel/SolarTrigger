@@ -178,7 +178,10 @@ class RuntimeClient:
 
         first_uncertain: BaseException | None = None
 
-        for attempt in range(2):
+        # A diagnostic shutter command must not be sent again even with the
+        # same request id: a restarted runtime has lost its in-memory cache.
+        replay_safe = operation != "camera.sony_test_photo"
+        for attempt in range(2 if replay_safe else 1):
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.settimeout(effective_timeout)
             connected = False
@@ -215,7 +218,7 @@ class RuntimeClient:
                 if uncertain:
                     if first_uncertain is None:
                         first_uncertain = exc
-                    if attempt == 0:
+                    if attempt == 0 and replay_safe:
                         continue
                     raise RuntimeOutcomeUnknownError(
                         "standalone runtime request outcome is unknown "
@@ -244,7 +247,7 @@ class RuntimeClient:
                     first_uncertain = RuntimeError(
                         "runtime closed connection without response"
                     )
-                if attempt == 0:
+                if attempt == 0 and replay_safe:
                     continue
                 raise RuntimeOutcomeUnknownError(
                     "standalone runtime request outcome is unknown "
@@ -345,6 +348,16 @@ class RemoteCameraWorkerRuntime:
 
     def __init__(self, socket_path: str | None = None):
         self._client = RuntimeClient(socket_path)
+
+    def sony_registry_operation(self, operation, payload):
+        if operation not in {"list", "status", "discover", "register", "delete"}:
+            raise ValueError("Invalid Sony operation")
+        return self._client.call("sony." + operation, payload, timeout=5.0 if operation == "list" else 90.0)
+
+    def sony_test_photo(self, rig_id, mac, speed, **_kwargs):
+        return self._client.call("camera.sony_test_photo", {
+            "rig_id": rig_id, "mac_address": mac, "speed": speed,
+        }, timeout=180.0)
 
     def reconcile(self, config: dict) -> None:
         self._client.call("camera.reconcile", {"config": config}, timeout=60.0)

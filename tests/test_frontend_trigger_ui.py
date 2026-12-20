@@ -10,7 +10,11 @@ if "flask" not in sys.modules and importlib.util.find_spec("flask") is None:
         status_code = 200
 
         def __init__(self, body):
-            self.body = body
+            self.headers = {}
+            if isinstance(body, tuple):
+                self.body, self.status_code, self.headers = body
+            else:
+                self.body = body
 
         def get_data(self, as_text=False):
             return self.body if as_text else self.body.encode()

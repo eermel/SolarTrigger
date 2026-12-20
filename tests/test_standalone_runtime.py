@@ -1382,3 +1382,54 @@ def test_frontend_warns_when_runtime_acknowledgement_is_ambiguous():
 
     assert "RPC_OUTCOME_UNKNOWN" in js
     assert "acknowledgement lost" in js
+
+
+def test_sony_photo_rpc_never_retransmits_on_lost_response(monkeypatch):
+    calls = []
+    class LostResponse:
+        def settimeout(self, value): pass
+        def connect(self, address): pass
+        def sendall(self, value): calls.append(value)
+        def recv(self, size): return b""
+        def close(self): pass
+    monkeypatch.setattr(runtime_rpc.socket, "socket", lambda *args: LostResponse())
+    with pytest.raises(RuntimeOutcomeUnknownError):
+        RuntimeClient("/irrelevant").call("camera.sony_test_photo", {
+            "rig_id": 1, "mac_address": "02:00:00:00:00:01", "speed": "1/125"})
+    assert len(calls) == 1
+
+
+def test_runtime_diagnostic_holds_trigger_admission_lock():
+    from backend.trigger_service import TriggerService
+    from backend.runtime_interlock import TriggerActiveError
+    from backend.generic_worker import BusyDeviceError
+    trigger = TriggerService.__new__(TriggerService)
+    trigger._lock = threading.RLock()
+    trigger._procs = dict.fromkeys(range(1, 5))
+    trigger._starting_by_rig = dict.fromkeys(range(1, 5), False)
+    def work():
+        result = []
+        def competing_start():
+            acquired = trigger._lock.acquire(blocking=False)
+            result.append(acquired)
+            if acquired:
+                trigger._lock.release()
+        other = threading.Thread(target=competing_start)
+        other.start(); other.join(1)
+        assert result == [False]
+        return 42
+    assert trigger.run_camera_diagnostic(work) == 42
+    trigger._starting_by_rig[2] = True
+    with pytest.raises(TriggerActiveError):
+        trigger.run_camera_diagnostic(lambda: pytest.fail('must not capture'))
+    trigger._starting_by_rig[2] = False
+    errors = []
+    def competing_diagnostic():
+        try:
+            trigger.run_camera_diagnostic(lambda: pytest.fail('must not capture'))
+        except BusyDeviceError:
+            errors.append('busy')
+    with trigger._lock:
+        other = threading.Thread(target=competing_diagnostic)
+        other.start(); other.join(1)
+    assert errors == ['busy']

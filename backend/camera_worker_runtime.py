@@ -284,11 +284,97 @@ class CameraWorkerRuntime:
             self._camera_entries = deepcopy(desired_entries)
             self._config = config
 
+    def forget_sony_camera(self, mac, config, *, persist, remove_record):
+        """Release only the selected owner before unbinding and deleting its record.
+
+        Caller holds trigger admission. No configuration is persisted if a
+        worker refuses shutdown; no credentials are deleted before persistence.
+        """
+        from backend.sony_camera_registry import SonyRegistryError
+
+        with self._lock:
+            server = self._guard_ipc_shutdown_locked()
+            if self._ipc_session_ids or self._ipc_closing_session_ids or server is not None:
+                raise SonyRegistryError("CAMERA_BUSY")
+            for rig_id, entry in tuple(self._camera_entries.items()):
+                if not is_sony_sdk(entry) or sony_binding_mac(entry) != mac:
+                    continue
+                worker = self._registry.get(rig_id)
+                if worker is not None:
+                    stopped, _ = self._stop_owned_worker(worker)
+                    if not stopped:
+                        raise SonyRegistryError("CAMERA_RELEASE_FAILED")
+                self._registry.pop(rig_id, None)
+                self._camera_entries.pop(rig_id, None)
+            persist()
+            self._config = deepcopy(config)
+            remove_record()
+
+    def reconcile_registered(self, config: dict) -> None:
+        """Prevent a stale portal request from recreating a forgotten Sony owner."""
+        from backend.sony_camera_registry import SonyCameraRegistry, SonyRegistryError
+
+        with self._lock:
+            entries = [entry for entry in self._eligible_camera_entries(config).values()
+                       if is_sony_sdk(entry)]
+            if entries:
+                from backend.rig_runtime import load_rig_configuration
+                registry = SonyCameraRegistry()
+                persisted = self._eligible_camera_entries(load_rig_configuration())
+                for rig_id, entry in self._eligible_camera_entries(config).items():
+                    if not is_sony_sdk(entry):
+                        continue
+                    if registry.get(sony_binding_mac(entry)) is None:
+                        raise SonyRegistryError("NOT_REGISTERED")
+                    if persisted.get(rig_id) != entry:
+                        raise SonyRegistryError("STALE_CAMERA_BINDING")
+            self.reconcile(config)
+
     def get_for_rig(self, rig_id: int) -> CameraWorker | None:
         """Return the persistent worker for *rig_id*, if configured."""
 
         with self._lock:
             return self._registry.get(rig_id)
+
+    def is_sony_wifi_rig(self, rig_id):
+        with self._lock:
+            return is_sony_sdk(self._camera_entries.get(rig_id))
+
+    def sony_test_photo(self, rig_id, mac, speed, *, trigger_busy):
+        """One exclusive diagnostic on the currently bound physical camera.
+
+        Keep the runtime ownership lock for the entire call: neither a new IPC
+        lease nor reconciliation may replace the owner mid-diagnostic.
+        """
+        from backend.generic_worker import BusyDeviceError
+        from backend.runtime_interlock import TriggerActiveError
+        from backend.sony_sdk_client import normalize_mac, SonyBridgeError
+        from backend.sony_wifi_profile import shutter_code
+        if type(rig_id) is not int or not 1 <= rig_id <= 4:
+            raise ValueError("Invalid RIG")
+        mac = normalize_mac(mac)
+        shutter_code(speed)
+        # Caller holds the Trigger admission guard; evaluate its state before
+        # acquiring the camera ownership lock (Trigger -> camera lock order).
+        if trigger_busy():
+            raise TriggerActiveError("Trigger is running or starting")
+        if not self._lock.acquire(blocking=False):
+            raise BusyDeviceError("Camera runtime is busy")
+        try:
+            if self._ipc_session_ids or self._ipc_closing_session_ids:
+                raise TriggerActiveError("Trigger or validation owns the camera runtime")
+            self._guard_ipc_shutdown_locked()
+            if self._ipc_server is not None:
+                raise BusyDeviceError("Camera IPC owns the runtime")
+            entry = self._camera_entries.get(rig_id)
+            if not is_sony_sdk(entry) or sony_binding_mac(entry) != mac:
+                raise SonyBridgeError("CAMERA_IDENTITY_MISMATCH")
+            worker = self._registry.get(rig_id)
+            if worker is None:
+                raise SonyBridgeError("CAMERA_NOT_READY")
+            return worker.test_sony_photo(speed)
+        finally:
+            self._lock.release()
 
     def get_policy_config_for_rig(self, rig_id: int) -> dict | None:
         """Return a policy-only configuration snapshot for an active rig."""

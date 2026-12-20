@@ -176,6 +176,8 @@ def test_read_info_autoconnects_and_tolerates_missing_config(monkeypatch):
     result = service.read_info()
 
     assert camera.init_count == 1
+    from datetime import datetime, timezone
+    assert datetime.fromisoformat(result.pop('observed_at_utc')).tzinfo == timezone.utc
     assert result == {
         'plugin': 'fake',
         'model': 'Test Camera Model',

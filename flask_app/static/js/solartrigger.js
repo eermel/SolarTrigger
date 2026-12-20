@@ -1059,6 +1059,11 @@ function rigDeviceIdentity(device) {
 
 function persistedRigBinding(device) {
   if (!device) return null;
+  if (device.backend === 'sony_sdk') {
+    // Registry records are the authority; never persist transient SDK state.
+    const keys = ['device_id', 'manufacturer', 'model', 'backend', 'transport', 'mac_address', 'alias'];
+    return Object.fromEntries(keys.map(key => [key, device[key]]));
+  }
   const runtimeFields = new Set([
     'present', 'pilotable', 'display_label', 'transport_locator',
     'busnum', 'devnum', 'connected', 'categories',
@@ -1207,6 +1212,8 @@ function renderRigDevices(payload, inventoryOverride) {
     });
   });
   updateRigs(rigs);
+  rigs.forEach(rig => renderSonyCameraStatus(rig.rig_id, null));
+  pollSonyCameraStatus();
   // Device bindings are loaded asynchronously after the Controls widgets have
   // already initialized.  Notify them now so they resolve the newly persisted
   // RIG binding and fetch the RIG-specific status endpoint immediately.
@@ -1231,6 +1238,301 @@ async function loadRigDevices(inventoryOverride) {
 }
 
 
+
+// Sony registration: the browser has no SDK, registry, or reconnect policy.
+let sonyDiscovered = [];
+let sonySelectedMac = null;
+let sonyRegistrationBusy = false;
+let sonyStatusPollBusy = false;
+
+async function sonyRequest(operation, payload) {
+  const options = {cache: 'no-store'};
+  if (payload !== undefined) Object.assign(options, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload),
+  });
+  const response = await fetch(`/api/sony-wifi/${operation}`, options);
+  const result = await response.json();
+  if (!response.ok) {
+    const error = new Error(result.error || `HTTP ${response.status}`);
+    error.code = result.code || result.error;
+    error.status = response.status;
+    throw error;
+  }
+  return result;
+}
+
+function sonyRegistrationMessage(message, kind = '') {
+  const status = document.getElementById('sony-registration-status');
+  status.textContent = message;
+  status.dataset.kind = kind;
+}
+
+function sonyRegistrationError(error) {
+  const messages = {
+    DEVICE_NOT_FOUND: 'Camera not found after automatic retries. Check that the camera is awake and connected to Wi-Fi, then try Register camera again.',
+    CONNECTION_FAILED: 'Connection failed. Check the camera and its username and password, then try again.',
+    INVALID_CREDENTIALS: 'Check the username and password, then try again.',
+    INVALID_USERNAME: 'Enter the camera username.',
+    INVALID_PASSWORD: 'Enter the camera password.',
+    CAMERA_NOT_READY: 'Camera connected but is not ready for remote control. Check its PC Remote mode and try again.',
+    DEVICE_BUSY: 'Camera is busy. End other remote sessions and try again.',
+    REGISTRATION_BUSY: 'Registration is already running. Try again once it has finished.',
+    AMBIGUOUS_DEVICE: 'More than one device reported this identity. Registration stopped for safety.',
+    FINGERPRINT_CHANGED: 'Camera identity changed. Registration stopped for safety.',
+    ALREADY_REGISTERED: 'Camera is already registered.',
+    CAMERA_BOUND: 'Camera is already assigned to a RIG. Its existing registration has been retained.',
+    TRIGGER_RUNNING: 'Stop the active sequence before registering a camera.',
+    BRIDGE_OUTCOME_UNKNOWN: 'Registration result is unknown. The camera list was checked automatically; try again when the service is available.',
+    RPC_OUTCOME_UNKNOWN: 'Registration result is unknown. The camera list was checked automatically; try again when the service is available.',
+  };
+  return messages[error.code] || 'Registration could not be confirmed automatically. Check the connection and try again.';
+}
+
+async function loadSonyRegistered(reportError = true) {
+  try {
+    const result = await sonyRequest('list');
+    const list = document.getElementById('sony-registered-list');
+    list.replaceChildren();
+    const heading = document.getElementById('sony-registered-heading');
+    if (heading) heading.hidden = !(result.cameras || []).length;
+    for (const camera of result.cameras || []) {
+      const line = document.createElement('div');
+      line.className = 'sony-registered-card';
+      // Fixed SVG markup only; registry values are always inserted as text.
+      line.innerHTML = `<svg class="sony-registered-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h-4L8 7H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-4z"/><circle cx="12" cy="13" r="3"/></svg>
+        <div class="sony-registered-details"><strong class="sony-registered-name"></strong><span class="sony-registered-mac"></span><span class="sony-registered-state">Registered</span></div>
+        <button type="button" class="sony-delete-button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0-1 14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1L5 6m5 4v7m4-7v7"/></svg>Delete</button>`;
+      line.querySelector('.sony-registered-name').textContent = camera.name || camera.model;
+      line.querySelector('.sony-registered-mac').textContent = camera.mac_address;
+      const button = line.querySelector('.sony-delete-button');
+      button.setAttribute('aria-label', `Delete ${camera.name || camera.model} (${camera.mac_address})`);
+      button.addEventListener('click', () => deleteSonyCamera(camera));
+      list.append(line);
+    }
+    return true;
+  } catch (error) {
+    if (reportError) sonyRegistrationMessage(error.message, 'error');
+    return false;
+  }
+}
+
+async function deleteSonyCamera(camera) {
+  if (sonyRegistrationBusy) return;
+  if (!window.confirm(`Delete ${camera.name || camera.model} (${camera.mac_address})? The camera will be disconnected and removed from its RIGs. Characterization profiles will be kept.`)) return;
+  sonyRegistrationBusy = true;
+  const controls = [...document.querySelectorAll('#sony-wifi-registration button, #sony-registration-form input')];
+  const previous = controls.map(control => control.disabled);
+  controls.forEach(control => { control.disabled = true; });
+  sonyRegistrationMessage('Deleting camera…');
+  try {
+    const result = await sonyRequest('delete', {mac_address: camera.mac_address});
+    if (result.deleted !== true || result.mac_address !== camera.mac_address) throw new Error('Unconfirmed deletion');
+    const form = document.getElementById('sony-registration-form');
+    form.reset();
+    form.hidden = true;
+    sonySelectedMac = null;
+    sonyDiscovered = [];
+    document.getElementById('sony-discovery-results').replaceChildren();
+    await loadSonyRegistered();
+    await loadRigDevices();
+    sonyRegistrationMessage('Camera deleted. You can register it again.', 'success');
+  } catch (error) {
+    // Refresh from the authoritative server even if a response was lost.
+    await loadSonyRegistered();
+    await loadRigDevices();
+    const messages = {
+      TRIGGER_RUNNING: 'Stop the active sequence before deleting a camera.',
+      CAMERA_BUSY: 'Camera operation in progress. Try again when it has finished.',
+      CAMERA_RELEASE_FAILED: 'The camera connection could not be released. Registration retained. Try again.',
+      NOT_REGISTERED: 'Camera is no longer registered.',
+      REGISTRATION_BUSY: 'Another camera operation is in progress. Try again.',
+    };
+    sonyRegistrationMessage(messages[error.code] || 'Deletion could not be confirmed. Check the refreshed list before trying again.', 'error');
+  } finally {
+    controls.forEach((control, i) => { control.disabled = previous[i]; });
+    sonyRegistrationBusy = false;
+  }
+}
+
+function cancelSonyRegistration() {
+  if (sonyRegistrationBusy) return;
+  const form = document.getElementById('sony-registration-form');
+  form.reset();
+  form.hidden = true;
+  sonySelectedMac = null;
+  document.querySelectorAll('#sony-discovery-results button').forEach(button => button.classList.remove('selected'));
+  sonyRegistrationMessage('');
+}
+
+function selectSonyRegistration(camera) {
+  if (sonyRegistrationBusy) return;
+  cancelSonyRegistration();
+  sonySelectedMac = camera.mac_address;
+  document.getElementById('sony-registration-model').textContent = camera.model;
+  document.getElementById('sony-registration-mac').textContent = camera.mac_address;
+  document.getElementById('sony-registration-ip').textContent = camera.ip_address || 'Unknown';
+  document.getElementById('sony-registration-name').value = camera.model;
+  document.getElementById('sony-registration-form').hidden = false;
+  document.getElementById('sony-registration-access-id').focus();
+}
+
+async function discoverSonyCameras() {
+  if (sonyRegistrationBusy) return;
+  cancelSonyRegistration();
+  const button = document.getElementById('sony-discover-button');
+  button.disabled = true;
+  const list = document.getElementById('sony-discovery-results');
+  list.replaceChildren();
+  sonyRegistrationMessage('Discovering…');
+  try {
+    const result = await sonyRequest('discover', {});
+    sonyDiscovered = result.cameras || [];
+    for (const camera of sonyDiscovered) {
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.className = 'btn btn-full sony-secondary';
+      option.textContent = `${camera.model} · ${camera.mac_address} · ${camera.ip_address || 'Unknown IP'}${camera.registered ? ' · Registered' : ''}`;
+      option.disabled = camera.registered === true;
+      option.addEventListener('click', () => {
+        if (sonyRegistrationBusy) return;
+        selectSonyRegistration(camera);
+        option.classList.add('selected');
+      });
+      list.append(option);
+    }
+    sonyRegistrationMessage(sonyDiscovered.some(camera => !camera.registered) ? 'Select an unregistered camera.' : sonyDiscovered.length ? 'All discovered cameras are registered.' : 'No Sony Wi-Fi camera discovered.');
+  } catch (error) {
+    sonyRegistrationMessage(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function registerSonyCamera(event) {
+  event.preventDefault();
+  if (sonyRegistrationBusy || !sonySelectedMac) return;
+  sonyRegistrationBusy = true;
+  const form = document.getElementById('sony-registration-form');
+  const password = document.getElementById('sony-registration-access-code');
+  const username = document.getElementById('sony-registration-access-id');
+  const name = document.getElementById('sony-registration-name');
+  const payload = {mac_address: sonySelectedMac, name: name.value,
+                   username: username.value, password: password.value};
+  const controls = [...form.querySelectorAll('input, button'), document.getElementById('sony-discover-button')];
+  const previouslyDisabled = controls.map(control => control.disabled);
+  controls.forEach(control => { control.disabled = true; });
+  // The backend owns rediscovery, fingerprint retrieval, connection test and persistence.
+  sonyRegistrationMessage('Registering camera… Searching, retrieving fingerprint and testing connection.');
+  try {
+    let result;
+    let recoveredRegistration = false;
+    try {
+      result = await sonyRequest('register', payload);
+      if (result.camera?.registered !== true || result.camera?.mac_address !== payload.mac_address) {
+        throw new Error('Unconfirmed registration');
+      }
+      recoveredRegistration = result.confirmation === 'registry';
+    } catch (error) {
+      // Query authoritative registry, never repeat a credential-bearing POST.
+      if (error.code && !(error.status >= 500) && !['BRIDGE_OUTCOME_UNKNOWN', 'RPC_OUTCOME_UNKNOWN', 'ALREADY_REGISTERED', 'REGISTRATION_BUSY'].includes(error.code)) throw error;
+      // If the HTTP response itself was lost, refresh the authoritative view
+      // once. The browser has no retry timer or enrollment orchestration.
+      try {
+        const listing = await sonyRequest('list');
+        const confirmed = (listing.cameras || []).find(c => c.mac_address === payload.mac_address && c.registered === true);
+        if (!confirmed) throw error;
+        result = {camera: confirmed};
+        recoveredRegistration = true;
+      } catch (_) { throw error; }
+    }
+    form.reset();
+    form.hidden = true;
+    sonySelectedMac = null;
+    document.getElementById('sony-discovery-results').replaceChildren();
+    const refreshed = await loadSonyRegistered(false);
+    await loadRigDevices();
+    const message = recoveredRegistration ? 'Camera registration confirmed in the runtime registry.' : 'Connection test passed · Camera registered · Fingerprint automatically retrieved.';
+    sonyRegistrationMessage(message + (refreshed === false ? ' Camera list temporarily unavailable.' : ''), 'success');
+  } catch (error) {
+    // Keep the selected identity and username. For a known pre-authentication
+    // failure the password stays only in this open form, never in browser storage.
+    if (!['DEVICE_NOT_FOUND', 'DEVICE_BUSY', 'TRIGGER_RUNNING'].includes(error.code)) {
+      password.value = '';
+    }
+    sonyRegistrationMessage(sonyRegistrationError(error), 'error');
+  } finally {
+    payload.password = '';
+    payload.username = '';
+    controls.forEach((control, i) => { control.disabled = previouslyDisabled[i]; });
+    sonyRegistrationBusy = false;
+    if (!form.hidden && !password.value) password.focus();
+  }
+}
+
+function renderSonyCameraStatus(rigId, info) {
+  const column = document.getElementById(`cam-rig-column-${rigId}`);
+  if (!column) return;
+  const rig = rigDevicesState.rigs.find(candidate => Number(candidate.rig_id) === Number(rigId));
+  const binding = rig?.devices?.camera;
+  const sony = binding?.backend === 'sony_sdk';
+  column.querySelectorAll('.sony-camera-meta').forEach(element => { element.hidden = !sony; });
+  const test = column.querySelector('[onclick^="testRigCameraPhoto"]');
+  const view = info?.sony;
+  const matching = sony && view?.mac_address === binding.mac_address;
+  if (test && sony) {
+    test.dataset.sonyDiagnostic = 'true';
+    test.dataset.sonyDiagnosticReady = String(matching && info.diagnostic_ready === true);
+    test.disabled = test.dataset.photoPending === 'true' || test.dataset.sonyDiagnosticReady !== 'true';
+    test.title = test.disabled ? 'Camera diagnostic unavailable' : 'One diagnostic photo; remains on the memory card';
+  } else if (test?.dataset.sonyDiagnostic === 'true') {
+    delete test.dataset.sonyDiagnostic;
+    delete test.dataset.sonyDiagnosticReady;
+    test.disabled = test.dataset.photoPending === 'true';
+    test.title = '';
+  }
+  if (!sony) return;
+  const text = (selector, value) => {
+    const element = column.querySelector(selector);
+    if (element) element.textContent = value;
+  };
+  text('.sony-camera-status', matching ? `${view.state}${view.error ? ' · ' + view.error : ''}` : 'Status unavailable');
+  text('.sony-camera-ip', matching ? view.ip_address || 'Unknown' : 'Unknown');
+  text('.sony-camera-power', matching ? view.power?.external_power || 'Unknown' : 'Unknown');
+  text('.sony-camera-production', matching ? (info.production_ready ? 'Ready' : info.production_block_reason || 'Not qualified') : 'Unknown');
+  const observed = matching && typeof view.observed_at_utc === 'string' ? Date.parse(view.observed_at_utc) : NaN;
+  const lastRead = column.querySelector('.cam-rig-last-read');
+  if (lastRead) {
+    if (Number.isFinite(observed)) {
+      lastRead.dataset.sonyMac = binding.mac_address;
+      lastRead.dataset.sonyObserved = new Date(observed).toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+      lastRead.textContent = lastRead.dataset.sonyObserved + (view.information_stale ? ' (stale)' : '');
+    } else if (!info && lastRead.dataset.sonyMac === binding.mac_address && lastRead.dataset.sonyObserved) {
+      // Display the last runtime-issued value only; never infer readiness.
+      lastRead.textContent = lastRead.dataset.sonyObserved + ' (stale)';
+    } else {
+      delete lastRead.dataset.sonyMac;
+      delete lastRead.dataset.sonyObserved;
+      lastRead.textContent = '—';
+    }
+  }
+  renderRigCameraBattery(column.querySelector('.cam-rig-battery'), matching ? info.battery : null);
+}
+
+async function pollSonyCameraStatus() {
+  if (sonyStatusPollBusy || state.currentPage !== 6) return;
+  if (!rigDevicesState.rigs.some(rig => rig.devices?.camera?.backend === 'sony_sdk')) return;
+  sonyStatusPollBusy = true;
+  try {
+    const response = await sonyRequest('status');
+    const statuses = new Map((response.cameras || []).map(item => [Number(item.rig_id), item.info]));
+    for (const rig of rigDevicesState.rigs) renderSonyCameraStatus(rig.rig_id, statuses.get(Number(rig.rig_id)));
+  } catch (_error) {
+    for (const rig of rigDevicesState.rigs) renderSonyCameraStatus(rig.rig_id, null);
+  } finally {
+    sonyStatusPollBusy = false;
+  }
+}
 
 function renderRigCameraBattery(element, value) {
   if (!element) return;
@@ -1391,9 +1693,10 @@ async function readRigCameraInfo(rigId, button) {
     const battery = column.querySelector('.cam-rig-battery');
     renderRigCameraBattery(battery, data.battery);
     renderRigCameraStorage(column, data.storage_info);
+    if (data.sony) renderSonyCameraStatus(rigId, data);
 
-    if (lastRead) {
-      lastRead.textContent = new Date().toISOString().slice(11, 19) + ' UTC';
+    if (lastRead && !data.sony) {
+      lastRead.textContent = data.observed_at_utc || '—';
     }
 
     flash(`RIG ${rigId} camera information read`, 'green');
@@ -1409,7 +1712,11 @@ async function testRigCameraPhoto(rigId, button) {
   const column = document.getElementById(`cam-rig-column-${rigId}`);
   if (!column) return;
 
-  if (button) button.disabled = true;
+  if (button) {
+    if (button.disabled || button.dataset.photoPending === 'true') return;
+    button.dataset.photoPending = 'true';
+    button.disabled = true;
+  }
 
   try {
     const response = await fetch(`/api/rigs/${rigId}/camera/test_photo`, {
@@ -1423,8 +1730,8 @@ async function testRigCameraPhoto(rigId, button) {
     if (data.storage_info) {
       renderRigCameraStorage(column, data.storage_info);
       const lastRead = column.querySelector('.cam-rig-last-read');
-      if (lastRead) {
-        lastRead.textContent = new Date().toISOString().slice(11, 19) + ' UTC';
+      if (lastRead && data.observed_at_utc) {
+        lastRead.textContent = data.observed_at_utc;
       }
     }
 
@@ -1434,10 +1741,13 @@ async function testRigCameraPhoto(rigId, button) {
 
     flash(`RIG ${rigId} test photo completed`, 'green');
   } catch (error) {
-    if (status) status.textContent = 'Test photo failed';
     flash(`RIG ${rigId} camera: ${error.message}`, 'red');
   } finally {
-    if (button) button.disabled = false;
+    if (button) {
+      delete button.dataset.photoPending;
+      button.disabled = button.dataset.sonyDiagnostic === 'true';
+      if (button.disabled) pollSonyCameraStatus();
+    }
   }
 }
 
@@ -1548,6 +1858,7 @@ async function selectRigDevice(rigId, category, select) {
   } catch (error) {
     select.value = persistedValue;
     flash(`Devices RIG : ${error.message}`, 'red');
+    await loadRigDevices();
   }
 }
 
@@ -2117,9 +2428,7 @@ async function answerCameraCharacterization(answer) {
 // iOS Safari exige que l'AudioContext soit créé ET resume() dans un geste direct.
 // On crée le contexte au premier geste, et on appelle resume() avant chaque son.
 
-const SOUND_FILES = ['filters_on.wav','filters_off.wav','10minutes.wav','5minutes.wav',
-                     '2minutes.wav','60seconds.wav','30seconds.wav','10seconds.wav',
-                     '1.wav','2.wav','3.wav','4.wav','5.wav','contact.wav'];
+const SOUND_FILES = ['boot_ready.wav', 'contact.wav', 'filter_off.wav', 'filter_on.wav', 'human_wav/1.wav', 'human_wav/2.wav', 'human_wav/3.wav', 'human_wav/4.wav', 'human_wav/5.wav', 'human_wav/end_of_partiality.wav', 'human_wav/end_of_totality.wav', 'human_wav/end_partiality_minus_10s.wav', 'human_wav/end_partiality_minus_1m.wav', 'human_wav/end_partiality_minus_2m.wav', 'human_wav/end_partiality_minus_30s.wav', 'human_wav/end_partiality_minus_5m.wav', 'human_wav/end_totality_minus_10s.wav', 'human_wav/end_totality_minus_1m.wav', 'human_wav/end_totality_minus_2m.wav', 'human_wav/end_totality_minus_30s.wav', 'human_wav/filters_off.wav', 'human_wav/filters_on.wav', 'human_wav/first_contact.wav', 'human_wav/first_contact_minus_10s.wav', 'human_wav/first_contact_minus_1m.wav', 'human_wav/first_contact_minus_2m.wav', 'human_wav/first_contact_minus_30s.wav', 'human_wav/first_contact_minus_5m.wav', 'human_wav/last_contact.wav', 'human_wav/sequence_ended.wav', 'human_wav/sequence_started.wav', 'human_wav/start_of_partiality.wav', 'human_wav/totality.wav', 'human_wav/totality_minus_10s.wav', 'human_wav/totality_minus_1m.wav', 'human_wav/totality_minus_2m.wav', 'human_wav/totality_minus_30s.wav', 'human_wav/totality_minus_5m.wav', 'trigger_ready.wav'];
 
 function initAudio() {
   if (state.audioCtx) {
@@ -2143,6 +2452,7 @@ async function cacheSound(filename) {
   if (!state.audioCtx || state.audioBuffers[filename]) return;
   try {
     const resp = await fetch(`/static/sounds/${filename}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const buf  = await resp.arrayBuffer();
     state.audioBuffers[filename] = await state.audioCtx.decodeAudioData(buf);
   } catch(e) { console.warn('Cache sound failed:', filename, e); }
@@ -6603,6 +6913,8 @@ function showTab(n) {
   const pageIds = ['devices-panel', 'page-0', 'page-1', 'page-2', 'page-exposure-opt', 'retired-page-5', 'page-3', 'controls-panel', 'page-4', 'add-camera-panel'];
   document.querySelectorAll('#pages > .page').forEach(p => p.classList.toggle('active', p.id === pageIds[n]));
   state.currentPage = n;
+  if (n === 9) loadSonyRegistered();
+  if (n === 6) pollSonyCameraStatus();
   if (n === 3) {
     loadCameraConfigList();
     // Forcer ISO 100 par défaut (Chromium ignore selected sur éléments cachés)
@@ -6693,6 +7005,7 @@ setInterval(() => {
   const countdownCircumstances = state.triggerCircumstances || state.eclipse;
   if (countdownCircumstances) updateCountdowns(countdownCircumstances);
 }, 1000);
+setInterval(pollSonyCameraStatus, 5000);
 // Camera toutes les 10s
 // Camera status is refreshed by Socket.IO status_update.  Keep the explicit
 // load at startup, but do not add a second periodic /api/status poll.

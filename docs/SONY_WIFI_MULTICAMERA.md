@@ -168,3 +168,73 @@ The shutter fraction must match a supported SDK value; unsupported values are
 rejected, not rounded. Verify the RAW on the card separately. Do not clear
 pending markers merely to obtain a passing test. Real multi-camera qualification,
 production profile integration and native timing remain outstanding.
+
+## Lot 3C / 4 — integration candidate (not production-qualified)
+
+The System/Add Devices screen now exposes Sony discovery and registration; the
+registered MAC can be selected in the existing RIG Devices selectors. The
+portal exposes `GET /api/sony-wifi/list`, `GET /api/sony-wifi/status`, and JSON
+`POST /api/sony-wifi/discover` and `/register`. The actual registry and capture
+ownership remain server-side. The registration request uses the existing runtime
+admission lock and rejects a camera already bound to a RIG. Public responses
+omit credentials and the actual fingerprint. The installed nginx TLS proxy is
+recognized only for a loopback upstream. Use the existing trusted local network;
+this is not a new account/authentication system. USB inventory still works when
+the Sony registry is unavailable. A failed runtime reconciliation after binding
+is explicitly reported as a saved configuration with unavailable runtime.
+
+The Camera screen displays the worker's cached connection state, current SDK
+IP when known, battery/power and whether production is permitted. A registered
+camera is bindable but not necessarily reachable or qualified. The runtime
+reconciles configured Sony cameras during startup, not upon opening the web page.
+
+### Single-exposure characterization and production primitive prototype
+
+The new bridge operations `prepare_production(shutter_code, iso, aperture_code)`
+and `fire_production(token, timeout, deadline_ns)` are distinct from the lot 3B
+diagnostic operations. They enforce manual exposure, Daylight, MF, RAW, card
+slot 1, single drive, ISO, shutter and (when nonzero) aperture, with readback
+and a generation-bound single-use token. The production variant removes the
+artificial pre-release 400 ms lab quiet delay, but retains final hardware
+readback, durable pending-marker admission and the post-capture settle. It has
+no automatic capture retry. Native SDK compilation remains to be verified on
+the Pi. The simulator is not hardware evidence.
+
+The exclusive development tool measures prepare and PHOTO wall time and the
+SDK callback/card-idle evidence for each requested, advertised exposure cell.
+It uses the same native bridge as the runtime and a pinned registered identity.
+The candidate profile is stored atomically under
+`var/generated/camera_profiles/sony_wifi/<MAC-without-colons>.json` with exact
+MAC, model, transport, raw observations and v3 timing budgets. No USB profile
+is reused. Each cell requires at least three successful observations; a failed
+capture aborts publication. The budget policy is `ceil50(max * 1.10 + 50 ms)`.
+There is no extrapolation of supported exposure cells. Aperture code zero
+explicitly means a fixed/manual aperture not controlled by the SDK.
+
+With all SolarTrigger camera owners stopped, no active plan, and a real native
+bridge built, run the following using the same Unix account as SolarTrigger:
+
+```bash
+python3 -m tools.sony_wifi_characterize characterize YOUR_MAC \
+  --shutter 1/125 --shutter 1/1000 --iso 100 --aperture-code 560 --repeats 3 --yes
+python3 -m tools.sony_wifi_characterize show YOUR_MAC
+python3 -m tools.sony_wifi_characterize test-photo YOUR_MAC \
+  --shutter 1/125 --iso 100 --aperture-code 560 --yes
+```
+
+Replace `YOUR_MAC` and settings with values supported by the actual camera.
+These are physical capture tests; confirm the card contents independently.
+The `test-photo` command checks the measured cell's timing budget without
+qualifying the camera or enabling Trigger. A failed or uncertain capture must
+not be replayed and an inherited pending marker must not be deleted to force
+success. A failed characterization preserves the previous candidate; it does
+not change any qualified camera configuration.
+
+**Remaining production gates:** candidate profiles are deliberately not
+production profiles. Existing Sony SDK IPC leases and worker production
+commands remain denied. Integration with the exact plan compiler / runtime
+SET and PHOTO contract, native bracket qualification, trusted-UTC clock sync,
+state-directory migration/reset handling, end-to-end file and physical timing
+validation, and multicamera hardware rehearsal are not delivered in this
+increment. No candidate can make the worker report `production_ready=true`.
+The existing USB characterization and validation flows are unchanged.

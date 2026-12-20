@@ -31,7 +31,7 @@ from backend.generic_worker import (
 from backend.trigger_runtime import RuntimeClock
 from services.camera_service import PreparedCapture
 from backend.sony_sdk_client import SonyBridgeError
-from backend.sony_worker_binding import is_sony_sdk
+from backend.sony_worker_binding import is_sony_sdk, sony_binding_mac
 
 
 _READY_TIMEOUT_S = 10.0
@@ -300,6 +300,7 @@ class ProcessCameraWorker:
             "probe_info",
             "test_photo",
             "test_photo_fast",
+            "test_sony_photo",
             "test_photo_diagnostic",
         }
     )
@@ -336,6 +337,8 @@ class ProcessCameraWorker:
         self._started = False
         self._lock = threading.RLock()
         self._generation = 0
+        self._sony_status_lock = threading.Lock()
+        self._sony_last_observation = None
         self._last_failure: str | None = None
         self._sony_watchdog_stop: threading.Event | None = None
         self._sony_watchdog: threading.Thread | None = None
@@ -378,6 +381,8 @@ class ProcessCameraWorker:
                     "camera process worker is already initialized"
                 )
             self._camera_entry = dict(camera_entry)
+            with self._sony_status_lock:
+                self._sony_last_observation = None
 
     def start(self) -> None:
         with self._lock:
@@ -749,6 +754,9 @@ class ProcessCameraWorker:
         if class_name == "BusyDeviceError":
             raise BusyDeviceError(text)
 
+        if class_name == "SonyBridgeError" and isinstance(code, str):
+            raise SonyBridgeError(code)
+
         raise RuntimeError(
             f"camera child {class_name or 'error'}: {text}"
         )
@@ -900,15 +908,57 @@ class ProcessCameraWorker:
                 f"camera worker for rig {self.rig_id} is busy"
             )
         try:
-            return self._remote_call(operation, *args, **kwargs)
+            result = self._remote_call(operation, *args, **kwargs)
+            if operation in {"read_info", "probe_info"} and is_sony_sdk(self._camera_entry):
+                result = self._remember_sony_observation(result)
+            return result
         finally:
             self._lock.release()
+
+    def _remember_sony_observation(self, info):
+        """Keep only the last runtime-issued timestamp across child restarts."""
+        mac = sony_binding_mac(self._camera_entry)
+        if not isinstance(info, dict) or not isinstance(info.get("sony"), dict):
+            return info
+        view = info["sony"]
+        if view.get("mac_address") != mac:
+            return info
+        with self._sony_status_lock:
+            if view.get("observed_at_utc") is not None:
+                self._sony_last_observation = (mac, view["observed_at_utc"])
+            elif self._sony_last_observation and self._sony_last_observation[0] == mac:
+                view["observed_at_utc"] = self._sony_last_observation[1]
+                view["information_stale"] = True
+                info["observed_at_utc"] = view["observed_at_utc"]
+                info["diagnostic_ready"] = False
+        return info
+
+    def sony_status(self):
+        """Nonblocking fallback when a worker is occupied or recovering."""
+        if not is_sony_sdk(self._camera_entry):
+            raise ValueError("Sony SDK camera required")
+        try:
+            return self.read_info()
+        except Exception:
+            mac = sony_binding_mac(self._camera_entry)
+            with self._sony_status_lock:
+                previous = self._sony_last_observation
+            timestamp = previous[1] if previous and previous[0] == mac else None
+            return {"connected": False, "diagnostic_ready": False, "production_ready": False,
+                    "observed_at_utc": timestamp,
+                    "sony": {"mac_address": mac, "state": "UNAVAILABLE",
+                             "observed_at_utc": timestamp, "information_stale": True}}
 
     def read_info(self):
         return self._diagnostic_remote_call("read_info")
 
     def probe_info(self):
         return self._diagnostic_remote_call("probe_info")
+
+    def test_sony_photo(self, speed):
+        if not is_sony_sdk(self._camera_entry):
+            raise ValueError("Sony SDK camera required")
+        return self._diagnostic_remote_call("test_sony_photo", speed)
 
     def test_photo_fast(self, speed):
         return self._diagnostic_remote_call("test_photo_fast", speed)

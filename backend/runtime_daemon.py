@@ -11,6 +11,8 @@ import argparse
 from collections import OrderedDict, deque
 from datetime import datetime, timezone
 import json
+import hmac
+import secrets
 import logging
 import os
 from pathlib import Path
@@ -657,11 +659,27 @@ class RuntimeController:
                 force=force,
             )
 
+        if operation in {"sony.list", "sony.status", "sony.discover", "sony.register", "sony.delete"}:
+            from backend.sony_registry_operations import operate
+            from backend.sony_camera_registry import SonyRegistryError
+            from backend.sony_sdk_client import SonyBridgeError
+            from backend.runtime_interlock import TriggerActiveError
+            try:
+                return operate(operation.split(".", 1)[1], payload,
+                               trigger_busy=self.trigger.any_active_or_starting,
+                               config_loader=load_rig_configuration, runtime=self.camera_runtime)
+            except (SonyRegistryError, SonyBridgeError, TriggerActiveError):
+                raise
+            except ValueError:
+                raise ValueError("Invalid Sony request") from None
+            except Exception:
+                raise SonyRegistryError("SONY_OPERATION_FAILED") from None
+
         if operation == "camera.reconcile":
             config = payload.get("config")
             if not isinstance(config, dict):
                 raise ValueError("camera.reconcile requires a configuration object")
-            self.camera_runtime.reconcile(config)
+            self.camera_runtime.reconcile_registered(config)
             return None
 
         if operation == "camera.release_idle_workers":
@@ -678,11 +696,23 @@ class RuntimeController:
                 return False
             return self.camera_runtime.get_for_rig(rig_id) is not None
 
+        if operation == "camera.sony_test_photo":
+            if set(payload) != {"rig_id", "mac_address", "speed"}:
+                raise ValueError("Invalid Sony diagnostic request")
+            if not isinstance(payload["speed"], str):
+                raise ValueError("Invalid exposure speed")
+            return self.trigger.run_camera_diagnostic(lambda: self.camera_runtime.sony_test_photo(
+                payload["rig_id"], payload["mac_address"], payload["speed"],
+                trigger_busy=self.trigger.any_active_or_starting,
+            ))
+
         if operation == "camera.worker_call":
             method = payload.get("method")
             if method not in _ALLOWED_WORKER_METHODS:
                 raise ValueError(f"camera worker method is not exposed: {method}")
             worker = self._worker(payload.get("rig_id"))
+            if method == "test_photo_fast" and self.camera_runtime.is_sony_wifi_rig(payload.get("rig_id")):
+                raise ValueError("Sony diagnostics require identity-bound admission")
             args = payload.get("args") or []
             kwargs = payload.get("kwargs") or {}
             if not isinstance(args, list) or not isinstance(kwargs, dict):
@@ -1014,9 +1044,11 @@ class RuntimeUnixServer(socketserver.ThreadingUnixStreamServer):
             self.server_close()
             raise
 
+    _signature_key = secrets.token_bytes(32)
+
     @staticmethod
     def _rpc_signature(operation: str, payload: dict) -> str:
-        return json.dumps(
+        encoded = json.dumps(
             {
                 "operation": operation,
                 "payload": _to_wire(payload),
@@ -1024,7 +1056,8 @@ class RuntimeUnixServer(socketserver.ThreadingUnixStreamServer):
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=False,
-        )
+        ).encode("utf-8")
+        return hmac.digest(RuntimeUnixServer._signature_key, encoded, "sha256").hex()
 
     def _prune_rpc_results_locked(self) -> None:
         now = time.monotonic()
@@ -1286,6 +1319,14 @@ def main(argv=None) -> int:
         )
         server.controller = controller
         controller._restore_trigger_journal_state()
+        try:
+            from backend.sony_worker_binding import is_sony_sdk
+            config = load_rig_configuration()
+            if (not controller.trigger.any_active_or_starting()
+                    and any(is_sony_sdk((r.get("devices") or {}).get("camera")) for r in config.get("rigs", []))):
+                controller.camera_runtime.reconcile(config)
+        except Exception:
+            LOG.warning("Sony startup reconciliation failed")
 
         def request_shutdown(signum, frame):
             LOG.warning("Runtime shutdown requested by signal %s", signum)

@@ -1,0 +1,186 @@
+"""Exercise the browser registration handler with a mocked HTTP response."""
+from html.parser import HTMLParser
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+JS = (ROOT / 'flask_app/static/js/solartrigger.js').read_text()
+HTML = (ROOT / 'flask_app/templates/index.html').read_text()
+
+
+def test_registration_form_keeps_approved_readonly_identity_and_plain_text_credentials():
+    for key in ('model', 'mac', 'ip', 'fingerprint'):
+        assert f'<output id="sony-registration-{key}"' in HTML
+    class RegistrationInputs(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.fields = {}
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag in ('form', 'input') and attrs.get('id', '').startswith('sony-registration-'):
+                self.fields[attrs['id']] = attrs
+
+    parser = RegistrationInputs()
+    parser.feed(HTML)
+    assert parser.fields['sony-registration-form']['autocomplete'] == 'off'
+    for key in ('access-id', 'access-code'):
+        attrs = parser.fields[f'sony-registration-{key}']
+        assert attrs['type'] == 'text'
+        assert attrs['autocomplete'] == 'off'
+        assert attrs['autocapitalize'] == 'none'
+        assert attrs['autocorrect'] == 'off'
+        assert attrs['spellcheck'] == 'false'
+        assert 'required' in attrs
+        assert 'name' not in attrs
+    assert 'sony-registration-password' not in HTML
+    assert 'sony-registration-username' not in HTML
+    assert 'class="sony-identity-grid"' in HTML
+    assert 'class="sony-credential-grid"' in HTML
+
+
+@pytest.mark.parametrize('code', ['DEVICE_NOT_FOUND', 'CONNECTION_FAILED', 'success', 'unknown', 'lost-success', 'invalid-confirmation'])
+def test_registration_single_submission_and_error_recovery(code):
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js unavailable')
+    source = JS.split('// Sony registration:', 1)[1].split('function renderSonyCameraStatus', 1)[0]
+    source = '// Sony registration:' + source
+    script = r'''
+const assert = require('node:assert/strict');
+const resultCode = process.argv[1];
+const elements = {};
+const key = s => 'sony-registration-' + s;
+for (const id of [key('name'), key('access-id'), key('access-code'), key('form'), key('status'), 'sony-register-button', 'sony-discover-button', 'sony-discovery-results', 'sony-registered-list']) {
+  elements[id] = {value:'', disabled:false, hidden:false, dataset:{}, focus(){}, replaceChildren(){}};
+}
+const form = elements[key('form')];
+form.querySelectorAll = () => [elements[key('name')], elements[key('access-id')], elements[key('access-code')], elements['sony-register-button']];
+form.reset = () => form.querySelectorAll().forEach(x => x.value = '');
+const document = {getElementById: id => elements[id]};
+let posts=0, refreshes=0, listReads=0;
+async function fetch(url, options) {
+  if(url.endsWith('/list')) { listReads++; return {ok:true,json:async()=>({cameras:resultCode==='lost-success' ? [{registered:true,mac_address:'02:00:00:00:00:01'}] : []})}; }
+  posts++;
+  assert.equal(JSON.parse(options.body).password,'test-password');
+  assert.equal(JSON.parse(options.body).username,'user');
+  assert.equal(elements['sony-register-button'].disabled,true);
+  if(['unknown','lost-success'].includes(resultCode)) throw new Error('network');
+  if(resultCode==='success') return {ok:true,json:async()=>({camera:{registered:true,mac_address:'02:00:00:00:00:01'}})};
+  if(resultCode==='invalid-confirmation') return {ok:true,json:async()=>({confirmation:'registry',camera:{registered:true,mac_address:'02:00:00:00:00:02'}})};
+  return {ok:false,json:async()=>({error:resultCode,code:resultCode})};
+}
+async function loadRigDevices(){refreshes++;}
+''' + source + r'''
+(async()=>{
+  // Rendering registered cards is exercised separately below.
+  loadSonyRegistered = async () => { await sonyRequest('list'); return true; };
+  sonySelectedMac='02:00:00:00:00:01';
+  elements[key('name')].value='A'; elements[key('access-id')].value='user'; elements[key('access-code')].value='test-password';
+  const event={preventDefault(){}};
+  await Promise.all([registerSonyCamera(event),registerSonyCamera(event)]);
+  assert.equal(posts,1);
+  assert.equal(elements['sony-register-button'].disabled,false);
+  const status=elements[key('status')];
+  if(['success','lost-success'].includes(resultCode)) {
+    assert.equal(form.hidden,true); assert.equal(refreshes,1); assert.equal(status.dataset.kind,'success');
+    assert.equal(elements[key('access-code')].value,'');
+    if(resultCode==='lost-success') { assert.equal(listReads,2); assert.ok(status.textContent.includes('confirmed in the runtime registry')); }
+  } else {
+    assert.equal(form.hidden,false); assert.equal(refreshes,0); assert.equal(status.dataset.kind,'error');
+    assert.equal(elements[key('access-id')].value,'user');
+    assert.equal(elements[key('access-code')].value,resultCode==='DEVICE_NOT_FOUND'?'test-password':'');
+    assert.notEqual(status.textContent,resultCode);
+  }
+})().catch(error=>{console.error(error);process.exitCode=1;});
+'''
+    subprocess.run([node, '-e', script, code], check=True, capture_output=True, text=True, timeout=10)
+
+
+@pytest.mark.parametrize('scenario', ['cancel', 'success', 'busy', 'network'])
+def test_registered_camera_card_and_delete_action(scenario):
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js unavailable')
+    source = '// Sony registration:' + JS.split('// Sony registration:', 1)[1].split('function renderSonyCameraStatus', 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+const scenario = process.argv[1];
+const camera = {name:'<camera>',model:'ILCE-7M5',mac_address:'02:00:00:00:00:01'};
+const elements = {};
+function element(){return {disabled:false,hidden:false,dataset:{},children:[],nodes:{},
+  append(x){this.children.push(x)},replaceChildren(){this.children=[]},reset(){},
+  querySelector(s){return this.nodes[s] ||= element()},setAttribute(){},addEventListener(e,fn){this[e]=fn}}}
+const document = {getElementById:id=>elements[id] ||= element(),createElement:()=>element(),querySelectorAll:()=>[]};
+const window = {confirm:()=>scenario!=='cancel'};
+let posts=0, refreshes=0, deleted=false;
+async function fetch(url,options){
+  if(url.endsWith('/list')) return {ok:true,json:async()=>({cameras:deleted?[]:[camera]})};
+  assert.ok(url.endsWith('/delete'));
+  assert.deepEqual(JSON.parse(options.body),{mac_address:camera.mac_address});
+  posts++;
+  if(scenario==='network') throw new Error('network');
+  if(scenario==='busy') return {ok:false,json:async()=>({error:'CAMERA_BUSY',code:'CAMERA_BUSY'})};
+  deleted=true;
+  return {ok:true,json:async()=>({deleted:true,mac_address:camera.mac_address})};
+}
+async function loadRigDevices(){refreshes++}
+''' + source + r'''
+(async()=>{
+  await loadSonyRegistered();
+  const list=elements['sony-registered-list'];
+  assert.equal(list.children.length,1);
+  const card=list.children[0];
+  assert.equal(card.className,'sony-registered-card');
+  assert.equal(card.nodes['.sony-registered-name'].textContent,'<camera>');
+  assert.ok(!card.innerHTML.includes('<camera>'));
+  assert.equal(card.nodes['.sony-registered-mac'].textContent,camera.mac_address);
+  assert.ok(card.innerHTML.includes('Registered'));
+  await Promise.all([deleteSonyCamera(camera),deleteSonyCamera(camera)]);
+  assert.equal(posts,scenario==='cancel'?0:1);
+  assert.equal(refreshes,scenario==='cancel'?0:1);
+  assert.equal(sonyRegistrationBusy,false);
+  assert.equal(list.children.length,scenario==='success'?0:1);
+  if(scenario==='success') assert.equal(elements['sony-registration-status'].dataset.kind,'success');
+  if(['busy','network'].includes(scenario)) assert.equal(elements['sony-registration-status'].dataset.kind,'error');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+'''
+    subprocess.run([node, '-e', script, scenario], check=True, capture_output=True, text=True, timeout=10)
+
+
+def test_status_uses_runtime_timestamp_and_never_stale_other_camera():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js unavailable')
+    source = 'function renderSonyCameraStatus' + JS.split('function renderSonyCameraStatus', 1)[1].split('async function pollSonyCameraStatus', 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+const fields = {};
+const column = {querySelector:s=>fields[s] ||= {dataset:{},textContent:''},querySelectorAll:()=>[]};
+const document={getElementById:()=>column};
+const rigDevicesState={rigs:[{rig_id:1,devices:{camera:{backend:'sony_sdk',mac_address:'02:00:00:00:00:01'}}}]};
+function renderRigCameraBattery(el,value){el.textContent=value;}
+''' + source + r'''
+const observed={mac_address:'02:00:00:00:00:01',state:'READY',ip_address:'192.0.2.1',observed_at_utc:'2026-12-15T23:13:44.281178+00:00',power:{external_power:'usb'}};
+renderSonyCameraStatus(1,{sony:observed,battery:45});
+assert.equal(fields['.cam-rig-last-read'].textContent,'2026-12-15 23:13:44 UTC');
+assert.equal(fields['.sony-camera-ip'].textContent,'192.0.2.1');
+renderSonyCameraStatus(1,{sony:observed,diagnostic_ready:true,production_ready:false});
+const button=fields['[onclick^="testRigCameraPhoto"]'];
+assert.equal(button.disabled,false);
+renderSonyCameraStatus(1,{sony:{...observed,state:'RECOVERING',information_stale:true},diagnostic_ready:false});
+assert.equal(button.disabled,true);
+assert.equal(fields['.cam-rig-last-read'].textContent,'2026-12-15 23:13:44 UTC (stale)');
+renderSonyCameraStatus(1,null);
+assert.equal(fields['.cam-rig-last-read'].textContent,'2026-12-15 23:13:44 UTC (stale)');
+
+renderSonyCameraStatus(1,{sony:{...observed,mac_address:'02:00:00:00:00:02'},battery:45});
+assert.equal(fields['.cam-rig-last-read'].textContent,'—');
+assert.equal(fields['.sony-camera-ip'].textContent,'Unknown');
+renderSonyCameraStatus(1,{sony:{...observed,observed_at_utc:null}});
+assert.equal(fields['.cam-rig-last-read'].textContent,'—');
+'''
+    subprocess.run([node, '-e', script], check=True, capture_output=True, text=True, timeout=10)

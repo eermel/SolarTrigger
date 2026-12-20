@@ -9,6 +9,9 @@ from services.camera_service import PreparedCapture
 from backend.sony_session_supervisor import SonySessionSupervisor
 from backend.sony_sdk_client import SonyBridgeError
 from backend.sony_worker_binding import sony_binding_mac
+from backend.sony_wifi_profile import load_candidate, shutter_code, _confirmed_result
+from plugins.camera.base import CaptureResult
+import time
 
 
 class _UnavailableRegistry:
@@ -42,16 +45,29 @@ class SonyWorkerService:
         return self.supervisor.snapshot()["state"] == "READY"
 
     def read_info(self):
-        view = self.supervisor.snapshot()
+        return self._info_from_view(self.supervisor.snapshot())
+
+    def _info_from_view(self, view):
         power = view.get("power") or {}
+        candidate = None
+        if self.model:
+            try:
+                profile = load_candidate(self.mac, self.model)
+                candidate = {"qualification": profile["qualification"], "created_at_utc": profile["created_at_utc"],
+                             "cells": len(profile["cells"])}
+            except (OSError, ValueError, TypeError, KeyError, ArithmeticError):
+                pass
         return {
             "model": self.model,
             "plugin": "sony_sdk",
             "battery": power.get("battery_percent"),
             "connected": view["state"] == "READY",
+            "observed_at_utc": view.get("observed_at_utc"),
+            "diagnostic_ready": (view["state"] == "READY" and not view.get("information_stale", True)
+                                 and view.get("mac_address") == self.mac),
             "production_ready": False,
-            "production_block_reason": "SONY_WIFI_PROFILE_REQUIRED",
-            "sony": {"profile": self.profile, **view},
+            "production_block_reason": "SONY_WIFI_QUALIFICATION_REQUIRED" if candidate else "SONY_WIFI_PROFILE_REQUIRED",
+            "sony": {"profile": self.profile, "characterization": candidate, **view},
         }
 
     def connect(self):
@@ -62,10 +78,7 @@ class SonyWorkerService:
     recover_runtime_connection = connect
 
     def probe_info(self):
-        info = self.read_info()
-        if not info["connected"]:
-            raise SonyBridgeError("CAMERA_NOT_READY")
-        return info
+        return self._info_from_view(self.supervisor.refresh_info())
 
     def wake_state(self):
         return self.read_info()
@@ -99,6 +112,21 @@ class SonyWorkerService:
 
     def discard_sony_diagnostic(self, prepared):
         return self.supervisor.discard_diagnostic(prepared.token)
+
+    def test_sony_photo(self, speed):
+        """One operator-requested diagnostic; never enter production SET/PHOTO."""
+        code = shutter_code(speed)
+        view = self.supervisor.refresh_info()
+        if view.get("mac_address") != self.mac:
+            raise SonyBridgeError("CAMERA_IDENTITY_MISMATCH")
+        prepared = self.supervisor.prepare_diagnostic(1, code)
+        try:
+            result = self.supervisor.fire_diagnostic(
+                prepared, deadline_ns=time.monotonic_ns() + 5_000_000_000)
+            _confirmed_result(result)
+            return CaptureResult(frames=1, planned=1, detail="SDK callback and card idle confirmed")
+        finally:
+            self.supervisor.discard_diagnostic(prepared)
 
     def _unqualified(self, *args, **kwargs):
         raise SonyBridgeError("SONY_WIFI_PROFILE_REQUIRED")

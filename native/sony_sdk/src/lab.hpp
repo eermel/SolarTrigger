@@ -29,6 +29,9 @@ public:
  virtual State state() const=0;
  virtual std::vector<Property> properties()=0;
  virtual void set(const std::string&, U64)=0;
+ // Provider-specific SDK enumerations, never inferred from a USB profile.
+ virtual U64 manual_exposure_mode() const { throw std::runtime_error("manual exposure unavailable"); }
+ virtual U64 daylight_white_balance() const { throw std::runtime_error("daylight white balance unavailable"); }
  virtual void release(bool down)=0;
  virtual void disconnect()=0;
  virtual void sync_date(U64 epoch)=0;
@@ -52,7 +55,7 @@ Property property(Camera&,const std::string&);
 U64 get(Camera&,const std::string&);
 double set_verified(Camera&,const std::string&,U64,std::chrono::milliseconds timeout=std::chrono::seconds(5));
 void prepare(Camera&,unsigned count);
-Result capture(Camera&,unsigned count,std::chrono::milliseconds timeout=std::chrono::seconds(30),std::chrono::milliseconds quiet=std::chrono::milliseconds(400), const std::function<void(const State&)>& admission={});
+Result capture(Camera&,unsigned count,std::chrono::milliseconds timeout=std::chrono::seconds(30),std::chrono::milliseconds quiet=std::chrono::milliseconds(400), const std::function<void(const State&)>& admission={}, bool pre_quiet=true);
 Stats stats(std::vector<double>);
 U64 drive(unsigned count);
 std::chrono::milliseconds capture_budget(U64 shutter,unsigned count,unsigned minimum_seconds=30);

@@ -283,3 +283,57 @@ def test_process_token_expired_and_discarded_no_release(registry):
         assert worker.read_info()["sony"]["session"]["captures"] == 0
     finally:
         runtime.shutdown()
+
+
+def test_operator_photo_without_profile_is_identity_bound_and_confirmed(registry):
+    from backend.runtime_interlock import TriggerActiveError
+    sony = register(registry, MACS[0])
+    usb = {"backend": "gphoto2", "serial": "USB-TEST", "model": "USB TEST"}
+    runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None)
+    try:
+        runtime.reconcile(config([sony, usb]))
+        worker = runtime.get_for_rig(1)
+        until(lambda: ready(worker))
+        assert worker.read_info()["diagnostic_ready"]
+        assert not worker.read_info()["production_ready"]
+        with pytest.raises(TriggerActiveError):
+            runtime.sony_test_photo(1, MACS[0], "1/125", trigger_busy=lambda: True)
+        with pytest.raises(SonyBridgeError, match="CAMERA_IDENTITY_MISMATCH"):
+            runtime.sony_test_photo(1, MACS[1], "1/125", trigger_busy=lambda: False)
+        lease = runtime.open_ipc_session([2])
+        try:
+            with pytest.raises(TriggerActiveError):
+                runtime.sony_test_photo(1, MACS[0], "1/125", trigger_busy=lambda: False)
+        finally:
+            runtime.close_ipc_session(lease.session_id)
+        assert worker.read_info()["sony"]["session"]["captures"] == 0
+        result = runtime.sony_test_photo(1, MACS[0], "1/125", trigger_busy=lambda: False)
+        assert result.frames == result.planned == 1
+        until(lambda: ready(worker))
+        assert worker.read_info()["sony"]["session"]["captures"] == 1
+        with pytest.raises(RuntimeError, match="SONY_WIFI_PROFILE_REQUIRED"):
+            runtime.open_ipc_session([1])
+        with pytest.raises(RuntimeError, match="SONY_WIFI_PROFILE_REQUIRED"):
+            worker.test_photo_fast("1/125")
+        assert worker.read_info()["sony"]["session"]["captures"] == 1
+    finally:
+        runtime.shutdown()
+
+
+def test_runtime_timestamp_survives_worker_busy(registry):
+    sony = register(registry, MACS[0])
+    runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None)
+    try:
+        runtime.reconcile(config([sony]))
+        worker = runtime.get_for_rig(1)
+        until(lambda: ready(worker))
+        first = worker.read_info()["sony"]["observed_at_utc"]
+        assert first
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with worker._lock:
+                stale = pool.submit(worker.sony_status).result(timeout=2)
+        assert stale["sony"]["observed_at_utc"] == first
+        assert stale["sony"]["information_stale"]
+        assert not stale["diagnostic_ready"] and not stale["connected"]
+    finally:
+        runtime.shutdown()

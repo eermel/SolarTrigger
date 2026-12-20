@@ -596,11 +596,13 @@ def _thread_runtime_relay():
 
 @app.route("/")
 def index():
-    return send_from_directory(str(BASE_DIR / "templates"), "index.html")
+    from backend.frontend_assets import version_index
+    html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
+    return version_index(html, STATIC_DIR), 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
 
 @app.route("/static/sounds/<path:filename>")
 def serve_sound(filename):
-    return send_from_directory(str(STATIC_SOUNDS), filename)
+    return send_from_directory(str(SOUNDS_DIR), filename)
 
 
 def _play_pi_test_sound(filename):
@@ -1049,10 +1051,21 @@ def api_rig_device_usb_presence():
     })
 
 
+def _rig_inventory_with_sony():
+    from backend.sony_registry_operations import registered_inventory, portal_registry
+    from backend.sony_camera_registry import SonyRegistryError
+    inventory = get_cached_inventory()
+    try:
+        return registered_inventory(inventory, portal_registry())
+    except (OSError, SonyRegistryError):
+        # USB inventory must remain usable when Sony storage is unavailable.
+        return inventory
+
+
 @app.route("/api/rigs/devices/inventory", methods=["GET"])
 def api_rig_device_inventory():
     """Return the runtime inventory cache without probing hardware."""
-    inventory = get_cached_inventory()
+    inventory = _rig_inventory_with_sony()
     build_display_labels([
         entry
         for entries in inventory.values()
@@ -1071,7 +1084,7 @@ def api_rig_devices_get():
         for rig in config.get("rigs", [])
         if isinstance(rig, dict)
     }
-    inventory = get_cached_inventory()
+    inventory = _rig_inventory_with_sony()
     categories = ("camera", "mount", "focuser")
 
     for category in categories:
@@ -1112,7 +1125,8 @@ def api_rig_devices_get():
             if (key := identity_key(entry)) is not None
         }
         for binding in bindings:
-            binding["present"] = identity_key(binding) in present_identities
+            binding["present"] = (None if binding.get("backend") == "sony_sdk"
+                                  else identity_key(binding) in present_identities)
 
     return jsonify({
         "rigs": rigs,
@@ -1645,6 +1659,8 @@ def api_rig_devices_post():
 
     try:
         config = deepcopy(load_rig_configuration())
+        previous_has_sony = any((r.get("devices", {}).get("camera") or {}).get("backend") == "sony_sdk"
+                                for r in config.get("rigs", []))
         global_atmos = atmospheric_attenuation_enabled(config)
         rigs_by_id = {
             rig.get("rig_id"): rig
@@ -1762,6 +1778,17 @@ def api_rig_devices_post():
                             raise ValueError(
                                 f"rigs[{index}].devices.{category} device is not pilotable"
                             )
+                    if category == "camera" and isinstance(binding, dict):
+                        from backend.sony_worker_binding import is_sony_sdk, has_reserved_sony_identity
+                        if is_sony_sdk(binding):
+                            from backend.sony_registry_operations import canonical_binding, portal_registry
+                            from backend.sony_camera_registry import SonyRegistryError
+                            try:
+                                binding = canonical_binding(binding, portal_registry())
+                            except (SonyRegistryError, OSError):
+                                raise ValueError("Sony registry unavailable") from None
+                        elif has_reserved_sony_identity(binding):
+                            raise ValueError("Sony Wi-Fi identity requires sony_sdk backend")
                     target.setdefault("devices", {})[category] = deepcopy(binding)
 
         # RIG 1 is mandatory. Repair legacy configurations that may still
@@ -1786,6 +1813,14 @@ def api_rig_devices_post():
     except (OSError, ValueError) as exc:
         log.error("Unable to save RIG configuration: %s", exc)
         return jsonify({"error": "rig configuration could not be saved"}), 500
+
+    if previous_has_sony or any((r.get("devices", {}).get("camera") or {}).get("backend") == "sony_sdk"
+                                for r in config.get("rigs", [])):
+        try:
+            get_camera_worker_runtime(log_fn=log.info).reconcile(config)
+        except Exception:
+            return jsonify(error="RIG configuration saved; camera runtime reconciliation failed",
+                           code="CAMERA_RECONCILE_FAILED"), 503
 
     rigs_summary = normalize_rigs_for_ui(manager)
     socketio.emit(
@@ -1980,7 +2015,14 @@ def api_rig_device_inventory_refresh():
     }
     if request.args.get("reuse_recent_indi") == "1":
         kwargs["reuse_recent_indi_s"] = 30.0
-    return jsonify(refresh_inventory(**kwargs))
+    inventory = refresh_inventory(**kwargs)
+    from backend.sony_registry_operations import registered_inventory, portal_registry
+    from backend.sony_camera_registry import SonyRegistryError
+    try:
+        inventory = registered_inventory(inventory, portal_registry())
+    except (OSError, SonyRegistryError):
+        pass
+    return jsonify(inventory)
 
 
 def _authoritative_trigger_snapshot():
@@ -2004,6 +2046,16 @@ register_camera_validation_routes(
     _authoritative_trigger_snapshot,
     root=TRIGGER_DIR,
     emit_fn=lambda event, payload: socketio.emit(event, payload, namespace="/"),
+)
+
+from backend.sony_wifi_routes import register_sony_wifi_routes
+from backend.camera_characterization import JOB as _sony_usb_characterization_job
+from backend.camera_validation import JOB as _sony_usb_validation_job
+register_sony_wifi_routes(
+    app, runtime_getter=lambda: get_camera_worker_runtime(log_fn=log.info),
+    config_loader=load_rig_configuration, trigger_busy=lambda: _trigger_active_or_starting(),
+    maintenance_busy=lambda: _sony_usb_characterization_job.running or _sony_usb_validation_job.running,
+    config_changed=reload_rig_manager,
 )
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -3358,7 +3410,8 @@ def api_rig_camera_read_info(rig_id):
 
     start_utc = datetime.now(timezone.utc)
     try:
-        result = worker.read_info()
+        from backend.sony_worker_binding import is_sony_sdk
+        result = worker.probe_info() if is_sony_sdk(camera_identity) else worker.read_info()
     except BusyDeviceError as exc:
         end_utc = datetime.now(timezone.utc)
         get_default_log().append({
@@ -3416,13 +3469,56 @@ def api_rig_camera_read_info(rig_id):
         "camera_info",
         {
             str(rig_id): {
-                "last_read": datetime.now(timezone.utc).isoformat(),
+                "last_read": (result.get("observed_at_utc") or (None if is_sony_sdk(camera_identity) else end_utc.isoformat())) if isinstance(result, dict) else None,
                 "data": result,
             }
         },
         persist=False,
     )
     return jsonify(result)
+
+
+def _sony_rig_test_photo(rig_id, camera_identity, speed):
+    """HTTP adapter: admission and capture stay in the camera runtime."""
+    from backend.runtime_interlock import TriggerActiveError, trigger_idle_section
+    from backend.sony_registry_operations import valid_browser_origin
+    from backend.sony_worker_binding import sony_binding_mac
+    from backend.runtime_rpc import RuntimeOutcomeUnknownError, RuntimeRemoteError
+    from backend.system_maintenance import JOB as SYSTEM_JOB, maintenance_helper_running
+    if not valid_browser_origin(request.headers.get('Origin'), request.host_url,
+                                remote_addr=request.remote_addr,
+                                forwarded_proto=request.headers.get('X-Forwarded-Proto'),
+                                fetch_site=request.headers.get('Sec-Fetch-Site')):
+        return jsonify(error="Cross-origin request rejected"), 403
+    try:
+        mac = sony_binding_mac(camera_identity)
+        with trigger_idle_section(_trigger_active_or_starting):
+            if (_sony_usb_characterization_job.running or _sony_usb_validation_job.running
+                    or SYSTEM_JOB.snapshot().get("running") or maintenance_helper_running()):
+                return jsonify(error="Camera or system maintenance is running", code="CAMERA_BUSY"), 409
+            runtime = get_camera_worker_runtime(log_fn=log.info)
+            runtime.reconcile(load_rig_configuration())
+            operation = lambda: runtime.sony_test_photo(rig_id, mac, speed, trigger_busy=_trigger_active_or_starting)
+            if runtime_client_enabled():
+                result = operation()
+            else:
+                result = _trigger_service.run_camera_diagnostic(operation)
+        return jsonify(status="ok", rig_id=rig_id, speed=speed, frames=result.frames,
+                       planned=result.planned, detail=result.detail)
+    except RuntimeOutcomeUnknownError:
+        return jsonify(error="Capture outcome unknown; do not retry automatically",
+                       code="RPC_OUTCOME_UNKNOWN"), 503
+    except (TriggerActiveError, BusyDeviceError):
+        return jsonify(error="Camera or trigger is busy", code="CAMERA_BUSY"), 409
+    except RuntimeRemoteError as exc:
+        code = exc.code or "CAMERA_UNAVAILABLE"
+        if code not in {"CAMERA_NOT_READY", "CAMERA_IDENTITY_MISMATCH", "SUPERVISOR_BUSY",
+                        "CAPTURE_NOT_CONFIRMED", "BRIDGE_OUTCOME_UNKNOWN", "EXPIRED", "STALE_PREPARATION"}:
+            code = "CAMERA_UNAVAILABLE"
+        return jsonify(error=code, code=code), 409
+    except (RuntimeError, ValueError, OSError):
+        return jsonify(error="Camera diagnostic failed or outcome unknown; check the camera",
+                       code="CAMERA_UNAVAILABLE"), 409
 
 
 @app.route("/api/rigs/<int:rig_id>/camera/test_photo", methods=["POST"])
@@ -3452,6 +3548,9 @@ def api_rig_camera_test_photo(rig_id):
         return jsonify({"error": str(exc)}), 400
 
     camera_identity = rig.devices.get("camera", {})
+    from backend.sony_worker_binding import is_sony_sdk
+    if is_sony_sdk(camera_identity):
+        return _sony_rig_test_photo(rig_id, camera_identity, speed)
     trace_identity = {
         field: camera_identity[field]
         for field in ("serial", "fallback_physical_path")
@@ -3539,9 +3638,11 @@ def api_rig_camera_test_photo(rig_id):
     # Storage is diagnostic metadata, not part of the photo success contract.
     # Refresh it after a successful test so a full/nearly-full card is visible
     # immediately without turning an optional storage query into a photo error.
+    observed_at_utc = None
     try:
         info_after_photo = worker.read_info()
         if isinstance(info_after_photo, dict):
+            observed_at_utc = info_after_photo.get("observed_at_utc")
             candidate = info_after_photo.get("storage_info")
             if isinstance(candidate, dict):
                 storage_info = candidate
@@ -3579,6 +3680,8 @@ def api_rig_camera_test_photo(rig_id):
             response[field] = getattr(result, field)
     if storage_info is not None:
         response["storage_info"] = storage_info
+    if observed_at_utc is not None:
+        response["observed_at_utc"] = observed_at_utc
     return jsonify(response)
 
 
@@ -6082,9 +6185,17 @@ def _thread_status_broadcast():
         time.sleep(1)
 
 def _thread_camera_poll():
-    """Poll caméra désactivé — connexion à la demande uniquement (bouton 'Tester').
-    Maintenu pour compatibilité structurelle mais ne fait rien."""
-    pass
+    """Only Sony Wi-Fi needs an autonomous startup owner; USB stays on-demand."""
+    if runtime_client_enabled():
+        return  # The autonomous runtime already reconciles at startup.
+    try:
+        from backend.sony_worker_binding import is_sony_sdk
+        config = load_rig_configuration()
+        if (not _trigger_active_or_starting()
+                and any(is_sony_sdk((r.get("devices") or {}).get("camera")) for r in config.get("rigs", []))):
+            get_camera_worker_runtime(log_fn=log.info).reconcile(config)
+    except Exception:
+        log.warning("Sony startup reconciliation failed")
 
 def _restore_persisted_trigger_selections():
     """Réactive au boot les sélections persistées uniquement si elles sont valides."""

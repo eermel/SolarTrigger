@@ -102,15 +102,20 @@ Result Session::take_prepared(unsigned count,unsigned timeout){
     }catch(...){blocked_=true;throw;}
 }
 Result Session::take(unsigned count,unsigned timeout){check_timeout(timeout);prepare(count);return take_prepared(count,timeout);}
-void Session::verify_diagnostic_settings(unsigned count,U64 shutter){
+void Session::verify_diagnostic_settings(const PreparedDiagnostic& plan){
     // One authoritative read; do not silently substitute an exposure or card.
     std::map<std::string,U64> values;
     for(const auto& p:camera_->properties())if(p.readable)values.emplace(p.name,p.value);
-    const std::map<std::string,U64> required={
-        {"DriveMode",drive(count)},{"ShutterSpeed",shutter},{"IsoSensitivity",100},
+    std::map<std::string,U64> required={
+        {"DriveMode",drive(plan.count)},{"ShutterSpeed",plan.shutter},{"IsoSensitivity",plan.iso},
         {"FocusMode",1},{"FileType",2},{"StillImageStoreDestination",2},
         {"RecordingMedia",1},{"S1",1},{"S2",1},{"MediaSLOT1_WritingState",1}
     };
+    if(plan.production){
+        required["ExposureProgramMode"]=camera_->manual_exposure_mode();
+        required["WhiteBalance"]=camera_->daylight_white_balance();
+        if(plan.aperture)required["FNumber"]=plan.aperture;
+    }
     for(const auto& [name,value]:required){
         auto it=values.find(name);
         if(it==values.end()||it->second!=value)throw std::runtime_error("diagnostic setting mismatch: "+name);
@@ -127,11 +132,40 @@ PreparedDiagnostic Session::prepare_diagnostic(unsigned count,U64 shutter){
         set("IsoSensitivity",100);
         set("ShutterSpeed",shutter);
         prepare(count);
-        verify_diagnostic_settings(count,shutter);
+        verify_diagnostic_settings({before.state,count,shutter});
         auto after=info();
         if(after.blocked||!same_session(before.state,after.state))
             throw std::runtime_error("session changed during preparation");
         return {after.state,count,shutter};
+    }catch(...){blocked_=true;throw;}
+}
+PreparedDiagnostic Session::prepare_production(U64 shutter,U64 iso,U64 aperture){
+    // Only single exposures have a defined production preparation here.
+    capture_budget(shutter,1,30);
+    if(!iso||iso>1024000||aperture>65535)throw std::runtime_error("invalid exposure settings");
+    auto before=info();
+    if(before.blocked)throw std::runtime_error("session blocked");
+    PreparedDiagnostic plan{before.state,1,shutter,iso,aperture,true};
+    try{
+        auto ensure_setting=[&](const std::string& name,U64 value){
+            auto p=read(name);
+            if(!p.readable)throw std::runtime_error("property not readable: "+name);
+            if(p.value!=value)set(name,value);
+        };
+        ensure_setting("ExposureProgramMode",camera_->manual_exposure_mode());
+        ensure_setting("WhiteBalance",camera_->daylight_white_balance());
+        ensure_setting("FocusMode",1);
+        ensure_setting("FileType",2);
+        ensure_setting("StillImageStoreDestination",2);
+        ensure_setting("DriveMode",drive(1));
+        ensure_setting("IsoSensitivity",iso);
+        ensure_setting("ShutterSpeed",shutter);
+        if(aperture)ensure_setting("FNumber",aperture);
+        verify_diagnostic_settings(plan);
+        auto after=info();
+        if(after.blocked||!same_session(before.state,after.state))
+            throw std::runtime_error("session changed during preparation");
+        plan.state=after.state;return plan;
     }catch(...){blocked_=true;throw;}
 }
 bool Session::matches_diagnostic(const PreparedDiagnostic& plan)const{
@@ -152,7 +186,7 @@ Result Session::fire_diagnostic(const PreparedDiagnostic& plan,unsigned timeout,
             if(!same_session(plan.state,baseline)||!matches_diagnostic(plan))
                 throw std::runtime_error("stale preparation");
             check_start_deadline(deadline_ns);
-            verify_diagnostic_settings(plan.count,plan.shutter);
+            verify_diagnostic_settings(plan);
             if(!matches_diagnostic(plan))throw std::runtime_error("session changed before release");
             check_start_deadline(deadline_ns);
             mark_pending();marked=true;
@@ -160,7 +194,7 @@ Result Session::fire_diagnostic(const PreparedDiagnostic& plan,unsigned timeout,
             if(!same_session(plan.state,camera_->state()))throw std::runtime_error("session changed before release");
             check_start_deadline(deadline_ns);
         };
-        auto r=capture(*camera_,plan.count,budget,400ms,admit);
+        auto r=capture(*camera_,plan.count,budget,400ms,admit,!plan.production);
         log_.capture(device().id,r);
         if(r.ok || (marked&&!r.release_attempted)){
             clear_pending();uncertain_until_.reset();

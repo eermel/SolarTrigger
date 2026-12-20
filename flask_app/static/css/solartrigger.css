@@ -73,11 +73,16 @@ header {
   flex-shrink: 0;
 }
 .header-logo {
-  font-family: var(--mono);
-  font-size: 13px; letter-spacing: .15em;
-  color: var(--accent);
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
 }
-.header-logo span { color: var(--text-dim); font-size: 10px; }
+.header-logo img {
+  display: block;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
 #header-gps {
   display: flex;
   align-items: center;
@@ -1207,3 +1212,33 @@ header {
 #camera-characterization-select option.camera-new-option { color: var(--green); }
 #camera-add-log .camera-log-success { color: var(--green); }
 #camera-add-log .camera-log-error { color: var(--red); }
+
+/* Sony enrollment: compact read-only identity and a single operator action. */
+#sony-discovery-results, #sony-registered-list { display: grid; gap: 8px; }
+#sony-discovery-results:not(:empty), #sony-registered-list:not(:empty) { margin-top: 8px; }
+#sony-registration-form { display: grid; gap: 10px; margin-top: 12px; }
+#sony-registration-form .field input { padding: 7px 10px; }
+.sony-identity-grid, .sony-credential-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
+.sony-identity-grid output { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+.sony-registration-help, #sony-registration-status, #sony-registered-list { font-size: 12px; line-height: 1.4; }
+.sony-registration-actions { display: flex; gap: 8px; }
+#sony-wifi-registration .sony-secondary { background: var(--bg3); color: var(--text); border: 1px solid var(--border); }
+#sony-wifi-registration .sony-secondary.selected { border-color: var(--blue); }
+#sony-registration-status:not(:empty) { margin-top: 8px; }
+#sony-registration-status[data-kind="error"] { color: var(--red); }
+#sony-registration-status[data-kind="success"] { color: var(--green); }
+@media (max-width: 420px) { .sony-credential-grid { grid-template-columns: 1fr; } }
+
+/* Registered Sony cameras: compact dark card, matching the approved mockup. */
+.sony-registered-heading { margin-top: 16px; font-size: 11px; letter-spacing: .06em; color: #a4afbf; }
+.sony-registered-card { display: flex; align-items: center; gap: 12px; background: #141923; border: 1px solid #354050; border-radius: 12px; padding: 12px; min-width: 0; }
+.sony-registered-icon { width: 26px; height: 26px; flex: 0 0 26px; color: #c8d8e8; }
+.sony-registered-details { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.sony-registered-name { color: #e8edf5; font-size: 14px; overflow-wrap: anywhere; }
+.sony-registered-mac { color: #a4afbf; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.sony-registered-state { color: var(--green); font-size: 11px; }
+.sony-delete-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid #ef4444; color: #ef4444; background: transparent; border-radius: 8px; padding: 8px 10px; font: 13px var(--sans); cursor: pointer; flex: 0 0 auto; }
+.sony-delete-button svg { width: 16px; height: 16px; }
+.sony-delete-button:hover:not(:disabled) { background: rgba(239,68,68,.10); }
+.sony-delete-button:focus-visible { outline: 2px solid #ef4444; outline-offset: 2px; }
+.sony-delete-button:disabled { opacity: .5; cursor: default; }

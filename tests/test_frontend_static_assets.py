@@ -129,6 +129,6 @@ def test_deploy_script_syncs_frontend_static_assets():
 
 
 def test_raw_index_contains_no_jinja_expressions():
-    # La route "/" sert index.html avec send_from_directory(), pas render_template().
+    # La route "/" ajoute les versions aux URLs statiques, sans moteur Jinja.
     assert "{{" not in HTML
     assert "{%" not in HTML

@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from statistics import median
 from typing import Any, List, Optional
 
@@ -611,7 +611,9 @@ class CameraService:
             except Exception:
                 battery = None
 
+        storage_info = read_camera_storage(self.camera)
         return {
+            "observed_at_utc": datetime.now(timezone.utc).isoformat(),
             "plugin": getattr(self.plugin, "name", None),
             "model": self.model or get_camera_model(self.camera),
             "battery": battery,
@@ -626,7 +628,7 @@ class CameraService:
             # Preserve the historical capture-target field while exposing
             # real media capacity/free-space as a separate structured snapshot.
             "storage": state.get("capture_target"),
-            "storage_info": read_camera_storage(self.camera),
+            "storage_info": storage_info,
         }
 
     def sync_datetime(self, ref):

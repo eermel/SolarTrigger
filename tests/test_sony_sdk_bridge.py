@@ -197,3 +197,54 @@ def test_killed_camera_during_capture_does_not_stop_others_or_replay(registry, t
                 reopened.capture(9)
             assert reopened.call("status")["captures"] == 0
         assert marker.exists()
+
+
+def test_registration_recovers_after_two_empty_discoveries(registry, monkeypatch):
+    monkeypatch.setenv('SOLARTRIGGER_MOCK_DISCOVERY_MISSES', '2')
+    record = registry.register(MACS[0], 'Recovered', USER, PASSWORD)
+    assert record['registered'] and record['mac_address'] == MACS[0]
+    assert registry.list() == [record]
+
+
+def test_registration_stops_after_bounded_discovery_misses(registry, monkeypatch):
+    monkeypatch.setenv('SOLARTRIGGER_MOCK_DISCOVERY_MISSES', '4')
+    with pytest.raises(SonyBridgeError, match='DEVICE_NOT_FOUND'):
+        registry.register(MACS[0], 'Absent', USER, PASSWORD)
+    assert registry.list() == []
+
+
+def test_registration_never_substitutes_another_camera(registry):
+    with pytest.raises(SonyBridgeError, match='DEVICE_NOT_FOUND'):
+        registry.register('02:00:00:00:00:99', 'Absent', USER, PASSWORD)
+    assert registry.list() == []
+
+
+def test_wrong_credentials_after_rediscovery_are_not_persisted(registry, monkeypatch):
+    monkeypatch.setenv('SOLARTRIGGER_MOCK_DISCOVERY_MISSES', '1')
+    with pytest.raises(SonyBridgeError, match='CONNECTION_FAILED'):
+        registry.register(MACS[0], 'Wrong', USER, 'wrong-password')
+    assert registry.list() == []
+
+
+def test_idle_health_refreshes_missing_discovery_address(mock_factory, monkeypatch):
+    monkeypatch.setenv('SOLARTRIGGER_MOCK_FIRST_IP_UNKNOWN', '1')
+    with mock_factory() as client:
+        result = client.register(MACS[0], USER, PASSWORD)
+        assert result['device']['ip_address'] is None
+        health = client.call('health')
+        assert health['ip_address'] == '192.0.2.1'
+        assert health['session']['connected'] and health['idle']
+
+
+def test_health_invalidates_old_ip_and_rechecks_after_reconnect(mock_factory, monkeypatch):
+    monkeypatch.setenv('SOLARTRIGGER_MOCK_RECONNECT_NEW_IP', '1')
+    with mock_factory() as client:
+        client.register(MACS[0], USER, PASSWORD)
+        assert client.call('health')['ip_address'] == '192.0.2.1'
+        changed = client.call('health')
+        assert changed['ip_address'] is None
+        assert changed['session']['blocked'] is True
+        client.call('recover_auto')
+        recovered = client.call('health')
+        assert recovered['ip_address'] == '192.0.2.101'
+        assert recovered['properties_ready'] and recovered['idle']

@@ -795,6 +795,10 @@ def _manufacturer(model: str | None) -> str | None:
 
 
 def _label_base(entry: Mapping[str, Any]) -> str:
+    if entry.get("backend") == "sony_sdk":
+        label = _text(entry.get("alias")) or _text(entry.get("model")) or "Sony"
+        mac = _text(entry.get("mac_address")) or "Unknown MAC"
+        return f"{label} · Wi-Fi · {mac}"
     alias = _text(entry.get("alias"))
     if alias:
         return alias
