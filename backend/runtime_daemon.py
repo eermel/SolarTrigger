@@ -243,6 +243,9 @@ class RuntimeController:
             log_fn=self._runtime_log,
             ipc_server_factory=ipc_factory,
         )
+        from backend.sony_characterization_job import SonyCharacterizationJob
+        self.sony_characterization = SonyCharacterizationJob(self.camera_runtime)
+        self.sony_characterization.set_notify_fn(lambda: self._runtime_emit('sony_characterization_changed', {}))
         self._failure_audio_lock = threading.Lock()
         self.trigger = TriggerService(
             self.state,
@@ -659,6 +662,32 @@ class RuntimeController:
                 force=force,
             )
 
+        if operation.startswith('camera.sony_characterization.'):
+            action = operation.rsplit('.', 1)[-1]
+            job = self.sony_characterization
+            if action == 'status' and not payload:
+                return {**job.snapshot(), 'candidates': self.camera_runtime.sony_characterization_candidates()}
+            if action == 'start' and set(payload) == {'locator', 'replace_existing'}:
+                if not isinstance(payload['locator'], str) or type(payload['replace_existing']) is not bool:
+                    raise ValueError('Invalid characterization request')
+                def start():
+                    from backend.system_maintenance import maintenance_helper_running
+                    if maintenance_helper_running():
+                        raise RuntimeError('System maintenance active')
+                    job.start(payload['locator'], replace_existing=payload['replace_existing'])
+                self.trigger.run_camera_diagnostic(start)
+                return {'status': 'started'}
+            if action == 'answer' and set(payload) == {'question_id', 'answer'}:
+                job.respond(payload['question_id'], payload['answer'])
+                return {'status': 'accepted'}
+            if action == 'cancel' and set(payload) == {'job_id'}:
+                with job.condition:
+                    if not job.running or job.job_id != payload['job_id']:
+                        raise ValueError('Stale characterization job')
+                    job.cancel()
+                return {'status': 'cancelling'}
+            raise ValueError('Invalid characterization operation')
+
         if operation in {"sony.list", "sony.status", "sony.discover", "sony.register", "sony.delete"}:
             from backend.sony_registry_operations import operate
             from backend.sony_camera_registry import SonyRegistryError
@@ -666,7 +695,7 @@ class RuntimeController:
             from backend.runtime_interlock import TriggerActiveError
             try:
                 return operate(operation.split(".", 1)[1], payload,
-                               trigger_busy=self.trigger.any_active_or_starting,
+                               trigger_busy=lambda: (self.trigger.any_active_or_starting() or self.camera_runtime.sony_characterization_running()),
                                config_loader=load_rig_configuration, runtime=self.camera_runtime)
             except (SonyRegistryError, SonyBridgeError, TriggerActiveError):
                 raise
@@ -717,6 +746,8 @@ class RuntimeController:
             kwargs = payload.get("kwargs") or {}
             if not isinstance(args, list) or not isinstance(kwargs, dict):
                 raise ValueError("invalid camera worker arguments")
+            if method in {'test_photo_fast', 'sync_datetime', 'preflight'}:
+                return self.camera_runtime.run_portal_camera_mutation(lambda: getattr(worker, method)(*args, **kwargs))
             return getattr(worker, method)(*args, **kwargs)
 
         if operation == "camera.policy_config":
@@ -848,6 +879,9 @@ class RuntimeController:
 
             # CameraWorkerRuntime.shutdown() is itself retryable and preserves
             # references to any child which survives bounded termination.
+            characterization = getattr(self, "sony_characterization", None)
+            if characterization is not None:
+                characterization.shutdown()
             self.camera_runtime.shutdown()
             self._shutdown = True
 

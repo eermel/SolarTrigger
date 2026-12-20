@@ -93,21 +93,62 @@ def characterize(client, record, cells, *, repeats=3):
         if aperture and aperture not in props.get('FNumber', {}).get('choices', []):
             raise ValueError('Aperture not advertised by camera')
         resolved.append((actual, iso, aperture))
-    observations = []
-    for _ in range(repeats):
-        for shutter, iso, aperture in resolved:
-            start = time.monotonic_ns()
-            token = client.call('prepare_production', shutter, iso, aperture, timeout_s=30)
-            prepared = time.monotonic_ns()
-            if not isinstance(token, dict) or type(token.get('token')) is not int or token['token'] <= 0:
-                raise SonyBridgeError('INVALID_PREPARATION_RESPONSE')
-            # Diagnostic characterization window, not a scheduler deadline.
-            result = client.call('fire_production', token['token'], 30, prepared + 5_000_000_000, timeout_s=max(45, 2 * exposure_seconds(shutter) + 25))
-            ended = time.monotonic_ns()
-            confirmed = _confirmed_result(result)
-            observations.append(dict(shutter=shutter, iso=iso, aperture=aperture,
-                prepare_ms=(prepared-start)/1e6, photo_ms=(ended-prepared)/1e6, **confirmed))
+    observations = [measure_cell(client, shutter, iso, aperture)
+                    for _ in range(repeats) for shutter, iso, aperture in resolved]
     return make_candidate(mac, record['model'], observations)
+
+
+def measure_cell(client, shutter, iso, aperture, *, expected_session=None):
+    """One confirmed native sample; the caller owns the exclusive session."""
+    _cell(shutter, iso, aperture)
+    start = time.monotonic_ns()
+    token = client.call('prepare_production', shutter, iso, aperture, timeout_s=30)
+    prepared = time.monotonic_ns()
+    if not isinstance(token, dict) or type(token.get('token')) is not int or token['token'] <= 0:
+        raise SonyBridgeError('INVALID_PREPARATION_RESPONSE')
+    if expected_session is not None and any(token.get(k) != expected_session[k]
+                                            for k in ('generation', 'faults', 'captures')):
+        client.call('discard_production', token['token'], timeout_s=5)
+        raise SonyBridgeError('STALE_PREPARATION')
+    result = client.call('fire_production', token['token'], 30, prepared + 5_000_000_000,
+                         timeout_s=max(45, 2 * exposure_seconds(shutter) + 25))
+    ended = time.monotonic_ns()
+    confirmed = _confirmed_result(result)
+    return dict(shutter=shutter, iso=iso, aperture=aperture,
+                prepare_ms=(prepared-start)/1e6, photo_ms=(ended-prepared)/1e6, **confirmed)
+
+
+def advertised_characterization_plan(raw):
+    """Only advertised finite shutter choices, at ISO100 and fixed aperture.
+
+    This is a conservative single-exposure characterization, not proof of
+    other ISO/aperture combinations or native bracketing support.
+    """
+    names = {'ShutterSpeed', 'IsoSensitivity', 'FNumber', 'DriveMode', 'FileType',
+             'ShutterType', 'ExposureProgramMode', 'FocusMode', 'StillImageStoreDestination'}
+    if not isinstance(raw, list):
+        raise ValueError('Invalid SDK properties')
+    capabilities = {p['name']: {k: p[k] for k in ('readable', 'writable', 'value', 'choices') if k in p}
+                    for p in raw if isinstance(p, dict) and p.get('name') in names}
+    iso = capabilities.get('IsoSensitivity', {})
+    shutter = capabilities.get('ShutterSpeed', {})
+    if iso.get('readable') is not True or iso.get('writable') is not True or 100 not in iso.get('choices', []):
+        raise ValueError('ISO 100 is not advertised as writable')
+    if shutter.get('readable') is not True or shutter.get('writable') is not True:
+        raise ValueError('Shutter speed is not advertised as writable')
+    codes = {}
+    for code in shutter.get('choices', []):
+        try:
+            seconds = exposure_seconds(code)
+        except ValueError:
+            continue
+        if seconds <= 30:
+            fraction = Fraction(code >> 16, code & 65535)
+            codes[fraction] = min(code, codes.get(fraction, code))
+    if not codes or len(codes) * 3 > 500:
+        raise ValueError('Unsupported number of finite shutter choices')
+    return {'cells': [(codes[s], 100, 0) for s in sorted(codes)],
+            'capabilities': capabilities, 'repeats': 3}
 
 
 def make_candidate(mac, model, observations):

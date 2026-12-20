@@ -180,7 +180,9 @@ class RuntimeClient:
 
         # A diagnostic shutter command must not be sent again even with the
         # same request id: a restarted runtime has lost its in-memory cache.
-        replay_safe = operation != "camera.sony_test_photo"
+        replay_safe = (operation != "camera.sony_test_photo" and operation not in {
+            'camera.sony_characterization.start', 'camera.sony_characterization.answer',
+            'camera.sony_characterization.cancel'})
         for attempt in range(2 if replay_safe else 1):
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.settimeout(effective_timeout)

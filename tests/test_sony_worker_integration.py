@@ -337,3 +337,28 @@ def test_runtime_timestamp_survives_worker_busy(registry):
         assert not stale["diagnostic_ready"] and not stale["connected"]
     finally:
         runtime.shutdown()
+
+
+def test_autonomous_characterization_real_process_and_mock_bridge(registry, tmp_path):
+    from backend.sony_characterization_job import SonyCharacterizationJob
+    from backend.sony_wifi_profile import load_candidate
+    profile = register(registry, MACS[0])
+    runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None)
+    job = SonyCharacterizationJob(runtime, directory=tmp_path / 'profiles')
+    try:
+        runtime.reconcile(config([profile]))
+        worker = runtime.get_for_rig(1)
+        until(lambda: ready(worker))
+        locator = 'sony:' + MACS[0]
+        job.start(locator)
+        until(lambda: job.snapshot()['question'] is not None)
+        job.respond(job.snapshot()['question']['id'], True)
+        until(lambda: not job.running, timeout=60)
+        assert job.snapshot()['result']['status'] == 'CANDIDATE', job.snapshot()
+        candidate = load_candidate(MACS[0], profile['model'], tmp_path / 'profiles')
+        assert len(candidate['observations']) >= 3
+        assert worker.read_info()['production_ready'] is False
+        assert worker.read_info()['sony']['session']['captures'] == len(candidate['observations'])
+    finally:
+        job.shutdown()
+        runtime.shutdown()

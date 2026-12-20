@@ -41,6 +41,14 @@ def register_system_maintenance_routes(
 
     def start_job(kind, cmd):
         def admit():
+            from backend.camera_characterization_routes import remote_sony_characterization_status
+            from backend.runtime_rpc import RuntimeRpcError
+            try:
+                status = remote_sony_characterization_status()
+            except RuntimeRpcError as exc:
+                raise RuntimeError('Runtime characterization status unavailable') from exc
+            if status is not None and status.get('running'):
+                raise RuntimeError('Sony Wi-Fi characterization is running')
             if maintenance_helper_running():
                 raise RuntimeError("Maintenance helper is already running")
             return JOB.start(kind, cmd)

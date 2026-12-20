@@ -2398,6 +2398,7 @@ async function startCameraCharacterization() {
   }
   cameraCharacterizationStarting = false;
   cameraCharacterizationStartingMessage = '';
+  await pollCameraCharacterization();
 }
 
 async function cancelCameraQualification() {
@@ -2503,6 +2504,9 @@ async function playSound(filename) {
 // SOCKETIO
 // ════════════════════════════════════════════════════════════════
 const socket = io({ transports: ['websocket'] });
+
+// Runtime events are invalidations only; the portal fetches authoritative state.
+socket.on('sony_characterization_changed', () => { void pollCameraCharacterization(); });
 
 socket.on('camera_characterization_status', status => {
   if (status && typeof status === 'object') {
@@ -7790,6 +7794,7 @@ async function startCameraRecharacterization() {
     cameraCharacterizationStarting = false;
     cameraCharacterizationStartingMessage = '';
     flash('Camera re-characterization started', 'green');
+    await pollCameraCharacterization();
   } catch (error) {
     cameraCharacterizationStarting = false;
     cameraCharacterizationStartingMessage = '';

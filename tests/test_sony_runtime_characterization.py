@@ -1,0 +1,161 @@
+"""Autonomous Sony characterization: mock SDK and runtime ownership boundaries."""
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
+import threading
+import time
+
+import pytest
+from backend.camera_worker_runtime import CameraWorkerRuntime
+from backend.sony_camera_registry import SonyCameraRegistry
+from backend.sony_characterization_job import SonyCharacterizationJob
+from backend.sony_sdk_client import SonySdkClient, SonyBridgeError
+from backend.sony_session_supervisor import SonySessionSupervisor
+from backend.sony_wifi_profile import advertised_characterization_plan, load_candidate, make_candidate, save_candidate
+
+MAC = '02:00:00:00:00:01'
+BINARY = Path(__file__).resolve().parents[1] / 'native/sony_sdk/build-mock/sony-sdk-bridge'
+
+
+def test_plan_rejects_non_writable_iso():
+    with pytest.raises(ValueError, match='ISO 100'):
+        advertised_characterization_plan([{'name':'IsoSensitivity', 'readable':True, 'writable':False, 'choices':[100]}])
+
+
+def test_native_plan_and_sample_no_replay_after_changed_identity(tmp_path, monkeypatch):
+    if not BINARY.is_file():
+        pytest.skip('Build mock bridge first')
+    monkeypatch.setenv('HOME', str(tmp_path))
+    registry = SonyCameraRegistry(tmp_path / 'registry', partial(SonySdkClient, BINARY, allow_mock=True))
+    registry.register(MAC, 'test-camera', 'test-user', 'test-password')
+    owner = SonySessionSupervisor(registry, MAC)
+    try:
+        owner.tick()
+        plan = owner.characterization_plan()
+        assert len(plan['cells']) > 0
+        cell = plan['cells'][0]
+        identity = plan['identity']
+        measured = owner.characterization_sample(cell, identity)
+        assert measured['sample']['iso'] == 100
+        assert measured['identity']['captures'] == identity['captures'] + 1
+        with pytest.raises(SonyBridgeError, match='STALE_PREPARATION'):
+            owner.characterization_sample(cell, identity)
+        assert owner.snapshot()['session']['captures'] == 1
+    finally:
+        owner.stop()
+
+
+class FakeWorker:
+    generation = 1
+    def __init__(self):
+        self.release = threading.Event()
+        self.entered = threading.Event()
+        self.info = {'model':'TEST', 'diagnostic_ready':True, 'sony':{'mac_address':MAC}}
+    def sony_status(self):
+        return self.info
+    def sony_characterization_plan(self):
+        return {'cells': [(65536+125,100,0)], 'repeats':3, 'identity':{'captures':0}, 'capabilities':{}}
+    def sony_characterization_sample(self, cell, identity, *, generation):
+        assert generation == self.generation
+        self.entered.set()
+        assert self.release.wait(5)
+        return {'identity': {'captures': identity['captures']+1}, 'sample':{
+            'shutter':cell[0], 'iso':cell[1], 'aperture':cell[2], 'prepare_ms':20,
+            'photo_ms':30, 'ready_ms':25, 'first_ms':10, 'last_ms':10, 'command_ms':5, 'events_ms':[10]}}
+
+
+def setup_job(tmp_path):
+    runtime = CameraWorkerRuntime()
+    worker = FakeWorker()
+    runtime._registry[1] = worker
+    runtime._camera_entries[1] = {'device_id':'sony:'+MAC, 'backend':'sony_sdk', 'transport':'wifi', 'mac_address':MAC, 'model':'TEST'}
+    return runtime, worker, SonyCharacterizationJob(runtime, directory=tmp_path)
+
+
+def wait_question(job):
+    end = time.monotonic()+3
+    while time.monotonic()<end:
+        question = job.snapshot()['question']
+        if question:
+            return question['id']
+        time.sleep(.01)
+    raise AssertionError(job.snapshot())
+
+
+def test_runtime_reservation_cancel_keeps_old_candidate(tmp_path):
+    runtime, worker, job = setup_job(tmp_path)
+    sample = {'shutter':65536+125,'iso':100,'aperture':0,'prepare_ms':20,
+              'photo_ms':30,'ready_ms':25,'first_ms':10,'last_ms':10,'command_ms':5,'events_ms':[10]}
+    previous = make_candidate(MAC, 'TEST', [sample]*3)
+    target = save_candidate(previous, tmp_path)
+    previous_bytes = target.read_bytes()
+    worker.info['sony']['characterization'] = {'qualification':'CANDIDATE'}
+    job.start('sony:'+MAC, replace_existing=True)
+    job.respond(wait_question(job), True)
+    assert worker.entered.wait(3)
+    assert runtime.sony_characterization_running()
+    with pytest.raises(RuntimeError, match='SONY_CHARACTERIZATION_ACTIVE'):
+        runtime.release_idle_workers()
+    with pytest.raises(RuntimeError, match='SONY_CHARACTERIZATION_ACTIVE'):
+        runtime.open_ipc_session()
+    with pytest.raises(RuntimeError, match='SONY_CHARACTERIZATION_ACTIVE'):
+        runtime.run_portal_camera_mutation(lambda: pytest.fail('must not execute'))
+    job.cancel()
+    assert runtime.sony_characterization_running()
+    worker.release.set()
+    job._thread.join(5)
+    assert job.snapshot()['result']['status']=='CANCELLED'
+    assert not runtime.sony_characterization_running()
+    assert target.read_bytes() == previous_bytes
+
+
+def test_confirmed_samples_publish_candidate_only(tmp_path):
+    runtime, worker, job = setup_job(tmp_path)
+    worker.release.set()
+    job.start('sony:'+MAC)
+    job.respond(wait_question(job), True)
+    job._thread.join(5)
+    assert job.snapshot()['result']['status']=='CANDIDATE'
+    assert job.snapshot()['result']['production_ready'] is False
+    candidate = load_candidate(MAC, 'TEST', tmp_path)
+    assert len(candidate['observations'])==3
+    assert not runtime.sony_characterization_running()
+
+
+def test_trigger_start_emergency_and_diagnostic_refuse_reserved_camera(tmp_path):
+    from backend.trigger_service import TriggerService, TriggerValidationError
+    runtime, worker, job = setup_job(tmp_path)
+    trigger = TriggerService.__new__(TriggerService)
+    trigger.camera_runtime = runtime
+    trigger._lock = threading.RLock()
+    job.start('sony:'+MAC)
+    try:
+        for callback in (trigger.start, trigger.start_totality_only,
+                         lambda: trigger.run_camera_diagnostic(lambda: pytest.fail('must not capture'))):
+            with pytest.raises(TriggerValidationError, match='characterization is active'):
+                callback()
+    finally:
+        job.shutdown(timeout=5)
+
+
+def test_http_sony_characterization_uses_remote_not_usb(monkeypatch):
+    from flask import Flask
+    from backend import camera_characterization_routes as routes
+    calls = []
+    monkeypatch.setattr(routes, 'runtime_client_enabled', lambda: True)
+    monkeypatch.setattr(routes, 'get_cached_inventory', lambda: {'camera': []})
+    def rpc(action, payload=None):
+        calls.append((action,payload))
+        if action == 'status':
+            return {'running':False, 'job_id':None, 'candidates':[
+                {'transport_locator':'sony:'+MAC,'characterized':False}]}
+        return {'status':'started'}
+    monkeypatch.setattr(routes, 'sony_characterization_rpc', rpc)
+    monkeypatch.setattr(routes, 'get_camera_worker_runtime', lambda: pytest.fail('USB runtime must not be used'))
+    app = Flask(__name__)
+    routes.register_characterization_routes(app, lambda: {})
+    with app.test_client() as client:
+        assert client.get('/api/camera-characterization').json['qualification_candidates'][0]['transport_locator']=='sony:'+MAC
+        response = client.post('/api/camera-characterization/start', json={'locator':'sony:'+MAC})
+        assert response.status_code == 202
+        assert calls[-1] == ('start',{'locator':'sony:'+MAC,'replace_existing':False})

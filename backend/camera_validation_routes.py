@@ -14,6 +14,18 @@ from backend.camera_validation import (
 )
 from backend.device_inventory import get_cached_inventory, reclassify_cached_cameras
 from backend.runtime_interlock import TriggerActiveError, start_maintenance_if_trigger_idle
+from backend.camera_characterization_routes import remote_sony_characterization_status
+from backend.runtime_rpc import RuntimeRpcError
+
+
+def _guard_sony_characterization():
+    try:
+        status = remote_sony_characterization_status()
+    except RuntimeRpcError as exc:
+        raise CameraValidationError('Runtime characterization status unavailable') from exc
+    if status is not None and status.get('running'):
+        raise CameraValidationError('Sony Wi-Fi characterization is running')
+
 
 
 def _trigger_is_running(snapshot) -> bool:
@@ -95,7 +107,7 @@ def register_camera_validation_routes(app, trigger_snapshot, root=ROOT, emit_fn=
         try:
             prepared = start_maintenance_if_trigger_idle(
                 lambda: _trigger_is_running(trigger_snapshot),
-                lambda: JOB.prepare(matches[0], root),
+                lambda: (_guard_sony_characterization(), JOB.prepare(matches[0], root))[1],
             )
         except TriggerActiveError:
             return jsonify(error="Trigger is running"), 409
@@ -125,7 +137,7 @@ def register_camera_validation_routes(app, trigger_snapshot, root=ROOT, emit_fn=
         try:
             start_maintenance_if_trigger_idle(
                 lambda: _trigger_is_running(trigger_snapshot),
-                lambda: JOB.start(token, root),
+                lambda: (_guard_sony_characterization(), JOB.start(token, root))[1],
             )
         except TriggerActiveError:
             return jsonify(error="Trigger is running"), 409

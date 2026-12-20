@@ -100,6 +100,69 @@ class CameraWorkerRuntime:
         self._camera_entries: dict[int, dict] = {}
         self._config: dict | None = None
         self._lock = threading.RLock()
+        self._sony_characterization_owner = None
+
+    def _guard_characterization_locked(self):
+        if self._sony_characterization_owner is not None:
+            raise RuntimeError('SONY_CHARACTERIZATION_ACTIVE')
+
+    def sony_characterization_running(self):
+        with self._lock:
+            return self._sony_characterization_owner is not None
+
+    def sony_characterization_candidates(self):
+        with self._lock:
+            candidates = []
+            if self._sony_characterization_owner is not None:
+                return candidates
+            for rig_id, entry in self._camera_entries.items():
+                if not is_sony_sdk(entry):
+                    continue
+                worker = self._registry.get(rig_id)
+                if worker is None:
+                    continue
+                try:
+                    info = worker.sony_status()
+                except Exception:
+                    continue
+                mac = sony_binding_mac(entry)
+                sony = info.get('sony') or {}
+                if (info.get('diagnostic_ready') is not True or sony.get('mac_address') != mac
+                        or info.get('model') != entry.get('model')):
+                    continue
+                characterized = bool(sony.get('characterization'))
+                candidates.append({'transport_locator': 'sony:' + mac, 'mac_address': mac,
+                    'rig_id': rig_id, 'model': entry['model'], 'backend': 'sony_sdk',
+                    'transport': 'wifi', 'display_label': entry['model'] + ' · Wi-Fi · RIG ' + str(rig_id),
+                    'present': True, 'characterized': characterized, 'pilotable': False})
+            return candidates
+
+    def reserve_sony_characterization(self, locator, *, replace_existing):
+        """Called under Trigger admission, before the autonomous job starts."""
+        with self._lock:
+            self._guard_characterization_locked()
+            if self._guard_ipc_shutdown_locked() is not None or self._ipc_session_ids:
+                raise RuntimeError('CAMERA_IPC_ACTIVE')
+            matches = [c for c in self.sony_characterization_candidates()
+                       if c['transport_locator'] == locator and c['characterized'] == replace_existing]
+            if len(matches) != 1:
+                raise ValueError('Sony Wi-Fi camera unavailable or wrong characterization mode')
+            entry = matches[0]
+            worker = self._registry[entry['rig_id']]
+            owner = object()
+            self._sony_characterization_owner = owner
+            return owner, entry, worker
+
+    def release_sony_characterization(self, owner):
+        with self._lock:
+            if self._sony_characterization_owner is not owner:
+                raise RuntimeError('Invalid characterization reservation')
+            self._sony_characterization_owner = None
+
+    def run_portal_camera_mutation(self, callback):
+        with self._lock:
+            self._guard_characterization_locked()
+            return callback()
 
     @staticmethod
     def _eligible_camera_entries(config: dict) -> dict[int, dict]:
@@ -176,6 +239,7 @@ class CameraWorkerRuntime:
         desired = set(desired_entries)
 
         with self._lock:
+            self._guard_characterization_locked()
             self._guard_ipc_shutdown_locked()
             leased_rigs: set[int] = set()
             for scope in self._ipc_session_rigs.values():
@@ -293,6 +357,7 @@ class CameraWorkerRuntime:
         from backend.sony_camera_registry import SonyRegistryError
 
         with self._lock:
+            self._guard_characterization_locked()
             server = self._guard_ipc_shutdown_locked()
             if self._ipc_session_ids or self._ipc_closing_session_ids or server is not None:
                 raise SonyRegistryError("CAMERA_BUSY")
@@ -315,6 +380,7 @@ class CameraWorkerRuntime:
         from backend.sony_camera_registry import SonyCameraRegistry, SonyRegistryError
 
         with self._lock:
+            self._guard_characterization_locked()
             entries = [entry for entry in self._eligible_camera_entries(config).values()
                        if is_sony_sdk(entry)]
             if entries:
@@ -361,6 +427,7 @@ class CameraWorkerRuntime:
         if not self._lock.acquire(blocking=False):
             raise BusyDeviceError("Camera runtime is busy")
         try:
+            self._guard_characterization_locked()
             if self._ipc_session_ids or self._ipc_closing_session_ids:
                 raise TriggerActiveError("Trigger or validation owns the camera runtime")
             self._guard_ipc_shutdown_locked()
@@ -464,6 +531,7 @@ class CameraWorkerRuntime:
         """
 
         with self._lock:
+            self._guard_characterization_locked()
             server = self._guard_ipc_shutdown_locked()
             available = set(self._registry)
             if not available:
@@ -660,6 +728,7 @@ class CameraWorkerRuntime:
         """
 
         with self._lock:
+            self._guard_characterization_locked()
             server = self._guard_ipc_shutdown_locked()
             if self._ipc_session_ids or self._ipc_closing_session_ids:
                 raise RuntimeError(
@@ -714,6 +783,7 @@ class CameraWorkerRuntime:
         """
 
         with self._lock:
+            self._guard_characterization_locked()
             server = self._refresh_stopped_ipc_server_locked()
             workers = dict(self._registry)
 

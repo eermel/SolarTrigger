@@ -271,6 +271,63 @@ class SonySessionSupervisor:
         finally:
             self._op_lock.release()
 
+    def _characterization_identity(self):
+        view = self.snapshot()
+        if (self._client is None or view['state'] != 'READY' or view['information_stale']
+                or view['mac_address'] != self.mac):
+            raise SonyBridgeError('CAMERA_NOT_READY')
+        return {'connection_epoch': view['connection_epoch'],
+                **{key: view['session'][key] for key in _SESSION_COUNTS}}
+
+    def characterization_plan(self):
+        from backend.sony_wifi_profile import advertised_characterization_plan
+        if self._stop.is_set() or not self._op_lock.acquire(timeout=2):
+            raise SonyBridgeError('SUPERVISOR_BUSY')
+        try:
+            if self._client is None or self._stop.is_set():
+                raise SonyBridgeError('CAMERA_NOT_READY')
+            self._observe()
+            identity = self._characterization_identity()
+            plan = advertised_characterization_plan(self._client.call('properties', timeout_s=10))
+            self._observe()
+            if self._characterization_identity() != identity:
+                raise SonyBridgeError('STALE_PREPARATION')
+            return {**plan, 'identity': identity}
+        except SonyBridgeError as exc:
+            if exc.code in _TRANSPORT:
+                self._lost_transport(exc.code)
+            raise
+        finally:
+            self._op_lock.release()
+
+    def characterization_sample(self, cell, identity):
+        from backend.sony_wifi_profile import measure_cell
+        if self._stop.is_set() or not self._op_lock.acquire(timeout=2):
+            raise SonyBridgeError('SUPERVISOR_BUSY')
+        try:
+            if self._client is None or self._stop.is_set():
+                raise SonyBridgeError('CAMERA_NOT_READY')
+            self._observe()
+            if self._characterization_identity() != identity:
+                raise SonyBridgeError('STALE_PREPARATION')
+            self._prepared = None
+            self._publish('CAPTURING', last_capture_outcome='IN_PROGRESS')
+            try:
+                sample = measure_cell(self._client, *cell, expected_session=identity)
+            except Exception as exc:
+                self._publish('VERIFYING', last_capture_outcome='UNCERTAIN', error='CHARACTERIZATION_SAMPLE_FAILED')
+                if isinstance(exc, SonyBridgeError) and exc.code in _TRANSPORT:
+                    self._lost_transport(exc.code)
+                raise
+            self._publish('VERIFYING', last_capture_outcome='EVENTS_OK')
+            self._observe()
+            next_identity = {**identity, 'captures': identity['captures'] + 1}
+            if self._characterization_identity() != next_identity:
+                raise SonyBridgeError('STALE_PREPARATION')
+            return {'sample': sample, 'identity': next_identity}
+        finally:
+            self._op_lock.release()
+
     def capture(self, count, *, timeout_s=3650, acquire_timeout_s=0.0):
         """Explicit diagnostic capture only; never enqueued or repeated."""
         if type(count) is not int or count not in (1, 3, 5, 9):

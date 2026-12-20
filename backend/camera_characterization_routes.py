@@ -4,6 +4,19 @@ from backend.camera_characterization import JOB
 from backend.camera_worker_runtime import get_camera_worker_runtime
 from backend.device_inventory import get_cached_inventory, reclassify_cached_cameras
 from backend.runtime_interlock import TriggerActiveError, start_maintenance_if_trigger_idle
+from backend.runtime_rpc import RuntimeClient, RuntimeRpcError, RuntimeOutcomeUnknownError, runtime_client_enabled
+from backend.sony_registry_operations import valid_browser_origin
+
+
+def sony_characterization_rpc(action, payload=None):
+    return RuntimeClient().call('camera.sony_characterization.' + action, payload or {}, timeout=15)
+
+
+def remote_sony_characterization_status():
+    if not runtime_client_enabled():
+        return None
+    return sony_characterization_rpc('status')
+
 
 
 def _trigger_running(snapshot) -> bool:
@@ -22,9 +35,11 @@ def _trigger_running(snapshot) -> bool:
 
 def register_characterization_routes(app, trigger_snapshot, emit_fn=None):
     reclassified_job_id = None
+    last_remote_job_id = None
+    visible_sony = False
 
     def status_snapshot():
-        nonlocal reclassified_job_id
+        nonlocal reclassified_job_id, last_remote_job_id, visible_sony
         snapshot = JOB.snapshot()
         reclassified_now = False
         result = snapshot.get("result")
@@ -60,6 +75,19 @@ def register_characterization_routes(app, trigger_snapshot, emit_fn=None):
             if entry.get("present")
         ]
         snapshot["inventory_reclassified"] = reclassified_now
+        remote = remote_sony_characterization_status()
+        if remote is not None:
+            candidates = remote.get('candidates', [])
+            if remote.get('job_id') and remote['job_id'] != last_remote_job_id:
+                last_remote_job_id = remote['job_id']
+                visible_sony = True
+            if snapshot.get('running'):
+                visible_sony = False
+            if remote.get('running') or visible_sony:
+                snapshot.update({key: remote.get(key) for key in ('running', 'job_id', 'logs', 'question', 'result')})
+            snapshot['qualification_candidates'].extend(candidates)
+            snapshot['candidates'].extend(c for c in candidates if not c['characterized'])
+            snapshot['recharacterization_candidates'].extend(c for c in candidates if c['characterized'])
         return snapshot
 
     def notify_status():
@@ -85,13 +113,43 @@ def register_characterization_routes(app, trigger_snapshot, emit_fn=None):
 
     @app.get("/api/camera-characterization")
     def characterization_status():
-        return jsonify(status_snapshot())
+        try:
+            return jsonify(status_snapshot())
+        except RuntimeRpcError:
+            return jsonify(error='Runtime characterization status unavailable'), 503
+
+    def sony_request(action, payload):
+        if not valid_browser_origin(request.headers.get('Origin'), request.host_url,
+                remote_addr=request.remote_addr, forwarded_proto=request.headers.get('X-Forwarded-Proto'),
+                fetch_site=request.headers.get('Sec-Fetch-Site')):
+            return jsonify(error='Cross-origin request rejected'), 403
+        try:
+            return jsonify(sony_characterization_rpc(action, payload)), 202 if action == 'start' else 200
+        except RuntimeOutcomeUnknownError:
+            return jsonify(error='RPC_OUTCOME_UNKNOWN: check characterization status; do not retry'), 503
+        except RuntimeRpcError as exc:
+            return jsonify(error=getattr(exc, 'code', None) or 'Sony characterization request rejected'), 409
+
+    def start_sony(payload, replace):
+        from backend.camera_validation import JOB as VALIDATION_JOB
+        from backend.system_maintenance import JOB as SYSTEM_JOB, maintenance_helper_running
+        def admit():
+            if JOB.running or VALIDATION_JOB.running or SYSTEM_JOB.snapshot().get('running') or maintenance_helper_running():
+                return jsonify(error='Camera or system maintenance is running'), 409
+            return sony_request('start', {'locator': payload['locator'], 'replace_existing': replace})
+        try:
+            return start_maintenance_if_trigger_idle(lambda: _trigger_running(trigger_snapshot), admit)
+        except TriggerActiveError:
+            return jsonify(error='Trigger is running'), 409
+
 
     @app.post("/api/camera-characterization/start")
     def characterization_start():
         payload = request.get_json(silent=True) or {}
         if not isinstance(payload, dict) or not isinstance(payload.get("locator"), str):
             return jsonify(error="Camera locator is required"), 400
+        if runtime_client_enabled() and payload['locator'].startswith('sony:'):
+            return start_sony(payload, False)
         with JOB.lock:
             if JOB.running:
                 return jsonify(error="Characterization already running"), 409
@@ -124,6 +182,8 @@ def register_characterization_routes(app, trigger_snapshot, emit_fn=None):
         payload = request.get_json(silent=True) or {}
         if not isinstance(payload, dict) or not isinstance(payload.get("locator"), str):
             return jsonify(error="Camera locator is required"), 400
+        if runtime_client_enabled() and payload['locator'].startswith('sony:'):
+            return start_sony(payload, True)
         with JOB.lock:
             if JOB.running:
                 return jsonify(error="Characterization already running"), 409
@@ -156,12 +216,23 @@ def register_characterization_routes(app, trigger_snapshot, emit_fn=None):
         if not isinstance(data, dict):
             return jsonify(error="Invalid confirmation"), 400
         try:
+            remote = remote_sony_characterization_status()
+            if remote is not None and remote.get('running'):
+                return sony_request('answer', {'question_id': data.get('question_id'), 'answer': data.get('answer')})
             JOB.respond(data.get("question_id"), data.get("answer"))
+        except RuntimeRpcError:
+            return jsonify(error='Runtime unavailable'), 503
         except ValueError as exc:
             return jsonify(error=str(exc)), 409
         return jsonify(status="accepted")
 
     @app.post("/api/camera-characterization/cancel")
     def characterization_cancel():
+        try:
+            remote = remote_sony_characterization_status()
+            if remote is not None and remote.get('running'):
+                return sony_request('cancel', {'job_id': remote['job_id']})
+        except RuntimeRpcError:
+            return jsonify(error='Runtime unavailable'), 503
         JOB.cancel()
         return jsonify(status="cancelling")

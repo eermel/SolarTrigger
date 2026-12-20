@@ -806,6 +806,11 @@ class TriggerService:
                 or (proc is not None and proc.poll() is None)
             )
 
+    def _guard_camera_characterization(self):
+        running = getattr(getattr(self, 'camera_runtime', None), 'sony_characterization_running', None)
+        if callable(running) and running() is True:
+            raise TriggerValidationError('Sony Wi-Fi characterization is active', 'CAMERA_MAINTENANCE_ACTIVE')
+
     def run_camera_diagnostic(self, callback):
         """Exclude START (including autonomous recovery) throughout a diagnostic.
 
@@ -817,6 +822,7 @@ class TriggerService:
         if not self._lock.acquire(blocking=False):
             raise BusyDeviceError("Trigger admission is busy")
         try:
+            self._guard_camera_characterization()
             if self.any_active_or_starting():
                 raise TriggerActiveError("Trigger is running or starting")
             return callback()
@@ -1130,6 +1136,7 @@ class TriggerService:
             snapshot_id = run_id or uuid.uuid4().hex
 
         with self._lock:
+            self._guard_camera_characterization()
             proc = self._procs[rig_id]
             if (
                 self._starting_by_rig[rig_id]
@@ -2080,6 +2087,7 @@ class TriggerService:
             )
 
         with self._lock:
+            self._guard_camera_characterization()
             # A Popen-created child is published immediately for ownership
             # safety, but a RIG still in startup is not yet safe to preempt.
             if self._starting_by_rig[rig_id]:
@@ -2095,6 +2103,7 @@ class TriggerService:
             return "preempted"
 
         with self._lock:
+            self._guard_camera_characterization()
             if self._starting_by_rig[rig_id]:
                 return False
             self._starting_by_rig[rig_id] = True

@@ -955,6 +955,18 @@ class ProcessCameraWorker:
     def probe_info(self):
         return self._diagnostic_remote_call("probe_info")
 
+    def sony_characterization_plan(self):
+        return self._diagnostic_remote_call('sony_characterization_plan')
+
+    def sony_characterization_sample(self, cell, identity, *, generation):
+        if not self._lock.acquire(blocking=False):
+            raise BusyDeviceError('Camera worker busy')
+        try:
+            return self._remote_call('sony_characterization_sample', cell, identity,
+                                     _expected_generation=generation)
+        finally:
+            self._lock.release()
+
     def test_sony_photo(self, speed):
         if not is_sony_sdk(self._camera_entry):
             raise ValueError("Sony SDK camera required")

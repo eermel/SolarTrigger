@@ -192,6 +192,13 @@ def camera_operation_timeout_s(
         )
         return _capture_timeout(estimate, count, base)
 
+    if operation == 'sony_characterization_plan':
+        return max(base, 35.0)
+
+    if operation == 'sony_characterization_sample':
+        # Two health checks, bounded SET, FIRE and confirmation; watchdog only.
+        return max(base, 150.0)
+
     if operation == "test_sony_photo" and args:
         # Sony's atomic diagnostic includes a health query, preparation and
         # capture confirmation. Keep the parent and child watchdogs aligned.

@@ -128,6 +128,12 @@ class SonyWorkerService:
         finally:
             self.supervisor.discard_diagnostic(prepared)
 
+    def sony_characterization_plan(self):
+        return self.supervisor.characterization_plan()
+
+    def sony_characterization_sample(self, cell, identity):
+        return self.supervisor.characterization_sample(cell, identity)
+
     def _unqualified(self, *args, **kwargs):
         raise SonyBridgeError("SONY_WIFI_PROFILE_REQUIRED")
 
