@@ -117,7 +117,8 @@ def operate(operation, payload, *, trigger_busy, config_loader, runtime,
                     read = getattr(worker, 'sony_status', None) or worker.read_info
                     info = read()
                     if (info.get('sony') or {}).get('mac_address') == mac:
-                        view = info
+                        from backend.sony_camera_maintenance import decorate_info
+                        view = decorate_info(info, rig)
                         if trigger_busy():
                             view['diagnostic_ready'] = False
                 except Exception:

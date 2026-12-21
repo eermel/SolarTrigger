@@ -417,6 +417,12 @@ class CameraWorker:
             slowest_override_seconds=slowest_override_seconds,
         )
 
+    def sony_maintenance(self, action, argument):
+        if not is_sony_sdk(self._camera_entry):
+            raise ValueError('Sony SDK camera required')
+        return self._call('sony_maintenance', action, argument,
+                          priority=PRIORITY_DIAGNOSTIC, reject_if_busy=True)
+
     def sony_characterization_plan(self, focus_mode=None):
         if not is_sony_sdk(self._camera_entry):
             raise ValueError('Sony SDK camera required')

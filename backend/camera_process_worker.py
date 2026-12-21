@@ -989,6 +989,9 @@ class ProcessCameraWorker:
     def probe_info(self):
         return self._diagnostic_remote_call("probe_info")
 
+    def sony_maintenance(self, action, argument):
+        return self._diagnostic_remote_call('sony_maintenance', action, argument)
+
     def sony_characterization_plan(self, focus_mode=None):
         return self._diagnostic_remote_call('sony_characterization_plan', focus_mode)
 

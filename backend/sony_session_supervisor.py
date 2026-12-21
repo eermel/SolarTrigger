@@ -15,6 +15,7 @@ import threading
 import time
 
 from backend.lens_discovery import project_sony_lens
+from backend.sony_camera_maintenance import project_settings
 from backend.sony_camera_registry import SonyRegistryError
 from backend.sony_sdk_client import SonyBridgeError, normalize_mac
 
@@ -140,7 +141,9 @@ class SonySessionSupervisor:
                 self._prepared = None
         with self._view_lock:
             if clear:
-                self._view.update(session=None, properties_ready=False, idle=False, power=None, ip_address=None, lens=None)
+                self._view.update(session=None, properties_ready=False, idle=False, power=None, ip_address=None, lens=None, camera_settings=None)
+            if state != "READY":
+                self._view["camera_settings"] = None
             self._view.update(state=state, error=error, connection_epoch=self._epoch, **fields)
             if observed and state == "READY":
                 self._observed_mono = self._clock()
@@ -234,7 +237,7 @@ class SonySessionSupervisor:
         if not ready or not idle:
             self._publish("VERIFYING", error="CAMERA_NOT_READY", observed=True, **fields)
             return
-        self._publish("READY", observed=True, lens=project_sony_lens(raw.get("lens_properties")), **fields)
+        self._publish("READY", observed=True, lens=project_sony_lens(raw.get("lens_properties")), camera_settings=project_settings(raw.get("camera_settings")), **fields)
 
     def tick(self):
         """One idle poll; returns False if another operation owns this camera."""
@@ -311,6 +314,58 @@ class SonySessionSupervisor:
         if self._characterization_identity() != identity:
             raise SonyBridgeError('STALE_PREPARATION')
         return settings
+
+    def maintenance(self, action, argument):
+        """One exclusively owned settings/time command, never a capture."""
+        if self._stop.is_set() or not self._op_lock.acquire(timeout=2):
+            raise SonyBridgeError('SUPERVISOR_BUSY')
+        try:
+            if self._client is None or self._stop.is_set():
+                raise SonyBridgeError('CAMERA_NOT_READY')
+            self._observe()
+            identity = self._characterization_identity()
+            if self._prepared is not None:
+                raise SonyBridgeError('CAMERA_NOT_READY')
+            if action == 'apply':
+                self._initialize_eclipse_locked(argument)
+                return {'status': 'success', 'message': 'Eclipse settings verified'}
+            if action != 'sync':
+                raise ValueError('Invalid Sony maintenance action')
+            from datetime import timedelta
+            before = datetime.now(timezone.utc)
+            z = self._client.call('sync_camera_zone', argument['area'], int(argument['daylight']), timeout_s=45)
+            after = datetime.now(timezone.utc)
+            if isinstance(z, dict) and z.get('method') == 'clock_ack':
+                self._observe()
+                if self._characterization_identity() != identity:
+                    raise SonyBridgeError('STALE_PREPARATION')
+                return {'status': 'partial', 'datetime_synced': False, 'clock_acknowledged': True,
+                        'timezone_synced': False, 'gps_synced': False, 'gps_status': 'NOT_IMPLEMENTED',
+                        'message': 'Clock write acknowledged; time readback, timezone and GPS not verified'}
+            try:
+                if z['method'] != 'zone':
+                    raise ValueError
+                local = datetime.strptime(z['date'].split('.')[0], '%Y%m%dT%H%M%S').replace(tzinfo=timezone.utc)
+                actual = local - timedelta(minutes=argument['utc_offset_minutes'])
+                if (z['area'] != argument['area'] or z['daylight'] is not argument['daylight']
+                        or not before-timedelta(seconds=3) <= actual <= after+timedelta(seconds=3)):
+                    raise ValueError
+            except (AttributeError, TypeError, KeyError, ValueError):
+                raise SonyBridgeError('CAMERA_CLOCK_READBACK_MISMATCH') from None
+            self._observe()
+            if self._characterization_identity() != identity:
+                raise SonyBridgeError('STALE_PREPARATION')
+            return {'status': 'partial', 'datetime_synced': True, 'timezone_synced': True,
+                    'gps_synced': False, 'gps_status': 'NOT_IMPLEMENTED',
+                    'datetime_applied': z['date'], 'timezone_name': argument['timezone_name'],
+                    'utc_offset_minutes': argument['utc_offset_minutes'],
+                    'message': 'Camera time and timezone verified; GPS metadata not written'}
+        except SonyBridgeError as exc:
+            if exc.code in _TRANSPORT:
+                self._lost_transport(exc.code)
+            raise
+        finally:
+            self._op_lock.release()
 
     def characterization_plan(self, focus_mode=None, *, resume=False):
         from backend.sony_wifi_profile import advertised_characterization_plan

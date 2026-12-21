@@ -523,3 +523,36 @@ def test_phase_adapter_through_ipc_and_native_mock(registry, tmp_path, monkeypat
         timing = [float(line.split('release_error_ms=')[1].split()[0])
                   for line in logs if 'SONY_TIMING frames=' in line]
         assert len(timing) == 3 and all(0 <= error <= 500 for error in timing)
+
+
+def test_sony_maintenance_uses_runtime_owner_and_never_arms_production(registry):
+    from backend.runtime_interlock import TriggerActiveError
+    sony = register(registry, MACS[0])
+    usb = {"backend": "gphoto2", "serial": "USB-TEST", "model": "USB TEST"}
+    cfg = config([sony, usb])
+    runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None)
+    opts = dict(gps=lambda: {'synced': True, 'timezone_name': 'UTC', 'utc_offset_minutes': 0},
+                config_loader=lambda: cfg, trigger_busy=lambda: False)
+    try:
+        runtime.reconcile(cfg)
+        worker = runtime.get_for_rig(1)
+        until(lambda: ready(worker))
+        with pytest.raises(TriggerActiveError):
+            runtime.sony_maintenance(1, MACS[0], 'apply', **{**opts, 'trigger_busy': lambda: True})
+        with pytest.raises(SonyBridgeError, match='CAMERA_IDENTITY_MISMATCH'):
+            runtime.sony_maintenance(1, MACS[1], 'apply', **opts)
+        lease = runtime.open_ipc_session([2])
+        try:
+            with pytest.raises(TriggerActiveError):
+                runtime.sony_maintenance(1, MACS[0], 'apply', **opts)
+        finally:
+            runtime.close_ipc_session(lease.session_id)
+        with pytest.raises(SonyBridgeError, match='GPS_SYNC_REQUIRED'):
+            runtime.sony_maintenance(1, MACS[0], 'sync', **{**opts, 'gps': lambda: {}})
+        assert runtime.sony_maintenance(1, MACS[0], 'apply', **opts)['status'] == 'success'
+        result = runtime.sony_maintenance(1, MACS[0], 'sync', **opts)
+        assert result['datetime_synced'] and result['timezone_synced'] and not result['gps_synced']
+        assert worker.read_info()['sony']['session']['captures'] == 0
+        assert worker.read_info()['production_ready'] is False
+    finally:
+        runtime.shutdown()

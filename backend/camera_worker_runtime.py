@@ -473,14 +473,41 @@ class CameraWorkerRuntime:
         Keep the runtime ownership lock for the entire call: neither a new IPC
         lease nor reconciliation may replace the owner mid-diagnostic.
         """
-        from backend.generic_worker import BusyDeviceError
-        from backend.runtime_interlock import TriggerActiveError
-        from backend.sony_sdk_client import normalize_mac, SonyBridgeError
+        from backend.sony_sdk_client import normalize_mac
         from backend.sony_wifi_profile import shutter_code
         if type(rig_id) is not int or not 1 <= rig_id <= 4:
             raise ValueError("Invalid RIG")
         mac = normalize_mac(mac)
         shutter_code(speed)
+        return self._sony_bound_diagnostic(rig_id, mac, lambda worker: worker.test_sony_photo(speed),
+                                           trigger_busy=trigger_busy)
+
+    def sony_maintenance(self, rig_id, mac, action, *, gps, config_loader, trigger_busy):
+        from backend.sony_camera_maintenance import clock_reference
+        from backend.rig_config import focus_mode
+        from backend.sony_sdk_client import SonyBridgeError, normalize_mac
+        mac = normalize_mac(mac)
+        def perform(worker):
+            rig = next((r for r in config_loader().get('rigs', []) if r.get('rig_id') == rig_id), None)
+            entry = (rig or {}).get('devices', {}).get('camera')
+            if not is_sony_sdk(entry) or sony_binding_mac(entry) != mac:
+                raise SonyBridgeError('CAMERA_IDENTITY_MISMATCH')
+            if action == 'apply':
+                argument = focus_mode(rig)
+            elif action == 'sync':
+                argument = clock_reference(gps())
+            else:
+                raise ValueError('Invalid Sony maintenance action')
+            return worker.sony_maintenance(action, argument)
+        return self._sony_bound_diagnostic(rig_id, mac, perform, trigger_busy=trigger_busy)
+
+    def _sony_bound_diagnostic(self, rig_id, mac, callback, *, trigger_busy):
+        from backend.generic_worker import BusyDeviceError
+        from backend.runtime_interlock import TriggerActiveError
+        from backend.sony_sdk_client import normalize_mac, SonyBridgeError
+        if type(rig_id) is not int or not 1 <= rig_id <= 4:
+            raise ValueError("Invalid RIG")
+        mac = normalize_mac(mac)
         # Caller holds the Trigger admission guard; evaluate its state before
         # acquiring the camera ownership lock (Trigger -> camera lock order).
         if trigger_busy():
@@ -500,7 +527,7 @@ class CameraWorkerRuntime:
             worker = self._registry.get(rig_id)
             if worker is None:
                 raise SonyBridgeError("CAMERA_NOT_READY")
-            return worker.test_sony_photo(speed)
+            return callback(worker)
         finally:
             self._lock.release()
 

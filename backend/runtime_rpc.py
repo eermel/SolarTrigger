@@ -359,6 +359,11 @@ class RemoteCameraWorkerRuntime:
     def usb_optics_refresh(self, rig_id):
         return self._client.call("camera.usb_optics_refresh", {"rig_id": rig_id}, timeout=90.0)
 
+    def sony_maintenance(self, rig_id, mac, action, **_kwargs):
+        return self._client.call("camera.sony_maintenance", {
+            "rig_id": rig_id, "mac_address": mac, "action": action,
+        }, timeout=180.0)
+
     def sony_test_photo(self, rig_id, mac, speed, **_kwargs):
         return self._client.call("camera.sony_test_photo", {
             "rig_id": rig_id, "mac_address": mac, "speed": speed,

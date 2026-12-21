@@ -640,3 +640,29 @@ already connected, and checks that gpsd lists the device (no fix required).
 No portal or camera service restart is needed. Verify by starting the Pi
 without GPS, plugging it in, syncing via Devices, unplugging and replugging,
 and syncing again. The operator may still prefer connecting GPS before boot.
+
+### Camera tab — operator maintenance (no production enablement)
+
+Camera cards show current settings (blue), native eclipse initialization targets
+(orange), and backend-calculated compliance. Phase-dependent ISO, aperture
+and shutter are explicitly marked as such. Missing or stale SDK properties
+are not assumed to be compliant. A read-only exposure-mode dial or focus
+mode mismatch requires the operator; no focus position or camera focus mode
+is changed by SolarTrigger. Apply Eclipse Settings uses the same exclusive
+native initialization and readback as sequence startup, without capture.
+The runtime rejects maintenance during Trigger admission, camera IPC ownership
+or characterization and checks the registered physical MAC.
+
+Synchronize time & GPS uses the synchronized real runtime clock and its
+IANA timezone, not the simulated eclipse circumstances. The standard UTC
+offset and daylight-saving flag are passed to Sony's advertised timezone
+API, with date/area/daylight readback. On a camera advertising only the older
+date-setting API, an SDK acknowledgement is reported as partial, not verified
+clock synchronization. A failed timezone write is never automatically retried
+or replaced with a different write. GPS coordinates are **not written** by
+this integration: no verified remote EXIF location-write contract has yet
+been established. The result explicitly identifies this limitation.
+
+No change to the production qualification lock or automatic initialization
+timing. USB camera time synchronization continues through the existing
+per-RIG endpoint.

@@ -746,6 +746,15 @@ class RuntimeController:
                 return False
             return self.camera_runtime.get_for_rig(rig_id) is not None
 
+        if operation == "camera.sony_maintenance":
+            if set(payload) != {"rig_id", "mac_address", "action"} or payload["action"] not in ("apply", "sync"):
+                raise ValueError("Invalid Sony maintenance request")
+            return self.trigger.run_camera_diagnostic(lambda: self.camera_runtime.sony_maintenance(
+                payload["rig_id"], payload["mac_address"], payload["action"],
+                gps=lambda: self.state.snapshot("gps") or {}, config_loader=load_rig_configuration,
+                trigger_busy=self.trigger.any_active_or_starting,
+            ))
+
         if operation == "camera.sony_test_photo":
             if set(payload) != {"rig_id", "mac_address", "speed"}:
                 raise ValueError("Invalid Sony diagnostic request")

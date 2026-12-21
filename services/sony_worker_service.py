@@ -130,6 +130,11 @@ class SonyWorkerService:
         finally:
             self.supervisor.discard_diagnostic(prepared)
 
+    def sony_maintenance(self, action, argument):
+        if self._qualification is not None:
+            raise SonyBridgeError('CAMERA_NOT_READY')
+        return self.supervisor.maintenance(action, argument)
+
     def sony_characterization_plan(self, focus_mode=None):
         return self.supervisor.characterization_plan(focus_mode)
 

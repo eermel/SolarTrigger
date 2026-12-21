@@ -192,6 +192,9 @@ def camera_operation_timeout_s(
         )
         return _capture_timeout(estimate, count, base)
 
+    if operation == 'sony_maintenance':
+        return max(base, 145.0)
+
     if operation == 'sony_characterization_plan':
         # The independent operator policy adds a bounded physical-mode read
         # before initialization, on top of existing session health checks.

@@ -96,12 +96,23 @@ class Bridge {
     std::string health(){
         const auto before=active().info();
         bool ready=false,idle=false;
-        std::string battery="null",source="unknown",optics="[";
+        std::string battery="null",source="unknown",optics="[",settings="[";
         if(before.state.connected&&!before.state.network_degraded){
             auto props=active().properties();
             const std::set<std::string> lens_names={"LensModelName","LensSerialNumber","LensVersionNumber","ZoomDistance","ZoomDistanceUnitSetting","FNumber","FocusMode"};
             for(const auto& p:props)if(lens_names.count(p.name)){if(optics.size()>1)optics+=",";optics+=property_json(p);}
 
+            const std::vector<std::string> setting_names={"ExposureProgramMode","ShutterType","TimeShiftShooting","FileType","RAW_FileCompressionType","StillImageStoreDestination","DriveMode","WhiteBalance","LongExposureNR","FocusMode","AFWithShutter","PreAF","IsoSensitivity","FNumber","ShutterSpeed"};
+            for(const auto& name:setting_names){
+                auto p=std::find_if(props.begin(),props.end(),[&](const Property& p){return p.name==name;});
+                std::string target="null",value="null";
+                bool readable=p!=props.end()&&p->readable;
+                bool writable=readable&&p->writable;
+                if(readable)value=std::to_string(p->value);
+                try{target=std::to_string(active().eclipse_target(name,false,p==props.end()?nullptr:&*p));}catch(const std::exception&){}
+                if(settings.size()>1)settings+=",";
+                settings+="{\"name\":"+quote(name)+",\"value\":"+value+",\"target\":"+target+",\"readable\":"+boolean(readable)+",\"writable\":"+boolean(writable)+"}";
+            }
             std::map<std::string,U64> values;
             for(const auto& p:props)if(p.readable)values.emplace(p.name,p.value);
             const std::set<std::string> essential={"DriveMode","ShutterSpeed","IsoSensitivity","FileType","FocusMode","StillImageStoreDestination","S1","S2","MediaSLOT1_WritingState","MediaSLOT1_ContentsInfoListUpdateTime","RecordingMedia"};
@@ -139,8 +150,9 @@ class Bridge {
         }
         after=final;
         const auto lens=ready&&idle ? optics+"]" : "null";
+        const auto camera_settings=ready&&idle ? settings+"]" : "null";
         auto ip=ip_valid_?ip_json(observed_ip_):"null";
-        return "{\"session\":"+status_json(after)+",\"properties_ready\":"+boolean(ready)+",\"idle\":"+boolean(idle)+",\"ip_address\":"+ip+",\"lens_properties\":"+lens+",\"power\":{\"battery_percent\":"+battery+",\"external_power\":"+quote(source)+",\"charging\":null}}";
+        return "{\"session\":"+status_json(after)+",\"properties_ready\":"+boolean(ready)+",\"idle\":"+boolean(idle)+",\"ip_address\":"+ip+",\"lens_properties\":"+lens+",\"camera_settings\":"+camera_settings+",\"power\":{\"battery_percent\":"+battery+",\"external_power\":"+quote(source)+",\"charging\":null}}";
     }
     bool wait_properties(){const std::set<std::string> essential={"DriveMode","ShutterSpeed","IsoSensitivity","FileType","FocusMode","StillImageStoreDestination","S1","S2","MediaSLOT1_WritingState","MediaSLOT1_ContentsInfoListUpdateTime","RecordingMedia"};auto end=Clock::now()+8s;while(Clock::now()<end){if(!active().info().state.connected)return false;try{std::set<std::string> found;for(auto& p:active().properties())if(p.readable)found.insert(p.name);if(std::includes(found.begin(),found.end(),essential.begin(),essential.end()))return true;}catch(const std::exception&){}std::this_thread::sleep_for(100ms);}return false;}
 public:
@@ -180,6 +192,29 @@ public:
         if(cmd=="get"){arity(a,2);return property_json(active().read(a[1]));}
         if(cmd=="set"){arity(a,3);prepared_.reset();if(!properties_ready_)throw Failure("CAMERA_NOT_READY");auto t=active().set(a[1],number(a[2],std::numeric_limits<U64>::max()));return "{\"verified_ms\":"+std::to_string(t)+"}";}
         if(cmd=="capture"){arity(a,3);prepared_.reset();if(!properties_ready_)throw Failure("CAMERA_NOT_READY");auto n=number(a[1],9);if(n!=1&&n!=3&&n!=5&&n!=9)throw Failure("INVALID_REQUEST");auto timeout=number(a[2],300);if(!timeout)throw Failure("INVALID_REQUEST");return result_json(active().take(static_cast<unsigned>(n),static_cast<unsigned>(timeout)));}
+        if(cmd=="sync_camera_zone"){
+            arity(a,3);
+            if(prepared_||!properties_ready_)throw Failure("CAMERA_NOT_READY");
+            auto before=active().info();
+            if(before.blocked||before.pending_capture||before.reconciliation_required)throw Failure("CAMERA_NOT_READY");
+            const auto props=active().properties();
+            auto has=[&](const std::string& n){return std::any_of(props.begin(),props.end(),[&](const Property& p){return p.name==n;});};
+            auto idle=[&](const std::string& n){return std::any_of(props.begin(),props.end(),[&](const Property& p){return p.name==n&&p.readable&&p.value==1;});};
+            if(!idle("S1")||!idle("S2")||!idle("MediaSLOT1_WritingState"))throw Failure("CAMERA_NOT_READY");
+            // Do not fall back after an ambiguous write. Only use the older
+            // date-only API when timezone support is absent from the outset.
+            std::string response;
+            if(has("AreaTimeZoneSettingVersion")){
+                auto z=active().sync_zone(a[1],number(a[2],1)==1,true);
+                response="{\"method\":\"zone\",\"date\":"+quote(z.date)+",\"area\":"+quote(z.area)+",\"daylight\":"+boolean(z.daylight)+"}";
+            }else if(std::any_of(props.begin(),props.end(),[](const Property& p){return p.name=="DateTime_Settings"&&p.writable;})){
+                active().sync_clock(true);
+                response="{\"method\":\"clock_ack\"}";
+            }else throw Failure("CAMERA_TIME_SYNC_UNSUPPORTED");
+            auto after=active().info();
+            if(!after.state.connected||after.state.network_degraded||before.state.generation!=after.state.generation||before.state.faults!=after.state.faults||before.state.captures!=after.state.captures)throw Failure("STALE_PREPARATION");
+            return response;
+        }
         if(cmd=="initialize_eclipse"||cmd=="resume_eclipse"){
             arity(a,2);prepared_.reset();
             if(!properties_ready_)throw Failure("CAMERA_NOT_READY");

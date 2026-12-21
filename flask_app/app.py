@@ -3547,6 +3547,15 @@ def api_rig_camera_read_info(rig_id):
             "rig_id": rig_id,
         }), 503
 
+    if is_sony_sdk(camera_identity):
+        from backend.sony_camera_maintenance import decorate_info
+        config = load_rig_configuration()
+        configured = next((r for r in config.get("rigs", []) if r.get("rig_id") == rig_id), {})
+        from backend.sony_worker_binding import sony_binding_mac
+        configured_camera = (configured.get("devices") or {}).get("camera")
+        if is_sony_sdk(configured_camera) and sony_binding_mac(configured_camera) == sony_binding_mac(camera_identity):
+            result = decorate_info(result, configured)
+
     end_utc = datetime.now(timezone.utc)
     trace_payload = {
         "rig_id": rig_id,
@@ -3783,6 +3792,64 @@ def api_rig_camera_test_photo(rig_id):
     return jsonify(response)
 
 
+def _sony_camera_maintenance(rig_id, camera_identity, action):
+    from backend.sony_registry_operations import valid_browser_origin
+    from backend.sony_worker_binding import sony_binding_mac
+    from backend.runtime_interlock import TriggerActiveError, trigger_idle_section
+    from backend.runtime_rpc import RuntimeOutcomeUnknownError, RuntimeRemoteError
+    from backend.sony_sdk_client import SonyBridgeError
+    from backend.system_maintenance import JOB as SYSTEM_JOB, maintenance_helper_running
+    if not valid_browser_origin(request.headers.get('Origin'), request.host_url,
+                                remote_addr=request.remote_addr,
+                                forwarded_proto=request.headers.get('X-Forwarded-Proto'),
+                                fetch_site=request.headers.get('Sec-Fetch-Site')):
+        return jsonify(error="Cross-origin request rejected"), 403
+    try:
+        with trigger_idle_section(_trigger_active_or_starting):
+            if (_sony_usb_characterization_job.running or _sony_usb_validation_job.running
+                    or SYSTEM_JOB.snapshot().get("running") or maintenance_helper_running()):
+                return jsonify(error="Camera or system maintenance is running", code="CAMERA_BUSY"), 409
+            runtime = get_camera_worker_runtime(log_fn=log.info)
+            # Runtime owns admission and the authoritative GPS/focus policy.
+            operation = lambda: runtime.sony_maintenance(
+                rig_id, sony_binding_mac(camera_identity), action,
+                gps=lambda: _state_store.snapshot("gps") or {},
+                config_loader=load_rig_configuration, trigger_busy=_trigger_active_or_starting)
+            result = operation() if runtime_client_enabled() else _trigger_service.run_camera_diagnostic(operation)
+        return jsonify(result)
+    except RuntimeOutcomeUnknownError:
+        return jsonify(error="Outcome unknown; read the camera before retrying", code="RPC_OUTCOME_UNKNOWN"), 503
+    except (TriggerActiveError, BusyDeviceError):
+        return jsonify(error="Camera or trigger is busy", code="CAMERA_BUSY"), 409
+    except (RuntimeRemoteError, SonyBridgeError) as exc:
+        if getattr(exc, 'error_type', None) in {'TriggerActiveError', 'BusyDeviceError'}:
+            return jsonify(error="Camera or trigger is busy", code="CAMERA_BUSY"), 409
+        code = getattr(exc, 'code', None) or 'CAMERA_UNAVAILABLE'
+        if code.startswith('INITIALIZATION_FAILED_'):
+            prop = code.removeprefix('INITIALIZATION_FAILED_')
+            return jsonify(error=f"Check {prop} on the camera; set it manually if not writable", code=code), 409
+        if code not in {'GPS_SYNC_REQUIRED', 'GPS_TIMEZONE_UNAVAILABLE', 'CAMERA_NOT_READY',
+                        'CAMERA_IDENTITY_MISMATCH', 'SUPERVISOR_BUSY', 'STALE_PREPARATION',
+                        'CAMERA_CLOCK_READBACK_MISMATCH', 'CAMERA_TIME_SYNC_UNSUPPORTED', 'SDK_OPERATION_FAILED', 'BRIDGE_OUTCOME_UNKNOWN',
+                        'AUTOFOCUS_LENS_UNAVAILABLE', 'LENS_STATUS_UNAVAILABLE'}:
+            code = 'CAMERA_UNAVAILABLE'
+        return jsonify(error=code, code=code), 409
+    except (RuntimeError, ValueError, OSError):
+        return jsonify(error="Camera maintenance failed; read camera information before retrying", code="CAMERA_UNAVAILABLE"), 409
+
+
+@app.route("/api/rigs/<int:rig_id>/camera/apply_eclipse_settings", methods=["POST"])
+def api_rig_camera_apply_eclipse_settings(rig_id):
+    from backend.sony_worker_binding import is_sony_sdk
+    try:
+        rig = get_rig_manager().get_rig(rig_id)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    if not is_sony_sdk(rig.devices.get("camera")):
+        return jsonify(error="Sony SDK camera required"), 409
+    return _sony_camera_maintenance(rig_id, rig.devices["camera"], "apply")
+
+
 @app.route("/api/rigs/<int:rig_id>/camera/sync_time", methods=["POST"])
 def api_rig_camera_sync_time(rig_id):
     """Synchronize the camera worker belonging to one enabled rig."""
@@ -3794,6 +3861,10 @@ def api_rig_camera_sync_time(rig_id):
     guarded = _camera_trigger_conflict(rig_id)
     if guarded is not None:
         return guarded
+
+    from backend.sony_worker_binding import is_sony_sdk
+    if is_sony_sdk(rig.devices.get("camera")):
+        return _sony_camera_maintenance(rig_id, rig.devices["camera"], "sync")
 
     gps_state = _state_store.snapshot("gps") or {}
     utc_offset_minutes = gps_state.get("utc_offset_minutes")

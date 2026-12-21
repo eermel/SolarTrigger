@@ -296,3 +296,50 @@ def test_resume_eclipse_preserves_bracket_and_only_corrects_changed_settings(reg
         new = client.call('prepare_production', shutter_code('1/500'), 200, 800, 3)
         result = client.call('fire_production', new['token'], 30, time.monotonic_ns()+5_000_000_000)
         assert result['ok'] and result['received'] == 3
+
+
+def test_camera_maintenance_targets_match_init_and_clock_no_capture(registry):
+    from backend.sony_session_supervisor import SonySessionSupervisor
+    from backend.sony_camera_maintenance import decorate_info, clock_reference
+    from datetime import datetime, timezone
+    registry.register(MACS[0], "Maintenance", USER, PASSWORD)
+    owner = SonySessionSupervisor(registry, MACS[0])
+    try:
+        owner.tick()
+        assert owner.snapshot()['state'] == 'READY'
+        view = owner.snapshot()
+        rows = decorate_info({'sony': view}, {'focus_mode': 'manual'})['eclipse_settings']
+        settings = {row['name']: row for row in rows}
+        assert settings['ShutterType']['actual'] == 'Mechanical'
+        assert settings['ShutterType']['target'] == 'Electronic'
+        assert settings['TimeShiftShooting']['actual'] == 'On'
+        assert settings['TimeShiftShooting']['target'] == 'Off'
+        assert owner.maintenance('apply', 'manual')['status'] == 'success'
+        view = owner.snapshot()
+        assert view['session']['captures'] == 0
+        for key in ('ShutterType', 'TimeShiftShooting', 'RAW_FileCompressionType', 'ExposureProgramMode'):
+            assert view['camera_settings'][key]['value'] == view['camera_settings'][key]['target']
+        ref = clock_reference({'synced': True, 'timezone_name': 'UTC', 'utc_offset_minutes': 0})
+        result = owner.maintenance('sync', ref)
+        assert result['datetime_synced'] and result['timezone_synced']
+        assert result['gps_synced'] is False
+        assert owner.snapshot()['session']['captures'] == 0
+    finally:
+        owner.stop()
+
+
+def test_camera_maintenance_clock_ack_not_verified(registry, monkeypatch):
+    from backend.sony_session_supervisor import SonySessionSupervisor
+    from backend.sony_camera_maintenance import clock_reference
+    monkeypatch.setenv('SOLARTRIGGER_MOCK_NO_ZONE', '1')
+    registry.register(MACS[0], "Clock fallback", USER, PASSWORD)
+    owner = SonySessionSupervisor(registry, MACS[0])
+    try:
+        owner.tick()
+        result = owner.maintenance('sync', clock_reference(
+            {'synced': True, 'timezone_name': 'UTC', 'utc_offset_minutes': 0}))
+        assert result['clock_acknowledged'] is True
+        assert result['datetime_synced'] is False and result['timezone_synced'] is False
+        assert owner.snapshot()['session']['captures'] == 0
+    finally:
+        owner.stop()

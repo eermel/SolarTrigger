@@ -1501,6 +1501,76 @@ async function registerSonyCamera(event) {
   }
 }
 
+function renderSonyEclipseSettings(column, rows) {
+  const list = column.querySelector('.sony-camera-settings-list');
+  if (!list) return;
+  list.replaceChildren();
+  if (!Array.isArray(rows)) {
+    list.textContent = 'Not reported / stale';
+    return;
+  }
+  const icons = {
+    compliant: ['✓', 'Matches eclipse setting'],
+    manual: ['⚠', 'Set manually on camera'],
+    adjustable: ['⚠', 'Apply eclipse settings'],
+    unknown: ['?', 'Not reported / cannot verify'],
+    phase: ['–', 'Configured by phase'],
+  };
+  for (const setting of rows) {
+    const row = document.createElement('div');
+    row.className = 'sony-setting-row';
+    const label = document.createElement('span');
+    label.className = 'cam-rig-meta-label';
+    label.textContent = setting.label;
+    const value = document.createElement('span');
+    value.className = 'sony-setting-value';
+    value.textContent = setting.actual;
+    const target = document.createElement('span');
+    target.className = 'sony-setting-target';
+    target.textContent = ' (' + setting.target + ')';
+    const mark = document.createElement('span');
+    mark.className = 'sony-setting-icon sony-setting-' + (Object.hasOwn(icons, setting.status) ? setting.status : 'unknown');
+    const icon = icons[setting.status] || icons.unknown;
+    mark.textContent = icon[0];
+    mark.title = icon[1];
+    mark.setAttribute('aria-label', icon[1]);
+    row.append(label, mark, value, target);
+    if (setting.status === 'manual') {
+      const hint = document.createElement('span');
+      hint.className = 'sony-setting-manual-hint';
+      hint.textContent = 'Set manually on camera';
+      row.append(hint);
+    }
+    list.append(row);
+  }
+}
+
+async function runRigCameraMaintenance(rigId, action, button) {
+  const column = document.getElementById(`cam-rig-column-${rigId}`);
+  if (!column || column.dataset.maintenancePending === 'true') return;
+  const message = column.querySelector('.cam-rig-maintenance-result');
+  column.dataset.maintenancePending = 'true';
+  const controls = [...column.querySelectorAll('button.cam-rig-button')];
+  controls.forEach(b => { b.disabled = true; });
+  message.textContent = action === 'apply' ? 'Applying and verifying settings…' : 'Synchronizing camera…';
+  try {
+    const path = action === 'apply' ? 'apply_eclipse_settings' : 'sync_time';
+    const r = await fetch(`/api/rigs/${rigId}/camera/${path}`, {method: 'POST'});
+    const data = await r.json();
+    if (!r.ok || data.error) throw new Error(data.error || `HTTP ${r.status}`);
+    message.textContent = data.message || 'Operation completed';
+    flash(message.textContent, data.status === 'success' ? 'green' : 'yellow');
+  } catch (e) {
+    message.textContent = e.message;
+    flash(e.message, 'red');
+  } finally {
+    delete column.dataset.maintenancePending;
+    controls.forEach(b => { b.disabled = false; });
+    await readRigCameraInfo(rigId, column.querySelector('[onclick^="readRigCameraInfo"]'));
+    await pollSonyCameraStatus();
+  }
+}
+
 function renderSonyCameraStatus(rigId, info) {
   const column = document.getElementById(`cam-rig-column-${rigId}`);
   if (!column) return;
@@ -1514,7 +1584,7 @@ function renderSonyCameraStatus(rigId, info) {
   if (test && sony) {
     test.dataset.sonyDiagnostic = 'true';
     test.dataset.sonyDiagnosticReady = String(matching && info.diagnostic_ready === true);
-    test.disabled = test.dataset.photoPending === 'true' || test.dataset.sonyDiagnosticReady !== 'true';
+    test.disabled = column.dataset.maintenancePending === 'true' || test.dataset.photoPending === 'true' || test.dataset.sonyDiagnosticReady !== 'true';
     test.title = test.disabled ? 'Camera diagnostic unavailable' : 'One diagnostic photo; remains on the memory card';
   } else if (test?.dataset.sonyDiagnostic === 'true') {
     delete test.dataset.sonyDiagnostic;
@@ -1522,6 +1592,15 @@ function renderSonyCameraStatus(rigId, info) {
     test.disabled = test.dataset.photoPending === 'true';
     test.title = '';
   }
+  const ready = matching && info.diagnostic_ready === true;
+  const apply = column.querySelector('.sony-apply-settings');
+  const sync = column.querySelector('.cam-rig-sync');
+  if (apply) apply.disabled = !ready || column.dataset.maintenancePending === 'true';
+  if (sync) {
+    sync.textContent = sony ? 'Synchronize time & GPS' : 'Synchronize camera time';
+    sync.disabled = (sony && !ready) || column.dataset.maintenancePending === 'true';
+  }
+  if (sony) renderSonyEclipseSettings(column, matching && !view.information_stale ? info.eclipse_settings : null);
   if (!sony) return;
   const text = (selector, value) => {
     const element = column.querySelector(selector);
@@ -1741,7 +1820,7 @@ function renderRigCameraStorage(column, storageInfo) {
   const imagesElement = column.querySelector('.cam-rig-storage-images');
 
   [mediaElement, capacityElement, freeElement, imagesElement].forEach(element => {
-    if (element) element.style.color = 'var(--text-dim)';
+    if (element) element.style.color = 'var(--blue)';
   });
 
   if (!storageInfo || storageInfo.supported !== true) {
@@ -1759,7 +1838,6 @@ function renderRigCameraStorage(column, storageInfo) {
   if (mediaElement) {
     if (!Number.isFinite(mediaCount) || mediaCount <= 0) {
       mediaElement.textContent = 'No media';
-      mediaElement.style.color = 'var(--red)';
     } else {
       mediaElement.textContent = mediaCount === 1 ? '1 media' : `${mediaCount} media`;
     }
@@ -1776,13 +1854,6 @@ function renderRigCameraStorage(column, storageInfo) {
     const freePercent = Number(storageInfo.total_free_percent);
     if (Number.isFinite(freePercent)) {
       freeElement.textContent += ` (${freePercent.toFixed(1)}%)`;
-      if (freePercent <= 5) {
-        freeElement.style.color = 'var(--red)';
-      } else if (freePercent <= 15) {
-        freeElement.style.color = 'var(--orange)';
-      } else {
-        freeElement.style.color = 'var(--green)';
-      }
     }
   }
 
@@ -1790,7 +1861,6 @@ function renderRigCameraStorage(column, storageInfo) {
     const freeImages = Number(storageInfo.total_free_images);
     if (Number.isFinite(freeImages) && freeImages >= 0) {
       imagesElement.textContent = String(Math.trunc(freeImages));
-      if (freeImages === 0) imagesElement.style.color = 'var(--red)';
     } else {
       imagesElement.textContent = '—';
     }

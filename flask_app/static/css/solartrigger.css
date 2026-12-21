@@ -1030,6 +1030,7 @@ header {
 }
 
 .cam-rig-meta-value {
+  color: var(--blue);
   display: block;
   overflow-wrap: anywhere;
 }
@@ -1252,3 +1253,20 @@ header {
 .rig-lens-details { font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; margin-bottom: 8px; }
 .rig-lens-status, .rig-optics small { color: var(--text-dim); }
 .rig-lens-details[hidden], .rig-optics .field[hidden] { display: none; }
+
+
+.sony-camera-meta[hidden] { display: none !important; }
+.cam-rig-battery { color: var(--text-dim); }
+.sony-camera-settings { border-top: 1px solid var(--border); padding-top: 10px; }
+.sony-camera-settings-list { display: flex; flex-direction: column; gap: 7px; }
+.sony-setting-row { min-width: 0; overflow-wrap: anywhere; }
+.sony-setting-row .cam-rig-meta-label { margin-bottom: 2px; }
+.sony-setting-value { color: var(--blue); }
+.sony-setting-target { color: var(--orange); }
+.sony-setting-icon { margin-right: 5px; font-weight: 700; }
+.sony-setting-compliant { color: var(--green); }
+.sony-setting-manual, .sony-setting-adjustable { color: var(--orange); }
+.sony-setting-unknown, .sony-setting-phase { color: var(--text-dim); }
+.cam-rig-maintenance-result { color: var(--text-dim); font-size: 11px; overflow-wrap: anywhere; }
+.cam-rig-maintenance-result:empty { display: none; }
+.sony-setting-manual-hint { display: block; color: var(--orange); font-size: 10px; }

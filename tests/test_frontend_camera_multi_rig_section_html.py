@@ -85,6 +85,8 @@ def test_camera_page_contains_four_complete_rig_columns():
         assert [" ".join(parts) for parts in column["buttons"]] == [
             "Read Info.",
             "Photo test",
+            "Apply Eclipse Settings",
+            "Synchronize time & GPS",
         ]
         assert {
             "cam-rig-name",

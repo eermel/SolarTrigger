@@ -159,7 +159,8 @@ def test_status_uses_runtime_timestamp_and_never_stale_other_camera():
     script = r'''
 const assert = require('node:assert/strict');
 const fields = {};
-const column = {querySelector:s=>fields[s] ||= {dataset:{},textContent:''},querySelectorAll:()=>[]};
+const column = {dataset:{}, querySelector:s=>fields[s] ||= {dataset:{},textContent:''},querySelectorAll:()=>[]};
+function renderSonyEclipseSettings(column, rows) {}
 const document={getElementById:()=>column};
 const rigDevicesState={rigs:[{rig_id:1,devices:{camera:{backend:'sony_sdk',mac_address:'02:00:00:00:00:01'}}}]};
 function renderRigCameraBattery(el,value){el.textContent=value;}
@@ -182,5 +183,27 @@ assert.equal(fields['.cam-rig-last-read'].textContent,'—');
 assert.equal(fields['.sony-camera-ip'].textContent,'Unknown');
 renderSonyCameraStatus(1,{sony:{...observed,observed_at_utc:null}});
 assert.equal(fields['.cam-rig-last-read'].textContent,'—');
+'''
+    subprocess.run([node, '-e', script], check=True, capture_output=True, text=True, timeout=10)
+
+
+def test_camera_settings_render_backend_compliance_and_manual_warning():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js unavailable')
+    source = 'function renderSonyEclipseSettings' + JS.split('function renderSonyEclipseSettings', 1)[1].split('async function runRigCameraMaintenance', 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+function element() {return {children:[],textContent:'',className:'',append(...v){this.children.push(...v)},replaceChildren(){this.children=[]},setAttribute(){}}}
+const list=element();
+const column={querySelector:()=>list};
+const document={createElement:()=>element()};
+''' + source + r'''
+renderSonyEclipseSettings(column,[{label:'Exposure mode',actual:'SDK value 2',target:'M (manual)',status:'manual'}]);
+assert.equal(list.children.length,1);
+assert.deepEqual(list.children[0].children.map(x=>x.textContent),['Exposure mode','⚠','SDK value 2',' (M (manual))','Set manually on camera']);
+renderSonyEclipseSettings(column,null);
+assert.equal(list.children.length,0);
+assert.equal(list.textContent,'Not reported / stale');
 '''
     subprocess.run([node, '-e', script], check=True, capture_output=True, text=True, timeout=10)

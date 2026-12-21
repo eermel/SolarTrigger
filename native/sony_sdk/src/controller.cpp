@@ -158,7 +158,7 @@ std::map<std::string,U64> Session::guard_operator_focus(std::optional<U64> expec
         }
         // In MF the SDK may expose an inactive, non-writable preference.
         // MF already inhibits autofocus; require OFF whenever AF-S is active.
-        const U64 value=name=="PreAF"?camera_->pre_af_off():1;
+        const U64 value=eclipse_target(name,mode.value==2);
         if(stage)log_initialization_property(*p,value);
         if(p->value!=value){
             if(!p->writable&&mode.value==1)return;
@@ -192,6 +192,22 @@ PreparedDiagnostic Session::prepare_diagnostic(unsigned count,U64 shutter){
         plan.state=after.state;return plan;
     }catch(...){blocked_=true;throw;}
 }
+U64 Session::eclipse_target(const std::string& name,bool autofocus,const Property* raw) const{
+    if(name=="FocusMode")return autofocus?2:1;
+    if(name=="PreAF")return camera_->pre_af_off();
+    if(name=="ExposureProgramMode")return camera_->manual_exposure_mode();
+    if(name=="WhiteBalance")return camera_->daylight_white_balance();
+    if(name=="DriveMode")return drive(1);
+    if(name=="ShutterType")return 3;
+    if(name=="FileType"||name=="StillImageStoreDestination")return 2;
+    if(name=="AFWithShutter"||name=="TimeShiftShooting"||name=="LongExposureNR")return 1;
+    if(name=="RAW_FileCompressionType"&&raw&&raw->readable){
+        for(U64 v:{5ULL,2ULL,0ULL}){
+            if(raw->choices.empty()? raw->value==v : std::find(raw->choices.begin(),raw->choices.end(),v)!=raw->choices.end())return v;
+        }
+    }
+    throw std::runtime_error("eclipse target unavailable: "+name);
+}
 std::map<std::string,U64> Session::initialize_eclipse(bool autofocus,bool preserve_drive){
     // Numeric enumerations checked against the installed SDK in sony.cpp.
     std::string stage="Session";
@@ -213,42 +229,35 @@ std::map<std::string,U64> Session::initialize_eclipse(bool autofocus,bool preser
             for(const auto& p:camera_->properties())if(p.name==name&&p.readable)return true;
             return false;
         };
-        required=guard_operator_focus(autofocus?2:1,&stage);
+        required=guard_operator_focus(eclipse_target("FocusMode",autofocus),&stage);
         stage="ExposureProgramMode";
-        ensure("ExposureProgramMode",camera_->manual_exposure_mode());
+        ensure("ExposureProgramMode",eclipse_target("ExposureProgramMode",autofocus));
         // Disable pre-capture before changing drive mode. Certain cameras
         // only allow TimeShift changes while continuous shooting is selected.
         const auto model=device().model;
         const bool time_shift_model=model=="ILCE-7M5"||model=="ILCE-1M2"||model=="ILCE-9M3";
-        if(time_shift_model||optional_property("TimeShiftShooting"))ensure("TimeShiftShooting",1);
+        if(time_shift_model||optional_property("TimeShiftShooting"))ensure("TimeShiftShooting",eclipse_target("TimeShiftShooting",autofocus));
         // Long-exposure NR is unavailable with electronic shutter on A7 V;
         // disable it first if currently accessible.
         if(optional_property("LongExposureNR")){
             auto nr=read("LongExposureNR");
-            if(nr.writable||nr.value==1)ensure("LongExposureNR",1);
+            if(nr.writable||nr.value==1)ensure("LongExposureNR",eclipse_target("LongExposureNR",autofocus));
         }
-        ensure("ShutterType",3);
+        ensure("ShutterType",eclipse_target("ShutterType",autofocus));
         // On resume the last native bracket may already be correct. Drive
         // is not a fixed eclipse setting; the next guarded SET owns it.
-        if(!preserve_drive)ensure("DriveMode",drive(1));
+        if(!preserve_drive)ensure("DriveMode",eclipse_target("DriveMode",autofocus));
         required.erase("DriveMode"); // drive varies per exposure
         stage="WhiteBalance";
-        ensure("WhiteBalance",camera_->daylight_white_balance());
-        ensure("FileType",2);
-        ensure("StillImageStoreDestination",2);
+        ensure("WhiteBalance",eclipse_target("WhiteBalance",autofocus));
+        ensure("FileType",eclipse_target("FileType",autofocus));
+        ensure("StillImageStoreDestination",eclipse_target("StillImageStoreDestination",autofocus));
         stage="RAW_FileCompressionType";
         auto raw=read("RAW_FileCompressionType");
         log_initialization_property(raw,raw.value);
         if(!raw.readable)throw std::runtime_error("RAW compression unavailable");
         // Full resolution lossless L / lossless / uncompressed only.
-        auto suitable=[](U64 v){return v==5||v==2||v==0;};
-        U64 best=raw.value;
-        if(!raw.choices.empty()){
-            bool found=false;
-            for(U64 v:{5ULL,2ULL,0ULL})if(std::find(raw.choices.begin(),raw.choices.end(),v)!=raw.choices.end()){best=v;found=true;break;}
-            if(!found)throw std::runtime_error("maximum-quality RAW unavailable");
-        }else if(!suitable(best))throw std::runtime_error("maximum-quality RAW unavailable");
-        ensure("RAW_FileCompressionType",best);
+        ensure("RAW_FileCompressionType",eclipse_target("RAW_FileCompressionType",autofocus,&raw));
         // Read everything again, not just the individual write responses.
         stage="Readback";
         auto props=camera_->properties();
@@ -268,7 +277,7 @@ std::map<std::string,U64> Session::initialize_eclipse(bool autofocus,bool preser
             bool need_single=!usable("IsoSensitivity")||!usable("ShutterSpeed")||!usable("DriveMode")||
                 (iris!=props.end()&&iris->readable&&iris->value!=0&&!usable("FNumber"));
             if(mode!=props.end()&&mode->readable&&mode->value!=drive(1)&&need_single){
-                ensure("DriveMode",drive(1));
+                ensure("DriveMode",eclipse_target("DriveMode",autofocus));
                 required.erase("DriveMode");
                 props=camera_->properties();
             }
