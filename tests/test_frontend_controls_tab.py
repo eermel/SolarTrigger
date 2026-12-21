@@ -92,6 +92,7 @@ def test_controls_tab_and_panel_are_in_the_eight_item_navigation_order():
 def test_trigger_initialization_uses_trigger_tab_index():
     trigger_initialization = re.compile(
         r"if\s*\(\s*n\s*===\s*8\s*\)\s*\{\s*"
+        r"void\s+refreshTriggerStatus\(\);\s*"
         r"loadTriggerConfigList\(\);\s*loadEclipseFileList\(\);\s*\}"
     )
 
