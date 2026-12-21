@@ -37,12 +37,15 @@ def test_sony_status_distinguishes_short_contention_and_real_unavailability(monk
         assert status['connected'] is None
         assert status['sony']['state'] == 'BUSY'
         assert status['sony']['error'] == 'CAMERA_BUSY'
+        assert status['sony']['busy_source'] == 'PARENT_IPC_LOCK'
         assert status['sony']['information_stale']
         assert not status['diagnostic_ready'] and not status['production_ready']
     def fail_busy():
         raise BusyDeviceError('child busy')
     monkeypatch.setattr(worker, 'read_info', fail_busy)
-    assert worker.sony_status()['sony']['state'] == 'BUSY'
+    status = worker.sony_status()
+    assert status['sony']['state'] == 'BUSY'
+    assert status['sony']['busy_source'] == 'CHILD_WORKER'
     def fail_unavailable():
         raise WorkerUnavailableError('child exited')
     monkeypatch.setattr(worker, 'read_info', fail_unavailable)
@@ -51,6 +54,38 @@ def test_sony_status_distinguishes_short_contention_and_real_unavailability(monk
     assert status['sony']['state'] == 'UNAVAILABLE'
     assert status['sony']['error'] == 'CAMERA_STATUS_UNAVAILABLE'
     assert not status['diagnostic_ready'] and not status['production_ready']
+
+
+def test_sony_busy_status_reports_actual_status_reader_and_ipc_operation(monkeypatch):
+    mac = '02:00:00:00:00:01'
+    worker = ProcessCameraWorker(rig_id=1)
+    worker.configure_camera({'backend': 'sony_sdk', 'transport': 'wifi', 'device_id': 'sony:'+mac,
+                             'mac_address': mac, 'model': 'TEST'})
+    entered, release = threading.Event(), threading.Event()
+    def slow_status():
+        entered.set()
+        assert release.wait(5)
+        return {'diagnostic_ready': True}
+    monkeypatch.setattr(worker, 'read_info', slow_status)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix='lens-discovery-test') as pool:
+        reading = pool.submit(worker.sony_status)
+        try:
+            assert entered.wait(1)
+            sony = worker.sony_status()['sony']
+            assert sony['busy_source'] == 'STATUS_READ_LOCK'
+            assert sony['busy_owner_thread'].startswith('lens-discovery-test')
+            assert sony['busy_owner_operation'] == 'sony_status'
+            assert sony['busy_elapsed_ms'] >= 0
+        finally:
+            release.set()
+        assert reading.result(timeout=2)['diagnostic_ready']
+        with worker._lock, worker._trace_ipc_owner('prepare_capture'):
+            sony = pool.submit(worker.sony_status).result(timeout=2)['sony']
+            assert sony['busy_source'] == 'PARENT_IPC_LOCK'
+            assert sony['busy_owner_operation'] == 'prepare_capture'
+            assert sony['busy_owner_thread'] == threading.current_thread().name
+    assert worker._active_ipc is None
+    assert worker._sony_status_reader is None
 
 
 def _fake_camera_child(

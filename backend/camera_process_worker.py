@@ -15,6 +15,7 @@ import os
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from multiprocessing.connection import Connection
 from typing import Any
@@ -356,6 +357,9 @@ class ProcessCameraWorker:
         self._generation = 0
         self._sony_status_lock = threading.Lock()
         self._sony_status_read_lock = threading.Lock()
+        # Observability only: these immutable tuples do not grant admission.
+        self._sony_status_reader = None
+        self._active_ipc = None
         self._sony_last_observation = None
         self._last_failure: str | None = None
         self._sony_watchdog_stop: threading.Event | None = None
@@ -617,6 +621,15 @@ class ProcessCameraWorker:
         self._kill_current_locked()
         raise WorkerUnavailableError(self._last_failure)
 
+    @contextmanager
+    def _trace_ipc_owner(self, operation):
+        previous = self._active_ipc
+        self._active_ipc = (threading.current_thread().name, operation, time.monotonic())
+        try:
+            yield
+        finally:
+            self._active_ipc = previous
+
     def _remote_call(
         self,
         operation: str,
@@ -625,7 +638,7 @@ class ProcessCameraWorker:
         _timeout_s: float | None = None,
         **kwargs,
     ):
-        with self._lock:
+        with self._lock, self._trace_ipc_owner(operation):
             if _expected_generation is None:
                 self._ensure_process_locked()
             else:
@@ -993,32 +1006,43 @@ class ProcessCameraWorker:
         if not is_sony_sdk(self._camera_entry):
             raise ValueError("Sony SDK camera required")
         if not self._sony_status_read_lock.acquire(timeout=_SONY_STATUS_LOCK_WAIT_S):
-            return self._sony_status_unavailable(busy=True)
+            return self._sony_status_unavailable(busy=True, source="STATUS_READ_LOCK",
+                                                 owner=self._sony_status_reader)
+        self._sony_status_reader = (threading.current_thread().name, "sony_status", time.monotonic())
         try:
             if not self._lock.acquire(blocking=False):
-                return self._sony_status_unavailable(busy=True)
+                return self._sony_status_unavailable(busy=True, source="PARENT_IPC_LOCK",
+                                                     owner=self._active_ipc)
             try:
                 return self.read_info()
             except BusyDeviceError:
-                return self._sony_status_unavailable(busy=True)
+                return self._sony_status_unavailable(busy=True, source="CHILD_WORKER")
             except Exception:
                 return self._sony_status_unavailable(busy=False)
             finally:
                 self._lock.release()
         finally:
+            self._sony_status_reader = None
             self._sony_status_read_lock.release()
 
-    def _sony_status_unavailable(self, *, busy):
+    def _sony_status_unavailable(self, *, busy, source=None, owner=None):
         mac = sony_binding_mac(self._camera_entry)
         with self._sony_status_lock:
             previous = self._sony_last_observation
         timestamp = previous[1] if previous and previous[0] == mac else None
-        return {"connected": None if busy else False,
+        info = {"connected": None if busy else False,
                 "diagnostic_ready": False, "production_ready": False,
                 "observed_at_utc": timestamp,
                 "sony": {"mac_address": mac, "state": "BUSY" if busy else "UNAVAILABLE",
                          "error": "CAMERA_BUSY" if busy else "CAMERA_STATUS_UNAVAILABLE",
                          "observed_at_utc": timestamp, "information_stale": True}}
+        if busy:
+            info["sony"]["busy_source"] = source
+            if owner is not None:
+                thread, operation, since = owner
+                info["sony"].update(busy_owner_thread=thread, busy_owner_operation=operation,
+                                    busy_elapsed_ms=round(max(0, time.monotonic()-since)*1000, 1))
+        return info
 
     def read_lens_info(self):
         return self._diagnostic_remote_call("read_lens_info")
