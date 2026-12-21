@@ -1570,6 +1570,9 @@ async function runRigCameraMaintenance(rigId, action, button) {
   const message = column.querySelector('.cam-rig-maintenance-result');
   column.dataset.maintenancePending = 'true';
   const controls = [...column.querySelectorAll('button.cam-rig-button')];
+  const previousDisabled = controls.map(b => b.disabled);
+  const mac = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera?.mac_address;
+  let completed = false;
   controls.forEach(b => { b.disabled = true; });
   message.textContent = action === 'apply' ? 'Applying and verifying settings…' : 'Synchronizing camera…';
   try {
@@ -1578,18 +1581,29 @@ async function runRigCameraMaintenance(rigId, action, button) {
     const data = await r.json();
     if (!r.ok || data.error) throw new Error(data.error || `HTTP ${r.status}`);
     message.textContent = data.message || 'Operation completed';
+    completed = true;
     flash(message.textContent, data.status === 'success' ? 'green' : 'yellow');
   } catch (e) {
     message.textContent = e.message;
     flash(e.message, 'red');
   } finally {
     delete column.dataset.maintenancePending;
-    // Leave Sony diagnostic/mutation buttons disabled until fresh telemetry.
-    const sony = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera?.backend === 'sony_sdk';
-    controls.forEach(b => { if (!sony || b.matches('[onclick^="readRigCameraInfo"]')) b.disabled = false; });
-    if (sony) {
-      renderSonyCameraStatus(rigId, null, 'Read Info required');
+    const binding = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera;
+    if (binding?.backend === 'sony_sdk') {
+      if (completed && binding.mac_address === mac) {
+        // Preserve the operator's last read. A successful command is not a
+        // new observation; the runtime independently admits every next action.
+        controls.forEach((b, i) => { b.disabled = previousDisabled[i]; });
+        if (action === 'apply') {
+          renderSonyEclipseSettings(column, column.sonyLastObservation?.info?.eclipse_settings, true);
+          message.textContent += ' · Read Info to update displayed settings';
+        }
+      } else {
+        renderSonyCameraStatus(rigId, null, 'Read Info required');
+        controls.filter(b => b.matches('[onclick^="readRigCameraInfo"]')).forEach(b => { b.disabled = false; });
+      }
     } else {
+      controls.forEach(b => { b.disabled = false; });
       await readRigCameraInfo(rigId, column.querySelector('[onclick^="readRigCameraInfo"]'));
     }
   }
@@ -1937,6 +1951,13 @@ async function testRigCameraPhoto(rigId, button) {
   const column = document.getElementById(`cam-rig-column-${rigId}`);
   if (!column || column.dataset.readPending === 'true' || column.dataset.maintenancePending === 'true') return;
 
+  const binding = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera;
+  const sony = binding?.backend === 'sony_sdk';
+  const mac = binding?.mac_address;
+  const controls = [...column.querySelectorAll('button.cam-rig-button')];
+  const previousDisabled = controls.map(control => control.disabled);
+  let completed = false;
+
   if (button) {
     if (button.disabled || button.dataset.photoPending === 'true') return;
     button.dataset.photoPending = 'true';
@@ -1955,7 +1976,7 @@ async function testRigCameraPhoto(rigId, button) {
 
     const data = await response.json();
 
-    if (data.storage_info) {
+    if (!sony && data.storage_info) {
       renderRigCameraStorage(column, data.storage_info);
       const lastRead = column.querySelector('.cam-rig-last-read');
       if (lastRead && data.observed_at_utc) {
@@ -1967,17 +1988,26 @@ async function testRigCameraPhoto(rigId, button) {
       throw new Error(data.error || `HTTP error ${response.status}`);
     }
 
+    completed = true;
     flash(`RIG ${rigId} test photo completed`, 'green');
   } catch (error) {
     flash(`RIG ${rigId} camera: ${error.message}`, 'red');
   } finally {
     if (button) {
       delete button.dataset.photoPending;
-      button.disabled = button.dataset.sonyDiagnostic === 'true';
-      if (button.disabled) {
-        renderSonyCameraStatus(rigId, null, 'Read Info required');
-        const read = column.querySelector('[onclick^="readRigCameraInfo"]');
-        if (read) read.disabled = false;
+      const currentBinding = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera;
+      if (sony) {
+        if (completed && currentBinding?.backend === 'sony_sdk' && currentBinding.mac_address === mac) {
+          // A confirmed capture does not invalidate the last explicit read.
+          // Restore only the controls that were enabled before this action.
+          controls.forEach((control, i) => { control.disabled = previousDisabled[i]; });
+        } else {
+          renderSonyCameraStatus(rigId, null, 'Read Info required');
+          const read = column.querySelector('[onclick^="readRigCameraInfo"]');
+          if (read) read.disabled = false;
+        }
+      } else {
+        button.disabled = false;
       }
     }
   }

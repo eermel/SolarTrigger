@@ -35,7 +35,8 @@ def test_camera_actions_make_only_the_requested_sony_call():
     read = 'async function readRigCameraInfo' + block('async function readRigCameraInfo', 'async function persistRigName')
     script = r'''
 const assert=require('node:assert/strict');
-const calls=[], rendered=[];
+const calls=[], rendered=[], settingsRendered=[];
+let failPhoto=false;
 const controls={};
 const rigDevicesState={rigs:[{rig_id:1,devices:{camera:{backend:'sony_sdk',mac_address:'AA'}}}]};
 function control(selector){return controls[selector] ||= {
@@ -52,13 +53,16 @@ function renderSonyCameraStatus(rigId, info, label) {
   for (const btn of [photoButton,applyButton,syncButton]) btn.disabled=!info;
   photoButton.dataset.sonyDiagnostic='true';
 }
+function renderSonyEclipseSettings(column, rows, stale){settingsRendered.push({rows,stale});}
 function renderRigCameraBattery(){}
 function renderRigCameraStorage(){}
 function flash(){}
 async function fetch(path, opts){
   calls.push(path);
+  assert.ok([readButton,photoButton,applyButton,syncButton].every(b=>b.disabled));
   const info={sony:{mac_address:'AA',state:'READY',information_stale:false},diagnostic_ready:true};
   const data=path.endsWith('read_info')?info:{status:'success',message:'Done'};
+  if (failPhoto && path.endsWith('test_photo')) return {ok:false,status:409,json:async()=>({error:'CAMERA_BUSY'})};
   return {ok:true,text:async()=>JSON.stringify(data),json:async()=>data};
 }
 ''' + maintenance + read + r'''
@@ -66,23 +70,39 @@ async function fetch(path, opts){
   await readRigCameraInfo(1,readButton);
   assert.deepEqual(calls,['/api/rigs/1/camera/read_info']);
   assert.equal(rendered.at(-1).info.diagnostic_ready,true);
-  await runRigCameraMaintenance(1,'apply',applyButton);
-  assert.deepEqual(calls,['/api/rigs/1/camera/read_info','/api/rigs/1/camera/apply_eclipse_settings']);
-  assert.equal(rendered.at(-1).label,'Read Info required');
-  assert.equal(readButton.disabled,false);
-  assert.equal(applyButton.disabled,true);
-  await readRigCameraInfo(1,readButton);
+  // The confirmed photo leaves the entire last-read presentation untouched,
+  // and releases the temporary button lock. Multiple explicit tests work.
+  const firstObservation=rendered.at(-1);
+  await testRigCameraPhoto(1,photoButton);
   await testRigCameraPhoto(1,photoButton);
   assert.deepEqual(calls,[
-    '/api/rigs/1/camera/read_info','/api/rigs/1/camera/apply_eclipse_settings',
-    '/api/rigs/1/camera/read_info','/api/rigs/1/camera/test_photo'
+    '/api/rigs/1/camera/read_info',
+    '/api/rigs/1/camera/test_photo','/api/rigs/1/camera/test_photo'
   ]);
+  assert.equal(rendered.length,1);
+  assert.equal(rendered.at(-1),firstObservation);
+  assert.equal(readButton.disabled,false);
+  assert.equal(photoButton.disabled,false);
+  assert.equal(applyButton.disabled,false);
+  assert.equal(syncButton.disabled,false);
+  await runRigCameraMaintenance(1,'apply',applyButton);
+  assert.equal(calls.at(-1),'/api/rigs/1/camera/apply_eclipse_settings');
+  assert.equal(settingsRendered.at(-1).stale,true);
+  assert.equal(rendered.length,1);
+  assert.equal(applyButton.disabled,false);
+  await runRigCameraMaintenance(1,'sync',syncButton);
+  assert.deepEqual(calls.slice(-2),['/api/rigs/1/camera/apply_eclipse_settings','/api/rigs/1/camera/sync_time']);
+  assert.ok([readButton,photoButton,applyButton,syncButton].every(b=>!b.disabled));
+  assert.equal(rendered.length,1);
+  // A genuinely failed capture still requires a new operator read.
+  failPhoto=true;
+  await testRigCameraPhoto(1,photoButton);
+  assert.equal(rendered.at(-1).label,'Read Info required');
   assert.equal(readButton.disabled,false);
   assert.equal(photoButton.disabled,true);
+  failPhoto=false;
   await readRigCameraInfo(1,readButton);
-  await runRigCameraMaintenance(1,'sync',syncButton);
-  assert.deepEqual(calls.slice(-2),['/api/rigs/1/camera/read_info','/api/rigs/1/camera/sync_time']);
-  assert.equal(readButton.disabled,false);
+  assert.equal(photoButton.disabled,false);
 })().catch(err=>{console.error(err);process.exitCode=1;});
 '''
     subprocess.run([node, '-e', script], check=True, capture_output=True, text=True, timeout=10)
