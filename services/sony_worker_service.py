@@ -1,7 +1,7 @@
 """Sony Wi-Fi owner for the existing per-RIG worker process.
 
-This adapter deliberately does not admit production SET/PHOTO until a
-transport-specific characterized profile and timing contract are available.
+Production SET/PHOTO requires durable physical-camera qualification and
+an internally granted Trigger lease.
 No USB fallback, no automatic capture, no credential data in the worker view.
 """
 from backend.sony_camera_registry import SonyCameraRegistry, SonyRegistryError
@@ -41,6 +41,8 @@ class SonyWorkerService:
         self.supervisor = supervisor_factory(self.registry, self.mac)
         self.supervisor.start()
         self._qualification = None
+        from backend.sony_wifi_profile import DIRECTORY
+        self._qualification_directory = DIRECTORY if qualification_directory is None else qualification_directory
         self._clock, self._log = clock, log_fn
         if qualification:
             from backend.sony_wifi_execution import SonyQualificationExecutor
@@ -58,18 +60,24 @@ class SonyWorkerService:
 
     def _info_from_view(self, view):
         power = view.get("power") or {}
-        candidate = characterization_summary(self.mac, self.model) if self.model else None
+        candidate = characterization_summary(self.mac, self.model, self._qualification_directory) if self.model else None
+        proof = self._production_proof(self._qualification_directory)
+        ready = (view["state"] == "READY" and not view.get("information_stale", True)
+                 and view.get("mac_address") == self.mac)
+        production_ready = ready and proof["status"] == "PASS"
+        reason = (None if production_ready else "CAMERA_NOT_READY" if proof["status"] == "PASS"
+                  else "SONY_WIFI_QUALIFICATION_REQUIRED" if candidate else "SONY_WIFI_PROFILE_REQUIRED")
         return {
             "model": self.model,
             "plugin": "sony_sdk",
             "battery": power.get("battery_percent"),
             "connected": view["state"] == "READY",
             "observed_at_utc": view.get("observed_at_utc"),
-            "diagnostic_ready": (view["state"] == "READY" and not view.get("information_stale", True)
-                                 and view.get("mac_address") == self.mac),
-            "production_ready": False,
-            "production_block_reason": "SONY_WIFI_QUALIFICATION_REQUIRED" if candidate else "SONY_WIFI_PROFILE_REQUIRED",
-            "sony": {"profile": self.profile, "characterization": candidate, **view},
+            "diagnostic_ready": ready,
+            "production_ready": production_ready,
+            "production_block_reason": reason,
+            "sony": {"profile": self.profile, "characterization": candidate,
+                     "production_qualification": proof, **view},
         }
 
     def connect(self):
@@ -147,8 +155,32 @@ class SonyWorkerService:
     def sony_characterization_sample(self, cell, identity):
         return self.supervisor.characterization_sample(cell, identity)
 
+    def _production_proof(self, directory):
+        from backend.sony_wifi_qualification import load_production
+        try:
+            if self.model is None:
+                return {"status": "REQUIRED"}
+            identity = self.registry.qualification_identity(self.mac)
+            return load_production(self.mac, self.model, identity, directory)
+        except (SonyRegistryError, OSError, AttributeError):
+            return {"status": "INVALID"}
+
+    def begin_sony_production(self, focus_mode, directory):
+        """Internal Trigger lease only; verify evidence independently in owner."""
+        self._qualification = None
+        proof = self._production_proof(directory)
+        if proof["status"] != "PASS":
+            raise SonyBridgeError("SONY_WIFI_QUALIFICATION_REQUIRED")
+        self._begin_sony_operational(focus_mode, directory)
+        self._qualification.production_evidence = proof["evidence_digest"]
+        self._qualification.production_check = lambda: self._production_proof(directory)
+        return True
+
     def begin_sony_dry_run(self, focus_mode, directory):
         """Arm only an internally granted Trigger dry-run lease; no capture."""
+        return self._begin_sony_operational(focus_mode, directory)
+
+    def _begin_sony_operational(self, focus_mode, directory):
         from backend.sony_wifi_execution import SonyQualificationExecutor
         from backend.sony_wifi_profile import load_candidate, load_reference_check
         self._qualification = None
@@ -193,7 +225,22 @@ class SonyWorkerService:
     def discard_prepared(self, prepared):
         return self._qualification_call('discard_prepared', prepared)
 
-    preflight = _unqualified
+    def preflight(self, required_state=None):
+        """Before portal START: check durable qualification and live capability.
+        No settings change, no capture, no executable lease.
+        """
+        from backend.sony_wifi_execution import _iso, _aperture_code, _choices
+        if self._production_proof(self._qualification_directory)["status"] != "PASS":
+            reason = self.read_info()["production_block_reason"]
+            raise SonyBridgeError(reason or "SONY_WIFI_QUALIFICATION_REQUIRED")
+        plan = self.supervisor.characterization_plan()
+        capabilities = plan["capabilities"]
+        required = required_state or {}
+        if _iso(required.get("iso", 100)) not in _choices(capabilities, "IsoSensitivity"):
+            raise SonyBridgeError("SONY_WIFI_ISO_NOT_ADVERTISED")
+        _aperture_code(required.get("f-number"), capabilities)
+        return {"ok": True, "model": self.model, "changed": []}
+
     get_parameter = _unqualified
     set_parameter = _unqualified
     execute_photo = _unqualified

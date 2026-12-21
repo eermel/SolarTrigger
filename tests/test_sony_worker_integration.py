@@ -45,6 +45,9 @@ def _mock_process_main(conn, rig_id, camera_entry, clock_spec, call_timeout_s):
     if camera_entry.get("backend") == "sony_sdk":
         import services.sony_worker_service as svc
         svc.SonyCameraRegistry = _mock_factory
+        if os.environ.get('TEST_SONY_PROFILES'):
+            import backend.sony_wifi_profile as profiles
+            profiles.DIRECTORY = Path(os.environ['TEST_SONY_PROFILES'])
         _camera_process_main(conn, rig_id, camera_entry, clock_spec, call_timeout_s)
         return
     # The USB path remains the existing process contract. This test double
@@ -481,6 +484,8 @@ def test_phase_adapter_through_ipc_and_native_mock(registry, tmp_path, monkeypat
             until(lambda: ready(worker))
             with pytest.raises(RuntimeError, match="SONY_WIFI_PROFILE_REQUIRED"):
                 runtime.open_ipc_session((1,))
+            with pytest.raises(SonyBridgeError, match="SONY_WIFI_QUALIFICATION_REQUIRED"):
+                runtime.open_ipc_session((1,), sony_production=True)
             lease = runtime.open_ipc_session((1,), sony_dry_run=True)
             try:
                 client = CameraIpcClient(lease.socket_path, lease.session_id, clock=clock)
@@ -499,6 +504,39 @@ def test_phase_adapter_through_ipc_and_native_mock(registry, tmp_path, monkeypat
                 worker.init_settings()
             with pytest.raises(RuntimeError, match="SONY_WIFI_PROFILE_REQUIRED"):
                 runtime.open_ipc_session((1,))
+            # Test-only synthetic evidence; native tool is the real publisher.
+            from backend.sony_wifi_qualification import (
+                publish_production, reference_binding, invalidate_production,
+            )
+            from tests.test_sony_wifi_production import report
+            publish_production(mac, record['model'], registry.qualification_identity(mac),
+                               reference_binding(mac, record['model'], directory), report(),
+                               dry_run_confirmed=True, directory=directory)
+            assert worker.read_info()['production_ready']
+            assert worker.preflight({'iso': '100', 'f-number': 'f/8'})['ok']
+            with pytest.raises(RuntimeError, match="SONY_WIFI_PROFILE_REQUIRED"):
+                runtime.open_ipc_session((1,))
+            lease = runtime.open_ipc_session((1,), sony_production=True)
+            try:
+                client = CameraIpcClient(lease.socket_path, lease.session_id, clock=clock)
+                with closing(FanoutCameraAdapter(client)) as adapter:
+                    adapter.initialize(aperture="f/8", iso="100")
+                    target = (clock.now() + timedelta(seconds=3)).replace(tzinfo=timezone.utc)
+                    deadline = target + timedelta(seconds=30)
+                    prepared = adapter.prepare_capture(CaptureIntent(
+                        None, None, None, ["1/500"], "partial", target, deadline, "truncate"))
+                    assert adapter.trigger_prepared(prepared, deadline=deadline).frames == 1
+            finally:
+                runtime.close_ipc_session(lease.session_id)
+            runtime.shutdown()
+            runtime.reconcile(cfg)
+            worker = runtime.get_for_rig(1)
+            until(lambda: ready(worker))
+            assert worker.read_info()['production_ready']
+            invalidate_production(mac, directory)
+            assert not worker.read_info()['production_ready']
+            with pytest.raises(SonyBridgeError, match="SONY_WIFI_QUALIFICATION_REQUIRED"):
+                runtime.open_ipc_session((1,), sony_production=True)
         finally:
             runtime.shutdown()
         return

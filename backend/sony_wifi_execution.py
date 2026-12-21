@@ -1,8 +1,7 @@
-"""Sony phase-capture adapter for explicit hardware qualification.
+"""Sony phase-capture adapter shared by qualification and admitted Trigger.
 
-This module implements the existing CaptureIntent/PreparedCapture contract.
-It is not a new scheduler and does not grant a normal Trigger IPC lease.
-The autonomous runtime can arm it for an explicit supervised dry-run.
+This implements the existing CaptureIntent/PreparedCapture contract, not a
+new scheduler. The runtime alone grants a scoped executable lease.
 """
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -17,7 +16,7 @@ from plugins.camera.base import CaptureResult
 from services.camera_service import PreparedCapture
 
 
-# Extra SET reservation for autonomous experimental runs only. The model
+# Extra SET reservation for autonomous operational runs (dry-run and real). The model
 # reference and the offline qualification budgets stay unchanged.
 OPERATIONAL_SET_MARGIN_MS = 500
 
@@ -192,6 +191,8 @@ class SonyQualificationExecutor:
         self._prepared = None
         self._failed = False
         self._reference = None
+        self.production_evidence = None
+        self.production_check = None
 
     def _invalidate_session(self, exc):
         self._active = self._prepared = None
@@ -208,6 +209,11 @@ class SonyQualificationExecutor:
         if self._failed:
             raise SonyBridgeError('QUALIFICATION_ABORTED')
         self._active = self._prepared = None
+        if self.production_evidence is not None:
+            proof = self.production_check()
+            if proof.get('status') != 'PASS' or proof.get('evidence_digest') != self.production_evidence:
+                self._failed = True
+                raise SonyBridgeError('SONY_WIFI_QUALIFICATION_REQUIRED')
         if image_format != 'RAW' or white_balance != 'Daylight':
             raise ValueError('Sony qualification requires RAW and Daylight')
         profile = load_candidate(self.mac, self.model, self.directory)
@@ -241,7 +247,8 @@ class SonyQualificationExecutor:
         self._reference = reference
         if recovering and self.operational_dry_run:
             self.log("SONY_SESSION_RECOVERED verified settings; next slot only")
-        return {'model': self.model, 'qualification': 'REFERENCE_PASS', 'production_ready': False,
+        return {'model': self.model, 'qualification': 'PRODUCTION_PASS' if self.production_evidence else 'REFERENCE_PASS',
+                'production_ready': self.production_evidence is not None,
                 'timed_qualification': self.timed}
 
     def apply_phase_settings(self, aperture=None, iso=None):

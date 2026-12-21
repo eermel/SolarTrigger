@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -164,6 +165,16 @@ class SonyCameraRegistry:
         with self._directory_fd() as directory:
             record = self._read(directory, mac)
         return self._public(record) if record is not None else None
+
+    def qualification_identity(self, mac_address):
+        """Internal identity binding; never expose the pinned fingerprint."""
+        mac = normalize_mac(mac_address)
+        with self._directory_fd() as directory:
+            record = self._read(directory, mac)
+        if record is None or record["auto_connect"] is not True:
+            return None
+        payload = [mac, record["model"], record["authentication"]["fingerprint"]]
+        return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
 
     def list(self):
         with self._directory_fd() as directory:

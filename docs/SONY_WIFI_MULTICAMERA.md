@@ -682,3 +682,62 @@ timezone was verified. USB cameras use their existing characterized clock
 readback. This is informational only, is not persistent across worker
 restarts, and is not proof of GPS coordinates in EXIF or of current clock
 accuracy. The record is returned during explicit Camera actions.
+
+## Production admission — per physical Sony Wi-Fi camera
+
+This section supersedes earlier historical statements that all production
+and Emergency Totality leases are blocked. The candidate and the physical
+reference validation remain distinct from the final production admission.
+Only an explicit offline timed native qualification can publish admission,
+after the operator confirms a satisfactory complete autonomous C1–C4
+hardware dry-run (including recovery and independent card inspection).
+A pasted terminal report is not sufficient. Existing valid reference
+measurements and reference validation are reused; the final campaign needs
+17 RAW exposures, no new characterization.
+
+Stop portal and runtime (both idle, no characterization), then run as the
+runtime user, with the camera powered, connected and in the chosen physical
+focus mode:
+
+```bash
+sudo ~/solartrigger/venv/bin/python -u -m tools.sony_wifi_qualify YOUR_MAC \
+  --timed --publish-production --confirm-dry-run --yes
+```
+
+The operator flag is an attestation, not an automated proof of a historical
+full timeline. The timed campaign verifies the single/BRK3 transitions,
+BRK9 to 8 s, all 17 SDK callbacks/card-idle confirmations, release within
+500 ms and refusal of the too-short deadline. The report is published only
+after successful worker and IPC cleanup. A failed/interrupted publication
+attempt leaves an incomplete record, not a previous PASS.
+
+The record lives in
+`var/generated/camera_profiles/sony_wifi/production/<MAC-without-colons>.json`.
+It binds to the pinned physical registration (hashed fingerprint, not
+exported in public status), exact model reference digest, physical reference
+validation digest and execution contract version. Model sharing does not
+share production authorization. Re-characterizing or revalidating invalidates
+old admission; changing the physical registration fingerprint also invalidates
+it. Increment EXECUTION_CONTRACT when the verified execution/initialization
+contract changes. No manual edit to the file is a supported qualification.
+
+Restart the runtime and portal. A fresh Camera / Read Info shows Production:
+Ready only if the proof is current and the native session is READY.
+`sony.status` exposes the public `production_qualification` summary.
+Offline/recovering/ambiguous sessions are never ready even when the proof
+survives. Portal START preflight checks qualification and live ISO/aperture
+capabilities without capturing or arming a lease. Only the internal Trigger
+real/totality start path grants a scoped production lease; generic camera IPC
+and individual portal worker calls cannot grant it. Initialization rechecks
+the exact proof and verified reference settings. Production uses the same
+operational SET margin, deadline checks, verified skip, resume and no-replay
+policy tested in the autonomous dry-run. No new scheduler or native bridge
+is required. Lease revocation removes in-memory authorization; worker
+restart does not silently rearm. The normal Trigger recovery path must
+obtain a new valid production lease.
+
+Qualification is not a measurement of actual sensor exposure-start time or
+proof of Wi-Fi reliability in Egypt. Repeat the final normal system dry-run
+with the intended optics, media, power, and Wi-Fi range, and inspect RAW
+counts and phase boundaries before travel. No forced shutter replay and no
+manual deletion of the native pending marker are authorized.

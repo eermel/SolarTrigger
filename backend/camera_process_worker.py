@@ -858,6 +858,11 @@ class ProcessCameraWorker:
                 _timeout_s=0.5,
             )
 
+    def begin_sony_production(self, focus_mode, directory):
+        with self._lock:
+            self._runtime_init_settings = None
+            return self._remote_call("begin_sony_production", focus_mode, directory)
+
     def begin_sony_dry_run(self, focus_mode, directory):
         with self._lock:
             self._runtime_init_settings = None
@@ -962,6 +967,7 @@ class ProcessCameraWorker:
                 view["information_stale"] = True
                 info["observed_at_utc"] = view["observed_at_utc"]
                 info["diagnostic_ready"] = False
+                info["production_ready"] = False
         return info
 
     def sony_status(self):

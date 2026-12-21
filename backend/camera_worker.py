@@ -196,6 +196,9 @@ class CameraWorker:
     def clear_runtime_recovery_state(self):
         return self._call("clear_runtime_recovery_state")
 
+    def begin_sony_production(self, focus_mode, directory):
+        return self._call("begin_sony_production", focus_mode, directory)
+
     def begin_sony_dry_run(self, focus_mode, directory):
         return self._call("begin_sony_dry_run", focus_mode, directory)
 

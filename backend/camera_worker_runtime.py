@@ -641,7 +641,7 @@ class CameraWorkerRuntime:
         with self._lock:
             return tuple(sorted(self._registry))
 
-    def open_ipc_session(self, rig_ids=None, *, sony_dry_run=False) -> CameraIpcSession:
+    def open_ipc_session(self, rig_ids=None, *, sony_dry_run=False, sony_production=False) -> CameraIpcSession:
         """Start IPC for an explicit subset of configured camera workers.
 
         Without ``rig_ids`` the historical behaviour is preserved and every
@@ -680,11 +680,12 @@ class CameraWorkerRuntime:
                         + ", ".join(str(rig_id) for rig_id in sorted(missing))
                     )
 
-            # Normal and emergency leases remain closed. Only the internal
-            # Trigger dry-run path can arm an explicit Sony RIG scope;
-            # never borrow a USB profile by model name.
+            # Only internal Trigger admission can arm a Sony lease, and only
+            # for an explicit RIG scope. Generic portal IPC remains closed.
             sony_ids = tuple(r for r in allowed if is_sony_sdk(self._camera_entries.get(r)))
-            if sony_ids and (sony_dry_run is not True or rig_ids is None):
+            if sony_dry_run and sony_production:
+                raise ValueError("Conflicting Sony lease modes")
+            if sony_ids and ((sony_dry_run is not True and sony_production is not True) or rig_ids is None):
                 raise RuntimeError("SONY_WIFI_PROFILE_REQUIRED")
 
             # Keep runtime-side ownership authoritative as well as the IPC
@@ -735,8 +736,9 @@ class CameraWorkerRuntime:
                     rig = next(r for r in self._config["rigs"] if r["rig_id"] == rig_id)
                     worker = self._registry[rig_id]
                     armed.append(worker)
-                    if worker.begin_sony_dry_run(focus_mode(rig), str(self._sony_profile_directory)) is not True:
-                        raise RuntimeError("SONY_DRY_RUN_ADMISSION_FAILED")
+                    begin = worker.begin_sony_production if sony_production else worker.begin_sony_dry_run
+                    if begin(focus_mode(rig), str(self._sony_profile_directory)) is not True:
+                        raise RuntimeError("SONY_LEASE_ADMISSION_FAILED")
                 if rig_ids is None:
                     server.activate_session(session_id)
                 else:
@@ -746,7 +748,7 @@ class CameraWorkerRuntime:
                     try:
                         worker.end_sony_dry_run()
                     except Exception as exc:
-                        self._log(f"Sony dry-run admission cleanup failed: {exc}")
+                        self._log(f"Sony lease admission cleanup failed: {exc}")
                 if not self._ipc_session_ids:
                     cleanup_error = None
                     try:
