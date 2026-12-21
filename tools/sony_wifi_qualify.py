@@ -7,6 +7,8 @@ import argparse
 from datetime import timedelta, timezone
 from functools import partial
 import json
+import re
+import sys
 from pathlib import Path
 import tempfile
 import time
@@ -42,17 +44,54 @@ class _QualificationScope:
         return (1,)
 
 
-def run_qualification(worker, clock, *, aperture=None, steps=STEPS, log=print):
+class QualificationError(RuntimeError):
+    def __init__(self, code, **details):
+        super().__init__(code)
+        self.code = code
+        self.details = details
+
+
+def _safe_code(value, fallback):
+    return value if isinstance(value, str) and re.fullmatch(r'[A-Z][A-Z0-9_]{0,80}', value) else fallback
+
+
+def _await_ready(worker, generation, *, log, timeout_s=45, monotonic=time.monotonic, sleep=time.sleep):
+    """Report actual supervisor state; do not wait on a terminal error."""
+    started = monotonic()
+    previous = None
+    last_log = started - 5
+    while True:
+        info = worker.sony_status()
+        sony = info.get('sony') or {}
+        state = _safe_code(sony.get('state'), 'UNKNOWN')
+        reason = _safe_code(sony.get('error'), None)
+        elapsed = monotonic() - started
+        if (state, reason) != previous or monotonic()-last_log >= 5:
+            log(f"SONY_PHASE_READY state={state} reason={reason or '-'} elapsed={elapsed:.1f}s")
+            previous, last_log = (state, reason), monotonic()
+        if worker.generation != generation:
+            raise QualificationError('WORKER_GENERATION_CHANGED')
+        if state in ('ATTENTION', 'BLOCKED', 'DISABLED'):
+            raise QualificationError(reason or 'CAMERA_NOT_READY', sony_state=state)
+        if info.get('diagnostic_ready') is True:
+            return info
+        if elapsed >= timeout_s:
+            raise QualificationError('CAMERA_READY_TIMEOUT', sony_state=state, sony_reason=reason)
+        sleep(min(.25, max(0, timeout_s-elapsed)))
+
+
+def run_qualification(worker, clock, *, aperture=None, steps=STEPS, log=print, check_only=False):
     """Run the same SET/PHOTO IPC interface used by the phase runtime."""
-    worker.start()
+    stage = 'worker-start'
+    log('SONY_PHASE_STAGE worker-start')
     try:
-        until = time.monotonic()+120
-        while not worker.sony_status().get('diagnostic_ready'):
-            if time.monotonic() >= until:
-                raise RuntimeError('Sony qualification camera not ready')
-            time.sleep(.25)
-        before = worker.sony_status()['sony']['session']['captures']
+        worker.start()
         generation = worker.generation
+        stage = 'camera-ready'
+        info = _await_ready(worker, generation, log=log)
+        before = info['sony']['session']['captures']
+        stage = 'ipc-start'
+        log('SONY_PHASE_STAGE ipc-start')
         with tempfile.TemporaryDirectory(prefix='sony-phase-') as path:
             server = CameraIpcServer(_QualificationScope(worker), clock=clock,
                                      endpoint_dir=path, log_fn=log)
@@ -62,15 +101,24 @@ def run_qualification(worker, clock, *, aperture=None, steps=STEPS, log=print):
             try:
                 session = server.activate_session(rig_ids=(1,))
                 client = CameraIpcClient(server.socket_path, session, clock=clock, log_fn=log)
-                # Same worker initialization RPC; allow the native bounded
-                # initialization guard a longer watchdog for the first setup.
+                stage = 'initialize'
+                log('SONY_PHASE_STAGE initialize (verified camera settings; no capture)')
                 client.initialize(1, aperture=aperture, iso='100', timeout_s=150)
                 adapter = FanoutCameraAdapter(client, log_fn=log)
+                stage = 'phase-settings'
                 adapter.apply_phase_settings(aperture=aperture, iso='100')
+                if check_only:
+                    stage = 'check-only-confirm'
+                    after = worker.sony_status()['sony']['session']['captures']
+                    if worker.generation != generation or after != before:
+                        raise QualificationError('UNEXPECTED_CAPTURE_OR_GENERATION_CHANGE')
+                    return dict(status='PHASE_ADAPTER_CHECK_PASS', captures=0, production_ready=False)
                 report = []
                 for label, phase, speeds in (*steps, ('deadline-no-release', 'totality', ['1/500'])):
+                    stage = label + ':prepare'
+                    log(f'SONY_PHASE_STAGE {stage} expected={len(speeds)}')
                     if worker.generation != generation:
-                        raise RuntimeError('Camera worker generation changed during qualification')
+                        raise QualificationError('WORKER_GENERATION_CHANGED')
                     target = (clock.now()+timedelta(seconds=2)).replace(tzinfo=timezone.utc)
                     truncate = label == 'deadline-no-release'
                     deadline = target+timedelta(seconds=.1 if truncate else 40)
@@ -78,21 +126,29 @@ def run_qualification(worker, clock, *, aperture=None, steps=STEPS, log=print):
                                            'truncate', origin='sony-qualification')
                     prepared = adapter.prepare_capture(intent)
                     if prepared.planned_count != len(speeds):
-                        raise RuntimeError('Unexpected physical exposure count')
+                        raise QualificationError('UNEXPECTED_PLANNED_COUNT',
+                                                 expected=len(speeds), planned=prepared.planned_count)
+                    stage = label + ':photo'
+                    log(f'SONY_PHASE_STAGE {stage} budget_s={prepared.estimated_total_s}')
                     result = adapter.trigger_prepared(prepared, deadline=deadline)
                     expected = 0 if truncate else len(speeds)
                     if result.frames != expected or result.planned != len(speeds) or (truncate and result.detail != 'deadline'):
-                        raise RuntimeError('Unexpected phase capture outcome')
+                        raise QualificationError('UNEXPECTED_CAPTURE_OUTCOME', expected=expected,
+                                                 frames=result.frames, planned=result.planned)
                     report.append(dict(test=label, frames=result.frames, planned=result.planned,
                                        total_budget_s=prepared.estimated_total_s, detail=result.detail))
                     log(f"SONY_PHASE_CHECK {label}: {result.frames}/{result.planned} {result.detail}")
+                stage = 'capture-count'
                 after = worker.sony_status()['sony']['session']['captures']
                 expected = sum(len(speeds) for _, _, speeds in steps)
                 if worker.generation != generation or after-before != expected:
-                    raise RuntimeError('Unexpected native confirmed capture count')
+                    raise QualificationError('UNEXPECTED_CAPTURE_OR_GENERATION_CHANGE', expected=expected,
+                                             confirmed=after-before)
                 return dict(status='PHASE_ADAPTER_PASS', captures=expected, checks=report,
                             production_ready=False)
             finally:
+                # Preserve the primary stage error when cleanup also fails.
+                failed = sys.exc_info()[0] is not None
                 try:
                     if adapter is not None:
                         adapter.close()
@@ -100,10 +156,22 @@ def run_qualification(worker, clock, *, aperture=None, steps=STEPS, log=print):
                         server.revoke_session(session)
                 finally:
                     if not server.stop(timeout=5):
-                        raise RuntimeError('Qualification IPC failed to stop')
+                        log('SONY_PHASE_CLEANUP IPC_STOP_FAILED')
+                        if not failed:
+                            raise QualificationError('IPC_STOP_FAILED')
+    except Exception as exc:
+        # Fixed stage and code only; arbitrary SDK/registry details are private.
+        if isinstance(exc, QualificationError):
+            exc.details.setdefault('stage', stage)
+            raise
+        raise QualificationError(_safe_code(getattr(exc, 'code', None), type(exc).__name__),
+                                 stage=stage) from None
     finally:
+        failed = sys.exc_info()[0] is not None
         if not worker.stop(timeout=10):
-            raise RuntimeError('Qualification worker failed to stop')
+            log('SONY_PHASE_CLEANUP WORKER_STOP_FAILED')
+            if not failed:
+                raise QualificationError('WORKER_STOP_FAILED', stage='cleanup')
 
 
 def main(argv=None):
@@ -111,34 +179,43 @@ def main(argv=None):
     p.add_argument('mac')
     p.add_argument('--focus-mode', choices=('manual', 'eaf', 'autofocus', 'operator'), default='operator')
     p.add_argument('--aperture', help='Explicit SDK aperture, e.g. f/8; omitted means fixed operator aperture')
-    p.add_argument('--yes', action='store_true', help='Authorize 13 real RAW captures and camera setting changes')
+    p.add_argument('--check-only', action='store_true', help='Initialize and verify connection, without any RAW capture')
+    p.add_argument('--yes', action='store_true', help='Authorize camera setting changes and, unless check-only, 13 real RAW captures')
     args = p.parse_args(argv)
     if not args.yes:
-        p.error('13 real RAW captures require --yes')
+        p.error('Camera setting changes and optional captures require --yes')
     if Path(runtime_socket_path()).exists():
         p.error('Stop SolarTrigger portal and runtime before this offline qualification')
+    def log(message):
+        print(message, flush=True)
+
     try:
+        log('SONY_PHASE_STAGE reference-check')
         mac = normalize_mac(args.mac)
         record = SonyCameraRegistry().get(mac)
         if record is None:
-            raise ValueError('Camera not registered')
+            raise QualificationError('NOT_REGISTERED', stage='reference-check')
         ref = load_candidate(mac, record['model'])
         evidence = load_reference_check(ref, mac, include_evidence=True)
         if evidence.get('status') != 'PASS' or not evidence.get('initialization_settings'):
-            raise RuntimeError('Current physical-camera reference validation required')
+            raise QualificationError('REFERENCE_VALIDATION_REQUIRED', stage='reference-check',
+                                     reference_status=_safe_code(evidence.get('status'), 'UNKNOWN'),
+                                     initialization_evidence=bool(evidence.get('initialization_settings')))
+        log('SONY_PHASE_REFERENCE PASS with initialization evidence')
         clock = RuntimeClock()
         clock.configure()
         target = partial(_camera_process_main, sony_qualification=True, focus_mode=args.focus_mode)
-        worker = ProcessCameraWorker(1, clock=clock, call_timeout_s=150, process_target=target)
+        worker = ProcessCameraWorker(1, clock=clock, call_timeout_s=150, process_target=target, log_fn=log)
         worker.configure_camera(dict(backend='sony_sdk', transport='wifi', device_id='sony:'+mac,
                                      mac_address=mac, model=record['model'], manufacturer='Sony'))
-        result = run_qualification(worker, clock, aperture=args.aperture)
+        result = run_qualification(worker, clock, aperture=args.aperture, log=log, check_only=args.check_only)
         print(json.dumps(result, indent=2))
         return 0
     except (Exception, KeyboardInterrupt) as exc:
         # Keep raw third-party SDK/registry details private.
-        print(json.dumps(dict(status='PHASE_ADAPTER_FAIL', error=getattr(exc, 'code', type(exc).__name__),
-                              production_ready=False)))
+        print(json.dumps(dict(status='PHASE_ADAPTER_FAIL',
+                              error=_safe_code(getattr(exc, 'code', None), type(exc).__name__),
+                              production_ready=False, **getattr(exc, 'details', {}))), flush=True)
         return 1
 
 

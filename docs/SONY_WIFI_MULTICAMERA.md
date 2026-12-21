@@ -478,3 +478,12 @@ Inspect native group logs for 1, 3 and 9 frames, and restart both
 services when finished. Full timed phase qualification, including
 measured trigger timing and multicamera admission, remains a separate
 gate.
+
+For troubleshooting, add `--check-only --yes` instead of running the
+13-capture campaign. This runs the same private worker, IPC and verified
+initialization, changes camera settings, but admits no release. It returns
+`PHASE_ADAPTER_CHECK_PASS` on success. Connection status is logged on change
+and every five seconds; a terminal supervisor error aborts immediately.
+The readiness wait is limited to 45 seconds (individual worker RPC and
+initialization watchdogs are separate). Failed results include a fixed
+stage/error code, not raw credentials or registry/SDK payloads.

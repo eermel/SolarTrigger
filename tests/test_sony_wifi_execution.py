@@ -76,3 +76,42 @@ def test_deadline_and_failure_consume_token_without_replay():
         executor.trigger_prepared(prepared)
     with pytest.raises(SonyBridgeError, match='INITIALIZATION_REQUIRED'):
         executor.prepare_capture(intent(['1/500']))
+
+
+def test_qualification_readiness_terminal_and_timeout_are_actionable():
+    from tools.sony_wifi_qualify import _await_ready, QualificationError
+
+    class Clock:
+        value = 0.
+        def now(self):
+            return self.value
+        def sleep(self, seconds):
+            self.value += seconds
+
+    clock = Clock()
+    logs = []
+    worker = SimpleNamespace(generation=1, sony_status=lambda: {
+        'diagnostic_ready': False, 'sony': {'state': 'ATTENTION', 'error': 'CONNECTION_FAILED'}})
+    with pytest.raises(QualificationError, match='CONNECTION_FAILED') as caught:
+        _await_ready(worker, 1, log=logs.append, monotonic=clock.now, sleep=clock.sleep)
+    assert caught.value.details == {'sony_state': 'ATTENTION'}
+    assert clock.value == 0.
+    assert 'CONNECTION_FAILED' in logs[0]
+
+    worker.sony_status = lambda: {
+        'diagnostic_ready': False, 'sony': {'state': 'OFFLINE', 'error': 'DEVICE_BUSY'}}
+    with pytest.raises(QualificationError, match='CAMERA_READY_TIMEOUT') as caught:
+        _await_ready(worker, 1, log=logs.append, timeout_s=6,
+                     monotonic=clock.now, sleep=clock.sleep)
+    assert caught.value.details == {'sony_state': 'OFFLINE', 'sony_reason': 'DEVICE_BUSY'}
+    assert clock.value == 6.
+    assert sum('state=OFFLINE' in line for line in logs) == 2
+
+
+def test_qualification_readiness_never_accepts_restarted_worker():
+    from tools.sony_wifi_qualify import _await_ready, QualificationError
+    ready = {'diagnostic_ready': True, 'sony': {'state': 'READY'}}
+    worker = SimpleNamespace(generation=2, sony_status=lambda: ready)
+    with pytest.raises(QualificationError, match='WORKER_GENERATION_CHANGED'):
+        _await_ready(worker, 1, log=lambda _: None)
+    assert _await_ready(worker, 2, log=lambda _: None) is ready
