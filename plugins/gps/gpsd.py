@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Plugin GPS via gpsd, sans dependance Python externe.
-Version : 1.2.00
+Version : 1.2.01
 
 Dialogue directement avec l'API JSON TCP de gpsd (port 2947). Cela evite
 l'acces concurrent au port serie lorsque gpsd est deja utilise par le systeme.
@@ -14,6 +14,9 @@ from datetime import datetime, timezone
 from .base import GpsPlugin, GpsPosition, GpsStatus
 
 
+MAX_REPORT_BYTES = 1024 * 1024
+
+
 class GpsdPlugin(GpsPlugin):
     plugin_id = "gpsd"
     display_name = "gpsd"
@@ -21,7 +24,6 @@ class GpsdPlugin(GpsPlugin):
     def __init__(self, log_fn=print, config=None):
         super().__init__(log_fn, config)
         self._sock = None
-        self._file = None
         self._thread = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -52,13 +54,17 @@ class GpsdPlugin(GpsPlugin):
         try:
             self._sock = socket.create_connection((host, port), timeout=timeout)
             self._sock.settimeout(1.0)
-            self._file = self._sock.makefile("r", encoding="ascii", errors="ignore", newline="\n")
             self._sock.sendall(b'?WATCH={"enable":true,"json":true};\n')
         except Exception:
             self.disconnect()
             raise
         self._stop.clear()
-        self._error = None
+        with self._lock:
+            # Do not expose a previous connection's position as a fresh fix.
+            self._error = None
+            self._position = self._gps_time = None
+            self._satellites = self._hdop = None
+            self._mode = 0
         self._thread = threading.Thread(target=self._reader_loop, name="gpsd", daemon=True)
         self._thread.start()
         self.log(f"gpsd GPS connected on {host}:{port}")
@@ -68,12 +74,6 @@ class GpsdPlugin(GpsPlugin):
         if self._thread and self._thread.is_alive() and self._thread is not threading.current_thread():
             self._thread.join(timeout=2.0)
         self._thread = None
-        if self._file:
-            try:
-                self._file.close()
-            except Exception:
-                pass
-        self._file = None
         if self._sock:
             try:
                 self._sock.close()
@@ -183,22 +183,42 @@ class GpsdPlugin(GpsPlugin):
             self._error = None
 
     def _reader_loop(self):
-        while not self._stop.is_set():
-            try:
-                line = self._file.readline()
-                if not line:
-                    if not self._stop.is_set():
-                        self._error = "gpsd connection closed"
-                    break
-                self._handle_report(json.loads(line))
-            except socket.timeout:
-                continue
-            except json.JSONDecodeError:
-                continue
-            except Exception as exc:
-                if not self._stop.is_set():
+        # socket.makefile().readline() is permanently poisoned by a socket
+        # timeout on CPython ("cannot read from timed out object"). Keep a
+        # connection-local JSON-lines buffer instead. A quiet receiver or a
+        # partial report may span many read timeouts during USB/GPS startup.
+        sock = self._sock
+        pending = bytearray()
+        try:
+            while not self._stop.is_set():
+                try:
+                    chunk = sock.recv(4096)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    raise ConnectionError("gpsd connection closed")
+                pending.extend(chunk)
+                while not self._stop.is_set():
+                    end = pending.find(b"\n")
+                    if end < 0:
+                        if len(pending) > MAX_REPORT_BYTES:
+                            raise ValueError("gpsd report exceeds size limit")
+                        break
+                    if end > MAX_REPORT_BYTES:
+                        raise ValueError("gpsd report exceeds size limit")
+                    line = bytes(pending[:end])
+                    del pending[:end+1]
+                    try:
+                        report = json.loads(line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if isinstance(report, dict):
+                        self._handle_report(report)
+        except Exception as exc:
+            if not self._stop.is_set():
+                with self._lock:
                     self._error = str(exc)
-                break
+                    self._mode = 0
 
     def status(self):
         with self._lock:

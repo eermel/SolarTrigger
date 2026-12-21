@@ -113,3 +113,55 @@ def test_gpsd_satellite_array_fallback():
         "hdop": 0.9,
     })
     assert gps.status().satellites == 2
+
+
+def test_gpsd_keeps_partial_json_across_socket_timeouts():
+    import socket
+    from plugins.gps.gpsd import GpsdPlugin
+
+    gps = GpsdPlugin(log_fn=lambda *_: None, config={})
+    observed = []
+
+    class ScriptedSocket:
+        chunks = iter([
+            socket.timeout(),
+            b'{"class":"SKY","uSat":8,',
+            socket.timeout(),
+            b'"hdop":1.2}\r\nnot-json\n{"class":"TPV","mode":3,',
+            socket.timeout(),
+            b'"time":"2026-12-21T12:00:00Z","lat":48,"lon":2,"altMSL":100}\n',
+            b'',
+        ])
+
+        def recv(self, _size):
+            outcome = next(self.chunks)
+            observed.append(gps.status().message)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    gps._sock = ScriptedSocket()
+    gps._reader_loop()
+    assert all(message is None for message in observed)
+    assert gps.get_position().altitude_m == 100
+    assert gps.get_position().satellites == 8
+    assert gps.get_time().hour == 12
+    # EOF is a genuine error, unlike the preceding timeouts.
+    assert gps.status().message == "gpsd connection closed"
+    assert not gps.status().fix
+
+
+def test_gpsd_reader_bounds_unterminated_report(monkeypatch):
+    from plugins.gps import gpsd
+
+    monkeypatch.setattr(gpsd, "MAX_REPORT_BYTES", 8)
+    gps = gpsd.GpsdPlugin(log_fn=lambda *_: None, config={})
+
+    class OversizedSocket:
+        def recv(self, _size):
+            return b"123456789"
+
+    gps._sock = OversizedSocket()
+    gps._reader_loop()
+    assert gps.status().message == "gpsd report exceeds size limit"
+    assert not gps.status().fix
