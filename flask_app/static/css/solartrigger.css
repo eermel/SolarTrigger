@@ -1037,9 +1037,23 @@ header {
 
 .cam-rig-actions {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  /* Fixed track count: a full-width result row must never create
+     an additional button column when it becomes visible. */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
   margin-top: 12px;
+}
+.cam-rig-actions:has(> .sony-apply-settings[hidden]) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.cam-rig-actions > .cam-rig-button,
+.camera-rig-selector > .btn {
+  min-width: 0;
+  box-sizing: border-box;
+}
+.cam-rig-actions > .cam-rig-button:active,
+.camera-rig-selector > .btn:active {
+  transform: none;
 }
 .cam-rig-button {
   height: calc(var(--btn-h) * 1.5);
@@ -1291,7 +1305,10 @@ header {
   .sony-settings-table { font-size: 11px; }
   .sony-settings-table th, .sony-settings-table td { padding: 6px 4px; }
   .sony-settings-table thead th { font-size: 10px; }
-  .cam-rig-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cam-rig-actions,
+  .cam-rig-actions:has(> .sony-apply-settings[hidden]) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .sony-setting-value { color: var(--blue); }
 .sony-setting-target { color: var(--orange); }

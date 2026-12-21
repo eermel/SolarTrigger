@@ -117,3 +117,18 @@ def test_camera_page_has_rig_selector_and_table_headers():
     assert page.count('scope="col">Eclipse default') == 4
     assert page.count('scope="col">Status') == 4
     assert 'grid-template-columns:repeat(4' not in page
+
+
+def test_camera_action_grid_preserves_button_dimensions_when_result_appears():
+    css = (Path(__file__).resolve().parents[1] / "flask_app/static/css/solartrigger.css").read_text()
+    action_grid = css.split(".cam-rig-actions {", 1)[1].split("}", 1)[0]
+    assert "repeat(4, minmax(0, 1fr))" in action_grid
+    assert "auto-fit" not in action_grid
+    usb = css.split(".cam-rig-actions:has(> .sony-apply-settings[hidden]) {", 1)[1].split("}", 1)[0]
+    assert "repeat(3, minmax(0, 1fr))" in usb
+    assert ".cam-rig-maintenance-result { grid-column: 1 / -1; }" in css
+    pressed = css.split(".cam-rig-actions > .cam-rig-button:active,", 1)[1].split("}", 1)[0]
+    assert "transform: none;" in pressed
+    mobile = css.split("@media (max-width: 480px)", 1)[1]
+    assert ".cam-rig-actions:has(> .sony-apply-settings[hidden])" in mobile
+    assert "repeat(2, minmax(0, 1fr))" in mobile
