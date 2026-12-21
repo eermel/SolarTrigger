@@ -557,3 +557,15 @@ identity change, or uncertain release still fail closed. No skipped slot
 is replayed. A confirmed PHOTO budget overrun is counted once and logged as
 SONY_PHOTO_BUDGET_OVERRUN; later groups still require phase admission.
 These anomalies do not qualify the run for production.
+
+
+### USB GPS source in Devices
+
+Devices presents a single GPS USB source, routed through the OS-owned gpsd
+service. USB presence is based on the installed udev alias /dev/gps0, not
+an open gpsd socket or arbitrary serial port. A missing/dangling alias hides
+the USB option and acquisition controls, while the smartphone option remains
+available. Unplugging does not rewrite the saved source or invalidate an
+already acquired synchronization. The alias is checked on read-only status
+requests and included in USB hotplug polling. Legacy serial_nmea selections
+are displayed as GPS USB; the driver remains available to internal callers.

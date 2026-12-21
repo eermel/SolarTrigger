@@ -10,6 +10,7 @@ from __future__ import annotations
 import threading
 from datetime import datetime, timedelta, timezone
 from importlib import import_module
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 TTL = timedelta(hours=72)
@@ -91,8 +92,19 @@ def detect_camera(model: str | None = None) -> dict[str, Any]:
     return _result(bool(model), model, model, suggested)
 
 
+GPS_USB_PATH = Path("/dev/gps0")
+
+
 def detect_gps() -> dict[str, Any]:
-    return _probe_registry(gps.available_plugins(), loader=None)
+    """The OS owns the USB receiver through gpsd and its stable udev alias.
+
+    A listening gpsd socket is not evidence of hardware; arbitrary serial
+    ports can belong to mounts. A dangling alias is not presence either.
+    No serial port is opened and no GPS fix is needed.
+    """
+    present = GPS_USB_PATH.exists()
+    return _result(present, ["gpsd"] if present else [], None,
+                   "gpsd" if present else None)
 
 
 def detect_focuser() -> dict[str, Any]:

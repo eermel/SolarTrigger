@@ -57,3 +57,12 @@ def test_smartphone_geolocation_requires_secure_context():
 
 def test_smartphone_status_requires_a_smartphone_sync_source():
     assert "gps.source === SMARTPHONE_GPS_SOURCE" in SMARTPHONE_JS
+
+def test_usb_gps_is_one_conditional_option():
+    assert "gpsd: 'GPS USB'" in SMARTPHONE_JS
+    assert "GPS dongle — serial NMEA" not in SMARTPHONE_JS
+    assert "GPS dongle — gpsd" not in SMARTPHONE_JS
+    assert "const values = ['none', SMARTPHONE_GPS_SOURCE]" in SMARTPHONE_JS
+    assert "if (device.detected === true) values.push('gpsd')" in SMARTPHONE_JS
+    assert "(configured === 'gpsd' && usbPresent)" in SMARTPHONE_JS
+    assert "active: source !== 'none'" in SMARTPHONE_JS

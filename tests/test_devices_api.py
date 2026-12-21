@@ -53,6 +53,7 @@ def _detection(suggested="detected-plugin"):
 
 @pytest.fixture
 def devices_api(tmp_path, monkeypatch):
+    monkeypatch.setattr(device_helpers, "GPS_USB_PATH", tmp_path / "gps0")
     state_file = tmp_path / "state.json"
     state_store = StateStore(state_file)
     monkeypatch.setattr(flask_module, "_state_store", state_store)
@@ -161,7 +162,8 @@ def test_status_includes_only_persisted_devices_without_detection(
     response = client.get("/api/status")
 
     assert response.status_code == 200
-    assert response.get_json()["devices"] == persisted
+    expected = {**persisted, "gps": {**persisted["gps"], **device_helpers.detect_gps()}}
+    assert response.get_json()["devices"] == expected
     assert state_store.snapshot("devices") == persisted
     assert state_file.read_text(encoding="utf-8") == disk_before
 
@@ -187,8 +189,28 @@ def test_status_includes_ephemeral_devices_only_after_detect(
         name: {**persisted[name], **detected[name]}
         for name in CATEGORIES
     }
+    expected["gps"].update(device_helpers.detect_gps())
     expected["updated_at"] = persisted["updated_at"]
     assert response.get_json()["devices"] == expected
     assert state_store.snapshot("devices") == persisted
     assert state_store.snapshot("devices")["updated_at"] == persisted["updated_at"]
     assert state_file.read_text(encoding="utf-8") == disk_before
+
+def test_usb_gps_presence_tracks_hotplug_without_changing_selection(devices_api, tmp_path):
+    client, state_store, state_file = devices_api
+    persisted = _selections()
+    persisted["gps"] = {"plugin": "serial_nmea", "active": True}
+    state_store.update_section("devices", persisted, persist=True)
+    before = state_file.read_text()
+    alias = tmp_path / "gps0"
+    for present in (False, True, False):
+        if present:
+            alias.touch()
+        elif alias.exists():
+            alias.unlink()
+        data = client.get("/api/devices").get_json()["gps"]
+        assert data["detected"] is present
+        assert data["plugin"] == "gpsd"
+        assert data["suggested_plugin"] == ("gpsd" if present else None)
+        assert client.get("/api/rigs/devices/usb-presence").get_json()["gps_usb_present"] is present
+    assert state_file.read_text() == before

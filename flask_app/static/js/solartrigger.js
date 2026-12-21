@@ -20,7 +20,7 @@ const DEVICE_CATEGORIES = ['camera', 'gps', 'focuser', 'mount'];
 const DEVICE_LABELS = { camera: 'Camera', gps: 'GPS', focuser: 'Focuser', mount: 'Mount' };
 const DEVICE_PLUGIN_OPTIONS = {
   camera: ['sony', 'nikon-z', 'nikon-dslr'],
-  gps: ['serial_nmea', 'gpsd'],
+  gps: ['gpsd'],
   focuser: ['zwo_eaf'],
   mount: ['indi', 'onstep'],
 };
@@ -998,6 +998,7 @@ function escapeDeviceText(value) {
 
 function deviceOptions(category, device) {
   const values = ['none', ...DEVICE_PLUGIN_OPTIONS[category]];
+  if (category === 'gps' && device.detected !== true) return '<option value="none">None</option>';
   [device.plugin, device.suggested_plugin].forEach(value => {
     if (value && !values.includes(value)) values.push(value);
   });
@@ -2244,6 +2245,8 @@ async function refreshRigDevices(silent = false, fullLegacyDetect = true) {
       }
       renderDevices(devices);
       updateControlsVisibility(devices);
+    } else {
+      await fetchDevices();
     }
     await pollCameraCharacterization();
     await pollCameraValidation();
@@ -2269,7 +2272,7 @@ async function pollDeviceUsbPresence() {
       throw new Error(payload.error || `HTTP error ${response.status}`);
     }
 
-    const signature = JSON.stringify(payload.signature || []);
+    const signature = JSON.stringify([payload.signature || [], payload.gps_usb_present === true]);
     if (deviceUsbPresenceSignature === null) {
       deviceUsbPresenceSignature = signature;
       return;

@@ -127,26 +127,24 @@ class _Probe:
         return self.outcome
 
 
-@pytest.mark.parametrize(
-    ("outcomes", "detected", "suggested"),
-    [
-        ({"gpsd": True, "nmea": False}, True, "gpsd"),
-        ({"gpsd": True, "nmea": True}, True, None),
-        ({"gpsd": False, "nmea": False}, False, None),
-        ({"gpsd": RuntimeError("unavailable"), "nmea": True}, True, "nmea"),
-    ],
-)
-def test_detect_gps_probes_registry_classes(monkeypatch, outcomes, detected, suggested):
-    registry = {plugin_id: _Probe(outcome) for plugin_id, outcome in outcomes.items()}
-    monkeypatch.setattr(devices.gps, "available_plugins", lambda: registry)
+def test_detect_gps_uses_only_the_live_udev_alias(monkeypatch, tmp_path):
+    alias = tmp_path / "gps0"
+    target = tmp_path / "ttyUSB0"
+    monkeypatch.setattr(devices, "GPS_USB_PATH", alias)
+    monkeypatch.setattr(devices.gps, "available_plugins",
+                        lambda: pytest.fail("GPS detection must not probe drivers"))
 
-    result = devices.detect_gps()
+    assert devices.detect_gps()["detected"] is False
+    alias.symlink_to(target)
+    assert devices.detect_gps()["detected"] is False
+    target.touch()
+    assert devices.detect_gps() == {
+        "detected": True, "detected_info": ["gpsd"],
+        "detected_model": None, "suggested_plugin": "gpsd",
+    }
+    target.unlink()
+    assert devices.detect_gps()["detected"] is False
 
-    assert result["detected"] is detected
-    assert result["detected_info"] == [
-        plugin_id for plugin_id, outcome in outcomes.items() if outcome is True
-    ]
-    assert result["suggested_plugin"] == suggested
 
 
 @pytest.mark.parametrize("category", ["focuser", "mount"])
@@ -270,11 +268,8 @@ def test_detection_only_probes_without_persisting_or_acting(monkeypatch):
         "camera_plugin_for_model",
         lambda _model: None,
     )
-    monkeypatch.setattr(
-        devices.gps,
-        "available_plugins",
-        lambda: {"gps-reader": ReadOnlyPlugin("gps-reader")},
-    )
+    monkeypatch.setattr(devices, "GPS_USB_PATH",
+                        type("PresentAlias", (), {"exists": lambda self: True})())
     for category, loader_name in (("focuser", "load_focuser"), ("mount", "load_mount")):
         registry = getattr(devices, category)
         monkeypatch.setattr(
@@ -294,6 +289,5 @@ def test_detection_only_probes_without_persisting_or_acting(monkeypatch):
     assert all(result[name]["detected"] for name in ("gps", "focuser", "mount"))
     assert sorted(calls) == [
         ("focuser", "probe"),
-        ("gps-reader", "probe"),
         ("mount", "probe"),
     ]

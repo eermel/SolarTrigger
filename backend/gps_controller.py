@@ -36,6 +36,8 @@ class GpsController:
         devices = self.state.snapshot("devices") or {}
         gps = devices.get("gps") or {}
         source = gps.get("plugin") if isinstance(gps, dict) else None
+        if source == "serial_nmea":
+            source = "gpsd"  # Legacy USB selection; the OS owns the receiver.
         return source if source not in (None, "", "none") else None
 
     @staticmethod

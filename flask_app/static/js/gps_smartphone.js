@@ -6,8 +6,7 @@
   const CLOCK_LOW_RTT_SAMPLE_COUNT = 4;
   const GPS_SOURCE_LABELS = {
     none: 'None',
-    serial_nmea: 'GPS dongle — serial NMEA',
-    gpsd: 'GPS dongle — gpsd',
+    gpsd: 'GPS USB',
     smartphone: 'Smartphone — geolocation + UTC',
   };
 
@@ -53,18 +52,19 @@
     const deviceStatus = document.querySelector(
       '[data-device-category="gps"] .device-status'
     );
-    if (deviceStatus && source === SMARTPHONE_GPS_SOURCE) {
-      deviceStatus.textContent = 'Selected source: smartphone browser geolocation + UTC';
+    if (deviceStatus) {
+      deviceStatus.hidden = source !== SMARTPHONE_GPS_SOURCE && !state.gpsDeviceDetected;
+      deviceStatus.textContent = source === SMARTPHONE_GPS_SOURCE
+        ? 'Selected source: smartphone browser geolocation + UTC'
+        : 'GPS USB detected';
     }
   }
 
   deviceOptions = function(category, device) {
     if (category !== 'gps') return baseDeviceOptions(category, device);
 
-    const values = ['none', ...DEVICE_PLUGIN_OPTIONS.gps];
-    [device.plugin, device.suggested_plugin].forEach(value => {
-      if (value && !values.includes(value)) values.push(value);
-    });
+    const values = ['none', SMARTPHONE_GPS_SOURCE];
+    if (device.detected === true) values.push('gpsd');
 
     return values.map(value => {
       const escapedValue = escapeDeviceText(value);
@@ -74,25 +74,22 @@
   };
 
   renderDevices = function(devices) {
-    const source = devices && devices.gps && devices.gps.plugin
-      ? devices.gps.plugin
-      : 'none';
-
-    // A smartphone is not USB-detected.  Once explicitly selected, expose it
-    // as an available logical source; actual browser permission/capability is
-    // checked only when the operator starts synchronization.
-    const renderedDevices = source === SMARTPHONE_GPS_SOURCE
-      ? {
-          ...devices,
-          gps: {
-            ...(devices.gps || {}),
-            detected: true,
-          },
-        }
-      : devices;
-
+    const gps = (devices && devices.gps) || {};
+    const usbPresent = gps.detected === true;
+    const configured = gps.plugin === 'serial_nmea' ? 'gpsd' : gps.plugin;
+    // Keep the persisted source intact on unplug. Present no unavailable
+    // USB option and no USB sync action; smartphone remains selectable.
+    const source = configured === SMARTPHONE_GPS_SOURCE ||
+      (configured === 'gpsd' && usbPresent) ? configured : 'none';
     state.gpsSource = source;
-    baseRenderDevices(renderedDevices);
+    baseRenderDevices({
+      ...devices,
+      gps: {
+        ...gps,
+        plugin: source,
+        active: source !== 'none',
+      },
+    });
     updateGpsSourceUi(source);
   };
 

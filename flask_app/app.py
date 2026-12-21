@@ -202,7 +202,7 @@ from backend.state_store import StateStore
 from backend.event_log import EventLog
 from backend.gps_controller import GpsController
 from backend.devices import CATEGORIES as DEVICE_CATEGORIES
-from backend.devices import detect_all, normalize_selection, ttl_expired
+from backend.devices import detect_all, detect_gps, normalize_selection, ttl_expired
 from backend.device_identity import identity_key
 from backend import rig_trace
 from backend import audio_service
@@ -816,6 +816,11 @@ def _devices_snapshot():
     for name in DEVICE_CATEGORIES:
         selected = devices.setdefault(name, {"plugin": "none", "active": False})
         selected.update(detection.get(name, {}))
+    # GPS availability is a cheap OS presence check, never a cached scan or
+    # a probe of gpsd/serial hardware. A hot-unplug must immediately hide USB.
+    devices["gps"].update(detect_gps())
+    if devices["gps"].get("plugin") == "serial_nmea":
+        devices["gps"]["plugin"] = "gpsd"
     return devices
 
 
@@ -960,6 +965,8 @@ def api_devices_set():
     for name in DEVICE_CATEGORIES:
         if name in payload:
             normalized = normalize_selection(payload[name])
+            if name == "gps" and normalized.get("plugin") == "serial_nmea":
+                normalized["plugin"] = "gpsd"
             selections[name] = {
                 "plugin": normalized.get("plugin"),
                 "active": normalized["active"],
@@ -1048,6 +1055,7 @@ def api_rig_device_usb_presence():
     """Return a cheap sysfs-only USB topology fingerprint."""
     return jsonify({
         "signature": [list(entry) for entry in usb_presence_signature()],
+        "gps_usb_present": detect_gps()["detected"],
     })
 
 

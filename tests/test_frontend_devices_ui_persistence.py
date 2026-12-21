@@ -26,7 +26,7 @@ def test_devices_refresh_also_reload_gps_state():
 
     assert "/api/rigs/devices/refresh" in function
     assert "/api/devices/detect" in function
-    assert "await fetchDevices();" not in function
+    assert "await fetchDevices();" in function
     assert "await pollCameraCharacterization();" in function
     assert "await pollCameraValidation();" in function
 
