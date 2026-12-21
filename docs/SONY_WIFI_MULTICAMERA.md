@@ -746,3 +746,9 @@ proof of Wi-Fi reliability in Egypt. Repeat the final normal system dry-run
 with the intended optics, media, power, and Wi-Fi range, and inspect RAW
 counts and phase boundaries before travel. No forced shutter replay and no
 manual deletion of the native pending marker are authorized.
+
+Emergency Totality uses an explicit unscheduled intent. Its epoch timestamp is
+only IPC metadata, never a Sony release target. Native SET/readback and one-shot
+release guards remain active; no GPS deadline or release tolerance applies and
+a SET duration overrun does not suppress an otherwise verified emergency
+capture. Ordinary scheduled captures retain all existing timing checks.

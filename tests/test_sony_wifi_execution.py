@@ -288,3 +288,45 @@ def test_strict_qualification_cannot_reinitialize_after_uncertain_capture():
         executor.trigger_prepared(executor.prepare_capture(intent(['1/500'])))
     with pytest.raises(SonyBridgeError, match='QUALIFICATION_ABORTED'):
         executor.initialize()
+
+
+def test_emergency_asap_ignores_epoch_but_next_normal_slot_remains_timed():
+    from dataclasses import replace
+    from datetime import timezone
+    calls = []
+    def execute(group, identity, **kw):
+        calls.append((group.count, kw))
+        return dict(identity=identity, prepare_ms=10, photo_ms=20,
+                    release_error_ms=25, result={'command_ms': .02, 'first_ms': 100},
+                    over_budget=False)
+    clock = SimpleNamespace(remaining=lambda _: (_ for _ in ()).throw(
+        AssertionError('emergency accessed wall clock')))
+    executor = SonyQualificationExecutor(SimpleNamespace(execute_qualified_group=execute),
+        'mac', 'test', timed=True, single_group_only=False,
+        operational_dry_run=True, clock=clock)
+    executor._active = (MODEL, capabilities(), {})
+    executor._iso, executor._aperture = 100, 0
+    emergency = replace(intent(['1/4000', '1/2000', '1/1000', '1/500', '1/250',
+                                '1/125', '1/60', '1/30', '1/15', '1/8',
+                                '1/4', '1/2', '1', '2']),
+        origin='emergency_totality', target_time=datetime(1970, 1, 1, tzinfo=timezone.utc),
+        deadline=None, overflow_policy=None)
+    prepared = executor.prepare_capture(emergency)
+    result = executor.trigger_prepared(prepared)
+    assert result.frames == result.planned == 14
+    assert len(calls) > 1
+    assert all(kw['asap'] and kw['target_monotonic'] is None
+               and kw['deadline_monotonic'] is None and 'timing_tolerance_ms' not in kw
+               for _, kw in calls)
+    prepared = executor.prepare_capture(emergency)
+    with pytest.raises(SonyBridgeError, match='INVALID_EMERGENCY_INTENT'):
+        executor.trigger_prepared(prepared, monotonic_deadline=1)
+    normal = intent(['1/500'])
+    executor.clock = SimpleNamespace(remaining=lambda _: 3)
+    result = executor.trigger_prepared(executor.prepare_capture(normal))
+    assert result.frames == 1
+    assert calls[-1][1]['timing_tolerance_ms'] == 500
+    assert 'asap' not in calls[-1][1]
+    executor.operational_dry_run = False
+    with pytest.raises(SonyBridgeError, match='INVALID_EMERGENCY_INTENT'):
+        executor.prepare_capture(emergency)

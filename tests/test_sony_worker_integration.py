@@ -469,7 +469,7 @@ def test_phase_adapter_through_ipc_and_native_mock(registry, tmp_path, monkeypat
     clock.configure()
     logs = []
     if timed == "dryrun":
-        from datetime import timedelta, timezone
+        from datetime import datetime, timedelta, timezone
         from contextlib import closing
         from scripts.camera_ipc_client import CameraIpcClient
         from scripts.fanout_camera_adapter import FanoutCameraAdapter
@@ -526,6 +526,13 @@ def test_phase_adapter_through_ipc_and_native_mock(registry, tmp_path, monkeypat
                     prepared = adapter.prepare_capture(CaptureIntent(
                         None, None, None, ["1/500"], "partial", target, deadline, "truncate"))
                     assert adapter.trigger_prepared(prepared, deadline=deadline).frames == 1
+                    # Actual emergency intent, through real IPC and native mock.
+                    emergency = CaptureIntent(None, None, None,
+                        ["1/1000", "1/500", "1/250"], "totality",
+                        datetime(1970, 1, 1, tzinfo=timezone.utc), None, None,
+                        origin="emergency_totality")
+                    result = adapter.trigger_prepared(adapter.prepare_capture(emergency), deadline=None)
+                    assert result.frames == result.planned == 3
             finally:
                 runtime.close_ipc_session(lease.session_id)
             runtime.shutdown()

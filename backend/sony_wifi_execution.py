@@ -189,6 +189,7 @@ class SonyQualificationExecutor:
         self.operational_dry_run = operational_dry_run
         self._active = None
         self._prepared = None
+        self._prepared_asap = False
         self._failed = False
         self._reference = None
         self.production_evidence = None
@@ -283,6 +284,12 @@ class SonyQualificationExecutor:
     def prepare_capture(self, intent):
         if self._active is None or self._failed:
             raise SonyBridgeError('SONY_WIFI_INITIALIZATION_REQUIRED')
+        # Emergency Totality uses a protocol-only epoch timestamp. It is
+        # deliberately independent of GPS/wall-clock and has no phase deadline.
+        asap = intent.origin == "emergency_totality"
+        if asap and (not self.operational_dry_run or intent.phase != "totality"
+                     or intent.deadline is not None or intent.overflow_policy is not None):
+            raise SonyBridgeError('INVALID_EMERGENCY_INTENT')
         model, capabilities, _ = self._active
         if self.operational_dry_run:
             model = {**model, "set_overhead_ms": model["set_overhead_ms"] + OPERATIONAL_SET_MARGIN_MS}
@@ -292,10 +299,11 @@ class SonyQualificationExecutor:
             (g.set_ms+g.photo_ms)/1000 for g in groups),
             exposures_s=[v for g in groups for v in g.views_s],
             planned_count=sum(g.count for g in groups), plugin_name='sony_sdk',
-            prepare_lead_s=groups[0].set_ms/1000, target_time=intent.target_time)
+            prepare_lead_s=groups[0].set_ms/1000, target_time=None if asap else intent.target_time)
         if self.timed and self.single_group_only and len(groups) != 1:
             raise SonyBridgeError('TIMED_QUALIFICATION_REQUIRES_ONE_NATIVE_GROUP')
         self._prepared = prepared
+        self._prepared_asap = asap
         return prepared
 
     def discard_prepared(self, prepared):
@@ -315,6 +323,10 @@ class SonyQualificationExecutor:
         if self._active is None or self._failed or self._prepared is not prepared:
             raise SonyBridgeError('STALE_PREPARATION')
         self._prepared = None  # consume before every attempt
+        asap, self._prepared_asap = self._prepared_asap, False
+        if asap and (deadline is not None or monotonic_deadline is not None):
+            raise SonyBridgeError('INVALID_EMERGENCY_INTENT')
+        timed = self.timed and not asap
         if monotonic_deadline is None and deadline is not None:
             monotonic_deadline = time.monotonic() + self._remaining(deadline)
         target = None
@@ -330,7 +342,7 @@ class SonyQualificationExecutor:
                     utc_naive(deadline) - utc_naive(prepared.target_time)).total_seconds()
             else:
                 target = time.monotonic() + self._remaining(prepared.target_time)
-        if self.timed and target is None:
+        if timed and target is None:
             self._failed = True
             raise SonyBridgeError('MISSING_TIMING_TARGET')
         model, capabilities, identity = self._active
@@ -341,7 +353,8 @@ class SonyQualificationExecutor:
                 outcome = self.supervisor.execute_qualified_group(
                     group, identity, target_monotonic=target if index == 0 else None,
                     deadline_monotonic=monotonic_deadline,
-                    **({"timing_tolerance_ms": 500} if self.timed and index == 0 else {}),
+                    **({"timing_tolerance_ms": 500} if timed and index == 0 else {}),
+                    **({"asap": True} if asap else {}),
                     **({"allow_verified_skip": True} if self.operational_dry_run else {}))
                 if outcome is None:
                     return CaptureResult(frames, prepared.planned_count, 'deadline')
@@ -359,7 +372,7 @@ class SonyQualificationExecutor:
                 self.log(f"SONY_QUALIFICATION_GROUP frames={group.count} "
                          f"SET={outcome['prepare_ms']:.1f}/{group.set_ms}ms "
                          f"PHOTO={outcome['photo_ms']:.1f}/{group.photo_ms}ms")
-                if self.timed and index == 0:
+                if timed and index == 0:
                     self.log(f"SONY_TIMING frames={group.count} "
                              f"release_error_ms={outcome['release_error_ms']:+.3f} "
                              f"sdk_call_ms={outcome['result']['command_ms']:.3f} "

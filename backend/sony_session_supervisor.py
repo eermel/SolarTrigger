@@ -454,7 +454,7 @@ class SonySessionSupervisor:
             self._op_lock.release()
 
     def execute_qualified_group(self, group, identity, *, target_monotonic=None,
-                                deadline_monotonic=None, timing_tolerance_ms=None, allow_verified_skip=False):
+                                deadline_monotonic=None, timing_tolerance_ms=None, allow_verified_skip=False, asap=False):
         """One scheduler SET/PHOTO group, with hardware admission deadline.
 
         This path is used by the explicitly authorized phase-qualification
@@ -462,6 +462,8 @@ class SonySessionSupervisor:
         guard. Never retry a failed or uncertain release.
         """
         from backend.sony_wifi_profile import _confirmed_result
+        if asap and any(value is not None for value in (target_monotonic, deadline_monotonic, timing_tolerance_ms)):
+            raise SonyBridgeError("INVALID_EMERGENCY_INTENT")
         now = time.monotonic
         set_s, photo_s = group.set_ms/1000, group.photo_ms/1000
         def fits(set_remaining=0):
@@ -511,7 +513,7 @@ class SonySessionSupervisor:
                 self._publish('READY', last_capture_outcome='NOT_ADMITTED')
                 return {'not_admitted': code, 'prepare_ms': (t1-t0)*1000}
 
-            if (t1-t0)*1000 > group.set_ms:
+            if not asap and (t1-t0)*1000 > group.set_ms:
                 return skip_before_release('SONY_WIFI_TIMING_BUDGET_EXCEEDED')
             # No PHOTO before the requested target. The SDK performs its own
             # generation/readback/deadline/marker verification before release.

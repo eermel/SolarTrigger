@@ -648,6 +648,9 @@ def run_emergency_totality(
             )
             if not camera_configured:
                 retry_full_initialize = True
+            if frames == 0:
+                # Refused (not released) groups must not hammer the worker.
+                stopped.wait(0.5)
         except Exception as exc:
             heartbeat_fn("capture.error")
             stats["errors"] += 1
