@@ -23,7 +23,8 @@ class _UnavailableRegistry:
 
 
 class SonyWorkerService:
-    def __init__(self, camera_identity, *, registry=None, supervisor_factory=SonySessionSupervisor):
+    def __init__(self, camera_identity, *, registry=None, supervisor_factory=SonySessionSupervisor,
+                 qualification=False, focus_mode="operator", clock=None, qualification_directory=None, log_fn=print):
         self.mac = sony_binding_mac(camera_identity)
         try:
             self.registry = registry if registry is not None else SonyCameraRegistry()
@@ -39,6 +40,13 @@ class SonyWorkerService:
         self.plugin = None
         self.supervisor = supervisor_factory(self.registry, self.mac)
         self.supervisor.start()
+        self._qualification = None
+        if qualification:
+            from backend.sony_wifi_execution import SonyQualificationExecutor
+            from backend.sony_wifi_profile import DIRECTORY
+            self._qualification = SonyQualificationExecutor(
+                self.supervisor, self.mac, self.model, focus_mode=focus_mode, clock=clock,
+                directory=DIRECTORY if qualification_directory is None else qualification_directory, log_fn=log_fn)
 
     @property
     def connected(self):
@@ -130,11 +138,28 @@ class SonyWorkerService:
     def _unqualified(self, *args, **kwargs):
         raise SonyBridgeError("SONY_WIFI_PROFILE_REQUIRED")
 
-    init_settings = _unqualified
-    set_exposure_settings = _unqualified
-    apply_phase_settings = _unqualified
-    prepare_capture = _unqualified
-    trigger_prepared = _unqualified
+    def _qualification_call(self, method, *args, **kwargs):
+        if self._qualification is None:
+            return self._unqualified()
+        return getattr(self._qualification, method)(*args, **kwargs)
+
+    def init_settings(self, *args, **kwargs):
+        return self._qualification_call('initialize', *args, **kwargs)
+
+    def set_exposure_settings(self, *args, **kwargs):
+        return self._qualification_call('apply_phase_settings', *args, **kwargs)
+
+    apply_phase_settings = set_exposure_settings
+
+    def prepare_capture(self, intent):
+        return self._qualification_call('prepare_capture', intent)
+
+    def trigger_prepared(self, prepared, *args, **kwargs):
+        return self._qualification_call('trigger_prepared', prepared, *args, **kwargs)
+
+    def discard_prepared(self, prepared):
+        return self._qualification_call('discard_prepared', prepared)
+
     preflight = _unqualified
     get_parameter = _unqualified
     set_parameter = _unqualified

@@ -442,3 +442,39 @@ No RIG optics, focus selection or device assignment is changed.
 Changing physical focus modes can invalidate an existing initialization
 reference: validation still requires matching initialized settings; it does
 not silently authorize a timing profile for a different configuration.
+
+### Phase adapter hardware qualification (offline)
+
+The next admission gate exercises the normal CameraIpcServer,
+FanoutCameraAdapter, per-camera process/thread and native guarded
+`prepare_production` / `fire_production` operations. It is an explicit
+maintenance-only qualification; ordinary Trigger leases still reject Sony
+Wi-Fi, and the physical reference PASS does not authorize an eclipse run.
+
+With a valid physical reference check and camera ready, stop the portal and
+runtime (after verifying that neither Trigger nor characterization is
+running), then run as the normal runtime service user (root on the demo Pi):
+
+```bash
+sudo ~/solartrigger/venv/bin/python -m tools.sony_wifi_qualify 0C:80:2F:6E:FC:CF --yes
+```
+
+This is 13 real RAW: a single, an exact 3-frame partial bracket, and an
+exact 9-frame totality bracket from 1/30 s to 8 s. An additional request
+with an insufficient deadline must admit zero releases. The operator
+retains control of focus and fixed aperture (use the same focus
+configuration as physical reference validation). No RIG is required
+or changed. Separate initialization readback must match the validated
+reference. The plan selects exact physical shutter choices and native
+brackets where beneficial; no added frames or crossing materialized ISO
+or sequence-group boundaries. Each group's measured SET and PHOTO must
+fit its characterized budget. On uncertain release, failure or
+generation change, there is no automatic replay.
+
+A successful report is `PHASE_ADAPTER_PASS`, with
+`production_ready: false`. It confirms adapter execution and callback
+counts, not physical shutter timestamp or an entire eclipse timeline.
+Inspect native group logs for 1, 3 and 9 frames, and restart both
+services when finished. Full timed phase qualification, including
+measured trigger timing and multicamera admission, remains a separate
+gate.

@@ -1,0 +1,78 @@
+"""Sony phase adapter planning and one-shot qualification admission."""
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+import pytest
+
+from backend.sony_sdk_client import SonyBridgeError
+from backend.sony_wifi_execution import plan_groups, SonyQualificationExecutor
+from backend.sony_wifi_profile import BRACKET_DRIVE, shutter_code
+from services.camera_service import CaptureIntent
+
+
+def capabilities():
+    speeds = ['1/4000', '1/2000', '1/1000', '1/500', '1/250', '1/125',
+              '1/60', '1/30', '1/15', '1/8', '1/4', '1/2', '1', '2', '4', '8']
+    def choices(values):
+        return {'readable': True, 'writable': True, 'choices': values}
+    return {'ShutterSpeed': choices([shutter_code(s) for s in speeds]),
+            'IsoSensitivity': choices([100, 200]),
+            'DriveMode': choices([1, *BRACKET_DRIVE.values()]),
+            'FNumber': choices([400, 800])}
+
+
+MODEL = {'supported_bracket_frames': [3, 5, 7, 9], 'set_overhead_ms': 1000,
+         'single_eclipse_overhead_ms': 2000, 'single_overhead_ms': 3000,
+         'bracket_overhead_ms': 2000, 'bracket_inter_image_ms': 250}
+
+
+def intent(speeds=None, exposure_plan=None):
+    now = datetime.now()
+    return CaptureIntent(None, None, None, speeds, 'totality', now,
+                         now+timedelta(seconds=40), 'truncate', exposure_plan=exposure_plan)
+
+
+def plan(request):
+    return plan_groups(request, iso=100, aperture=0, model=MODEL, capabilities=capabilities())
+
+
+def test_native_exact_brackets_and_budget_for_long_totality():
+    assert [g.count for g in plan(intent(['1/1000', '1/500', '1/250']))] == [3]
+    groups = plan(intent(['1/30', '1/15', '1/8', '1/4', '1/2', '1', '2', '4', '8']))
+    assert [g.count for g in groups] == [9]
+    assert groups[0].photo_ms >= 1000*sum(groups[0].views_s)
+    assert groups[0].set_ms == 1000
+
+
+def test_materialized_iso_and_group_boundaries_are_authoritative():
+    rows = [dict(shutter=s, iso=i, sequence_group=g) for s, i, g in
+            [('1/1000', 100, 'a'), ('1/500', 200, 'a'), ('1/250', 200, 'b')]]
+    groups = plan(intent(exposure_plan=rows))
+    assert [(g.count, g.iso) for g in groups] == [(1, 100), (1, 200), (1, 200)]
+    with pytest.raises(ValueError, match='not advertised'):
+        plan(intent(['1/8000']))
+    assert [g.count for g in plan(intent(['1/250', '1/500', '1/1000']))] == [1, 1, 1]
+
+
+def test_deadline_and_failure_consume_token_without_replay():
+    calls = []
+    def execute(group, identity, **kw):
+        calls.append(group)
+        return None
+    executor = SonyQualificationExecutor(SimpleNamespace(execute_qualified_group=execute), 'mac', 'test')
+    executor._active = (MODEL, capabilities(), {})
+    executor._iso, executor._aperture = 100, 0
+    prepared = executor.prepare_capture(intent(['1/500']))
+    result = executor.trigger_prepared(prepared)
+    assert (result.frames, result.planned, result.detail) == (0, 1, 'deadline')
+    with pytest.raises(SonyBridgeError, match='STALE_PREPARATION'):
+        executor.trigger_prepared(prepared)
+    assert len(calls) == 1
+
+    def fail(*args, **kwargs):
+        raise SonyBridgeError('CAPTURE_NOT_CONFIRMED')
+    executor.supervisor.execute_qualified_group = fail
+    prepared = executor.prepare_capture(intent(['1/500']))
+    with pytest.raises(SonyBridgeError, match='CAPTURE_NOT_CONFIRMED'):
+        executor.trigger_prepared(prepared)
+    with pytest.raises(SonyBridgeError, match='INITIALIZATION_REQUIRED'):
+        executor.prepare_capture(intent(['1/500']))

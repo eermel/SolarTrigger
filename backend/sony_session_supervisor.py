@@ -362,6 +362,91 @@ class SonySessionSupervisor:
         finally:
             self._op_lock.release()
 
+    def execute_qualified_group(self, group, identity, *, target_monotonic=None,
+                                deadline_monotonic=None):
+        """One scheduler SET/PHOTO group, with hardware admission deadline.
+
+        This path is used by the explicitly authorized phase-qualification
+        executor. It uses the unchanged native pending marker and release
+        guard. Never retry a failed or uncertain release.
+        """
+        from backend.sony_wifi_profile import _confirmed_result
+        now = time.monotonic
+        set_s, photo_s = group.set_ms/1000, group.photo_ms/1000
+        def fits(set_remaining=0):
+            if deadline_monotonic is None:
+                return True
+            return max(now()+set_remaining, target_monotonic or 0) + photo_s < deadline_monotonic
+
+        if not fits(set_s):
+            return None
+        wait = 2.0 if deadline_monotonic is None else min(2.0, max(0., deadline_monotonic-now()))
+        if self._stop.is_set() or not self._op_lock.acquire(timeout=wait):
+            raise SonyBridgeError('SUPERVISOR_BUSY')
+        native_token = None
+        attempted = False
+        try:
+            if self._client is None or self._stop.is_set():
+                raise SonyBridgeError('CAMERA_NOT_READY')
+            self._observe()
+            if self._characterization_identity() != identity:
+                raise SonyBridgeError('STALE_PREPARATION')
+            self._prepared = None
+            if not fits(set_s):
+                return None
+            t0 = now()
+            args = (group.shutter, group.iso, group.aperture)
+            if group.count > 1:
+                args += (group.count,)
+            raw = self._client.call('prepare_production', *args, timeout_s=30)
+            t1 = now()
+            if (not isinstance(raw, dict) or type(raw.get('token')) is not int or raw['token'] <= 0
+                    or any(type(raw.get(k)) is not int or raw[k] != identity[k] for k in _SESSION_COUNTS)):
+                raise SonyBridgeError('STALE_PREPARATION')
+            native_token = raw['token']
+            if (t1-t0)*1000 > group.set_ms:
+                raise SonyBridgeError('SONY_WIFI_TIMING_BUDGET_EXCEEDED')
+            # No PHOTO before the requested target. The SDK performs its own
+            # generation/readback/deadline/marker verification before release.
+            while target_monotonic is not None and now() < target_monotonic:
+                if not fits():
+                    return None
+                if self._stop.wait(min(0.05, max(0., target_monotonic-now()))):
+                    raise SonyBridgeError('CAMERA_NOT_READY')
+            if not fits():
+                return None
+            latest = now()+5 if deadline_monotonic is None else deadline_monotonic-photo_s
+            if now() >= latest:
+                return None
+            self._publish('CAPTURING', last_capture_outcome='IN_PROGRESS')
+            attempted = True
+            t2 = now()
+            result = self._client.call('fire_production', native_token, 30, int(latest*1e9),
+                timeout_s=max(45, 2*sum(group.views_s)+25+group.count))
+            t3 = now()
+            _confirmed_result(result, group.count)
+            self._publish('VERIFYING', last_capture_outcome='EVENTS_OK')
+            self._observe()
+            next_identity = {**identity, 'captures': identity['captures']+group.count}
+            if self._characterization_identity() != next_identity:
+                raise SonyBridgeError('STALE_PREPARATION')
+            return {'identity': next_identity, 'prepare_ms': (t1-t0)*1000,
+                    'photo_ms': (t3-t2)*1000, 'over_budget': (t3-t2)*1000 > group.photo_ms,
+                    'result': result}
+        except SonyBridgeError as exc:
+            self._publish('VERIFYING', error=exc.code,
+                          last_capture_outcome='UNCERTAIN' if attempted else 'NOT_ADMITTED')
+            if exc.code in _TRANSPORT:
+                self._lost_transport(exc.code)
+            raise
+        finally:
+            try:
+                # A non-admitted SET token must not survive the operation.
+                if native_token is not None and not attempted and self._client is not None:
+                    self._client.call('discard_production', native_token, timeout_s=5)
+            finally:
+                self._op_lock.release()
+
     def capture(self, count, *, timeout_s=3650, acquire_timeout_s=0.0):
         """Explicit diagnostic capture only; never enqueued or repeated."""
         if type(count) is not int or count not in (1, 3, 5, 9):

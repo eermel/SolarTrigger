@@ -412,3 +412,69 @@ def test_unbound_registry_camera_uses_real_temporary_worker(registry, tmp_path):
     finally:
         job.shutdown(timeout=20)
         runtime.shutdown()
+
+
+def _mock_qualification_main(*args):
+    import services.sony_worker_service as svc
+    svc.SonyCameraRegistry = _mock_factory
+    _camera_process_main(*args, sony_qualification=True,
+                         qualification_directory=os.environ['TEST_SONY_PROFILES'])
+
+
+def test_phase_adapter_through_ipc_and_native_mock(registry, tmp_path, monkeypatch):
+    from backend.sony_wifi_profile import (make_candidate, save_candidate, reference_check,
+        validation_plan, bracket_views, shutter_code)
+    from backend.trigger_runtime import RuntimeClock
+    from tools.sony_wifi_qualify import run_qualification
+
+    mac = MACS[0]
+    record = register(registry, mac)
+    owner = SonySessionSupervisor(registry, mac, poll_s=.05)
+    owner.tick()
+    try:
+        live = owner.characterization_plan('operator')
+    finally:
+        assert owner.stop()
+
+    # Synthetic timing evidence is exclusively for this mock test.
+    def sample(cell):
+        shutter, iso, aperture = cell[:3]
+        count = cell[3] if len(cell) > 3 else 1
+        views = bracket_views(shutter, count)
+        photo = sum(views)*1000+3500
+        data = dict(shutter=shutter, iso=iso, aperture=aperture, prepare_ms=1500,
+                    photo_ms=photo, ready_ms=photo-10, first_ms=100,
+                    last_ms=100+count-1, command_ms=50, events_ms=list(range(100, 100+count)))
+        if count > 1:
+            data.update(frames=count, step_ev=1, predicted_views_s=views)
+        return data
+
+    directory = tmp_path / 'profiles'
+    monkeypatch.setenv('TEST_SONY_PROFILES', str(directory))
+    cells = [(shutter_code('1/500'), 100, 0, n) for n in (1, 3, 5, 7, 9)]
+    reference = make_candidate(mac, record['model'], [sample(c) for c in cells for _ in range(3)])
+    save_candidate(reference, directory)
+    expected = validation_plan(reference, live['cells'], live_capabilities=live['capabilities'])
+    check = reference_check(reference, mac, [sample(c) for c, _ in expected], directory,
+                            live_cells=live['cells'], live_capabilities=live['capabilities'],
+                            initialization_settings=live['initialization_settings'])
+    assert check['status'] == 'PASS'
+    clock = RuntimeClock()
+    clock.configure()
+    logs = []
+    worker = ProcessCameraWorker(1, clock=clock, call_timeout_s=150,
+                                 process_target=_mock_qualification_main, log_fn=logs.append)
+    worker.configure_camera(record)
+    # The mock lacks the long shutter grid offered by the real A7 V.
+    steps = (
+        ('partial-single', 'partial', ['1/500']),
+        ('partial-bracket', 'partial', ['1/1000', '1/500', '1/250']),
+        ('totality-bracket', 'totality', ['1/4000', '1/2000', '1/1000', '1/500',
+                                        '1/250', '1/125', '1/60', '1/30', '1/15']),
+    )
+    report = run_qualification(worker, clock, steps=steps, log=logs.append)
+    assert report['status'] == 'PHASE_ADAPTER_PASS'
+    assert report['captures'] == 13 and report['production_ready'] is False
+    assert [row['frames'] for row in report['checks']] == [1, 3, 9, 0]
+    assert [int(line.split('frames=')[1].split()[0]) for line in logs
+            if 'SONY_QUALIFICATION_GROUP frames=' in line] == [1, 3, 9]

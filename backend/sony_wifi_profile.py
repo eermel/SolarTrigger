@@ -522,7 +522,7 @@ def reference_check(profile, mac, measurements, directory=DIRECTORY, *, publish=
     return result
 
 
-def load_reference_check(profile, mac, directory=DIRECTORY):
+def load_reference_check(profile, mac, directory=DIRECTORY, *, include_evidence=False):
     try:
         with validation_path(mac, directory).open() as stream:
             record = json.load(stream)
@@ -538,7 +538,7 @@ def load_reference_check(profile, mac, directory=DIRECTORY):
                                      initialization_settings=record['initialization_settings'])
         if any(calculated[k] != record[k] for k in calculated if k != 'checked_at_utc'):
             raise ValueError('Invalid validation evidence')
-        return {k: record[k] for k in ('status', 'captures', 'checked_at_utc')}
+        return record if include_evidence else {k: record[k] for k in ('status', 'captures', 'checked_at_utc')}
     except FileNotFoundError:
         return {'status': 'REQUIRED'}
     except (OSError, ValueError, TypeError, KeyError, ArithmeticError):

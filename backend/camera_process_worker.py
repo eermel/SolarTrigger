@@ -99,6 +99,7 @@ def _camera_process_main(
     camera_entry: dict[str, Any],
     clock_spec: dict[str, Any] | None,
     call_timeout_s: float,
+    *, sony_qualification=False, focus_mode="operator", qualification_directory=None,
 ) -> None:
     """Own the real CameraWorker and its hardware objects in the child."""
 
@@ -114,9 +115,21 @@ def _camera_process_main(
             },
         )
 
+    clock = _restore_clock(clock_spec)
+    service_factory = None
+    if sony_qualification:
+        # Only the explicit offline qualification tool supplies this process
+        # target flag. It is not a camera binding field or runtime RPC option.
+        if not is_sony_sdk(camera_entry):
+            raise ValueError("Sony qualification requires a Sony SDK camera")
+        from services.sony_worker_service import SonyWorkerService
+        service_factory = lambda: SonyWorkerService(
+            camera_entry, qualification=True, focus_mode=focus_mode, clock=clock,
+            qualification_directory=qualification_directory, log_fn=log)
     worker = CameraWorker(
         rig_id=rig_id,
-        clock=_restore_clock(clock_spec),
+        clock=clock,
+        service_factory=service_factory,
         log_fn=log,
         call_timeout_s=call_timeout_s,
     )

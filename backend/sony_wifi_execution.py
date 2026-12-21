@@ -1,0 +1,267 @@
+"""Sony phase-capture adapter for explicit hardware qualification.
+
+This module implements the existing CaptureIntent/PreparedCapture contract.
+It is not a new scheduler and does not grant a normal Trigger IPC lease.
+"""
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from fractions import Fraction
+import math
+import time
+
+from backend.sony_sdk_client import SonyBridgeError
+from backend.sony_wifi_profile import (BRACKET_DRIVE, bracket_views, exposure_seconds,
+    timing_budget, timing_model, load_candidate, load_reference_check, DIRECTORY)
+from plugins.camera.base import CaptureResult
+from services.camera_service import PreparedCapture
+
+
+@dataclass(frozen=True)
+class SonyCaptureGroup:
+    shutter: int
+    iso: int
+    aperture: int
+    views_s: tuple
+    set_ms: int
+    photo_ms: int
+
+    @property
+    def count(self):
+        return len(self.views_s)
+
+
+def _choices(properties, name):
+    prop = properties.get(name, {})
+    if not prop.get('readable') or not prop.get('writable'):
+        return ()
+    return prop.get('choices', ())
+
+
+def _iso(value):
+    if isinstance(value, bool):
+        raise ValueError('Invalid ISO')
+    number = int(str(value))
+    if number <= 0 or number > 1024000:
+        raise ValueError('Invalid ISO')
+    return number
+
+
+def _aperture_code(value, properties):
+    if value is None:
+        return 0  # operator-owned fixed aperture
+    text = str(value).strip().lower().removeprefix('f/').removeprefix('f')
+    number = float(text)
+    if not math.isfinite(number) or number <= 0:
+        raise ValueError('Invalid aperture')
+    code = round(number * 100)
+    if code not in _choices(properties, 'FNumber'):
+        raise ValueError('Requested aperture is not advertised as writable; use a fixed manual aperture explicitly')
+    return code
+
+
+def _shutters(properties):
+    result = {}
+    for code in _choices(properties, 'ShutterSpeed'):
+        try:
+            seconds = exposure_seconds(code)
+        except ValueError:
+            continue
+        if seconds <= 30:
+            fraction = Fraction(code >> 16, code & 0xffff)
+            result[fraction] = min(code, result.get(fraction, code))
+    if not result:
+        raise ValueError('No writable Sony shutter speeds')
+    return result
+
+
+def _fraction(value):
+    v = Fraction(str(value))
+    if not 0 < v <= 30:
+        raise ValueError('Invalid finite exposure')
+    return v
+
+
+def plan_groups(intent, *, iso, aperture, model, capabilities):
+    """Minimize guarded duration without adding, removing or reordering views.
+
+    Regular logical bounds are expanded on the advertised shutter grid.
+    Materialized views (including ISO corrections and sequence_group boundaries)
+    are authoritative. A native bracket is used only for the exact contiguous
+    same-ISO 1-EV exposure set. Other views remain singles.
+    """
+    codes = _shutters(capabilities)
+    advertised_iso = _choices(capabilities, 'IsoSensitivity')
+    drive = _choices(capabilities, 'DriveMode')
+    if 1 not in drive:
+        raise ValueError('Single Shooting not advertised')
+    if aperture and aperture not in _choices(capabilities, 'FNumber'):
+        raise ValueError('Aperture not advertised')
+    if intent.exposure_plan is not None:
+        rows = [(_fraction(v['shutter']), _iso(v['iso']), v.get('sequence_group'))
+                for v in intent.exposure_plan]
+    elif intent.speeds is not None:
+        rows = [(_fraction(v), iso, None) for v in intent.speeds]
+    else:
+        lo, hi = sorted((_fraction(intent.shutter_min), _fraction(intent.shutter_max)))
+        if lo not in codes or hi not in codes:
+            raise ValueError('Requested shutter bounds not advertised')
+        step = float(intent.step_ev if intent.step_ev is not None else 1)
+        if not math.isfinite(step) or step <= 0:
+            raise ValueError('Invalid EV step')
+        span = math.log2(float(hi/lo))
+        count = round(span/step)+1
+        if count > 500:
+            raise ValueError('Too many exposures')
+        grid = [s for s in codes if lo <= s <= hi]
+        values = []
+        for i in range(count):
+            wanted = math.log2(float(lo)) + i*step
+            value = min(grid, key=lambda x: (abs(math.log2(float(x))-wanted), x))
+            if not values or value != values[-1]:
+                values.append(value)
+        rows = [(v, iso, None) for v in values]
+    if not rows or len(rows) > 500:
+        raise ValueError('Invalid Sony capture plan size')
+    for s, i, _ in rows:
+        if s not in codes or i not in advertised_iso:
+            raise ValueError('Requested shutter/ISO not advertised')
+    # Dynamic programming, with exact bracket views rather than approximated
+    # centre alone. Never absorb Atmos/motion policy boundaries into a bracket.
+    sizes = [n for n in model['supported_bracket_frames'] if BRACKET_DRIVE[n] in drive]
+    costs = [math.inf] * (len(rows)+1)
+    choices = [None] * len(rows)
+    costs[-1] = 0
+    for pos in range(len(rows)-1, -1, -1):
+        for n in sorted([1, *sizes], reverse=True):
+            group = rows[pos:pos+n]
+            if len(group) != n or any(v[1:] != group[0][1:] for v in group):
+                continue
+            centre = codes[group[n//2][0]]
+            try:
+                views = bracket_views(centre, n, max_exposure_s=30)
+            except ValueError:
+                continue
+            if views != [float(v[0]) for v in group]:
+                continue
+            budget = timing_budget(model, (centre, group[0][1], aperture, n))
+            cost = budget['prepare_budget_ms'] + budget['photo_budget_ms'] + costs[pos+n]
+            if cost < costs[pos]:
+                costs[pos] = cost
+                choices[pos] = SonyCaptureGroup(centre, group[0][1], aperture, tuple(views),
+                    budget['prepare_budget_ms'], budget['photo_budget_ms'])
+    groups = []
+    pos = 0
+    while pos < len(rows):
+        group = choices[pos]
+        if group is None:
+            raise ValueError('Cannot materialize Sony capture plan')
+        groups.append(group)
+        pos += group.count
+    return tuple(groups)
+
+
+class SonyQualificationExecutor:
+    """Same phase interface as a production camera, with explicit qualification.
+
+    One immutable model reference and one supervised SDK session are pinned
+    at initialization. No automatic replay, no fallback to USB.
+    """
+    def __init__(self, supervisor, mac, model, *, directory=DIRECTORY, focus_mode='operator', clock=None, log_fn=print):
+        self.supervisor, self.mac, self.model = supervisor, mac, model
+        self.directory, self.focus_mode, self.clock = directory, focus_mode, clock
+        self.log = log_fn
+        self._active = None
+        self._prepared = None
+        self._failed = False
+
+    def initialize(self, aperture=None, iso=None, image_format='RAW', white_balance='Daylight'):
+        if self._failed:
+            raise SonyBridgeError('QUALIFICATION_ABORTED')
+        self._active = self._prepared = None
+        if image_format != 'RAW' or white_balance != 'Daylight':
+            raise ValueError('Sony qualification requires RAW and Daylight')
+        profile = load_candidate(self.mac, self.model, self.directory)
+        check = load_reference_check(profile, self.mac, self.directory, include_evidence=True)
+        if check.get('status') != 'PASS' or not check.get('initialization_settings'):
+            raise SonyBridgeError('SONY_WIFI_REFERENCE_VALIDATION_REQUIRED')
+        plan = self.supervisor.characterization_plan(self.focus_mode)
+        if plan.get('initialization_settings') != check['initialization_settings']:
+            raise SonyBridgeError('REFERENCE_INITIALIZATION_CHANGED')
+        self._active = (timing_model(profile), plan['capabilities'], plan['identity'])
+        self._iso, self._aperture = 100, 0
+        try:
+            self.apply_phase_settings(aperture=aperture, iso=iso or '100')
+        except Exception:
+            self._active = None
+            raise
+        return {'model': self.model, 'qualification': 'REFERENCE_PASS', 'production_ready': False}
+
+    def apply_phase_settings(self, aperture=None, iso=None):
+        if self._active is None or self._failed:
+            raise SonyBridgeError('SONY_WIFI_INITIALIZATION_REQUIRED')
+        _, capabilities, _ = self._active
+        new_iso = _iso(iso) if iso is not None else getattr(self, '_iso', 100)
+        new_aperture = _aperture_code(aperture, capabilities) if aperture is not None else getattr(self, '_aperture', 0)
+        if new_iso not in _choices(capabilities, 'IsoSensitivity'):
+            raise ValueError('ISO not advertised')
+        changed = (new_iso, new_aperture) != (getattr(self, '_iso', None), getattr(self, '_aperture', None))
+        self._iso, self._aperture = new_iso, new_aperture
+        self._prepared = None
+        return changed
+
+    def prepare_capture(self, intent):
+        if self._active is None or self._failed:
+            raise SonyBridgeError('SONY_WIFI_INITIALIZATION_REQUIRED')
+        model, capabilities, _ = self._active
+        groups = plan_groups(intent, iso=self._iso, aperture=self._aperture,
+                             model=model, capabilities=capabilities)
+        prepared = PreparedCapture(token=groups, estimated_total_s=sum(
+            (g.set_ms+g.photo_ms)/1000 for g in groups),
+            exposures_s=[v for g in groups for v in g.views_s],
+            planned_count=sum(g.count for g in groups), plugin_name='sony_sdk',
+            prepare_lead_s=groups[0].set_ms/1000, target_time=intent.target_time)
+        self._prepared = prepared
+        return prepared
+
+    def discard_prepared(self, prepared):
+        if self._prepared is not prepared:
+            return False
+        self._prepared = None
+        return True
+
+    def _remaining(self, timestamp):
+        if timestamp.tzinfo is not None:
+            timestamp = timestamp.astimezone(timezone.utc).replace(tzinfo=None)
+        if self.clock is not None:
+            return self.clock.remaining(timestamp)
+        return (timestamp-datetime.now(timezone.utc).replace(tzinfo=None)).total_seconds()
+
+    def trigger_prepared(self, prepared, deadline=None, *, monotonic_deadline=None):
+        if self._active is None or self._failed or self._prepared is not prepared:
+            raise SonyBridgeError('STALE_PREPARATION')
+        self._prepared = None  # consume before every attempt
+        if monotonic_deadline is None and deadline is not None:
+            monotonic_deadline = time.monotonic() + self._remaining(deadline)
+        target = time.monotonic() + max(0, self._remaining(prepared.target_time)) if prepared.target_time else None
+        model, capabilities, identity = self._active
+        frames = 0
+        try:
+            for index, group in enumerate(prepared.token):
+                # Exact phase boundary: never admit a group that cannot fit.
+                outcome = self.supervisor.execute_qualified_group(
+                    group, identity, target_monotonic=target if index == 0 else None,
+                    deadline_monotonic=monotonic_deadline)
+                if outcome is None:
+                    return CaptureResult(frames, prepared.planned_count, 'deadline')
+                identity = outcome['identity']
+                self._active = (model, capabilities, identity)
+                frames += group.count
+                self.log(f"SONY_QUALIFICATION_GROUP frames={group.count} "
+                         f"SET={outcome['prepare_ms']:.1f}/{group.set_ms}ms "
+                         f"PHOTO={outcome['photo_ms']:.1f}/{group.photo_ms}ms")
+                if outcome['over_budget']:
+                    raise SonyBridgeError('SONY_WIFI_TIMING_BUDGET_EXCEEDED')
+            return CaptureResult(frames, prepared.planned_count, 'SDK callbacks and card idle confirmed')
+        except Exception:
+            self._failed = True  # explicit new qualification owner required
+            raise
