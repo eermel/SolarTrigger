@@ -1273,6 +1273,8 @@ let sonyDiscovered = [];
 let sonySelectedMac = null;
 let sonyRegistrationBusy = false;
 let sonyDeviceRefreshBusy = false;
+// Latest server-provided characterization snapshot, not an admission decision.
+let sonyRegisteredQualification = new Map();
 const rigOpticsPending = new Set();
 const rigFocusPending = new Set();
 
@@ -1320,6 +1322,33 @@ function sonyRegistrationError(error) {
   return messages[error.code] || 'Registration could not be confirmed automatically. Check the connection and try again.';
 }
 
+function renderSonyRegisteredQualification() {
+  const list = document.getElementById('sony-registered-list');
+  if (!list) return;
+  for (const card of list.children) {
+    const field = card.querySelector('.sony-registered-state');
+    const entry = sonyRegisteredQualification.get(card.dataset.macAddress);
+    let label = 'Registered · Status unavailable';
+    let kind = 'unknown';
+    if (entry?.operational === true) {
+      label = 'Registered · ✓ Operational';
+      kind = 'operational';
+    } else if (entry?.operational === false) {
+      label = entry.characterized === true ? 'Registered · Validation required' : 'Registered · Characterization required';
+      kind = 'required';
+    }
+    if (field.textContent !== label) field.textContent = label;
+    field.dataset.kind = kind;
+  }
+}
+
+function updateSonyRegisteredQualification(candidates) {
+  sonyRegisteredQualification = new Map((Array.isArray(candidates) ? candidates : [])
+    .filter(entry => entry.backend === 'sony_sdk' && entry.transport === 'wifi' && entry.mac_address)
+    .map(entry => [entry.mac_address, entry]));
+  renderSonyRegisteredQualification();
+}
+
 async function loadSonyRegistered(reportError = true) {
   try {
     const result = await sonyRequest('list');
@@ -1330,6 +1359,7 @@ async function loadSonyRegistered(reportError = true) {
     for (const camera of result.cameras || []) {
       const line = document.createElement('div');
       line.className = 'sony-registered-card';
+      line.dataset.macAddress = camera.mac_address;
       // Fixed SVG markup only; registry values are always inserted as text.
       line.innerHTML = `<svg class="sony-registered-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h-4L8 7H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-4z"/><circle cx="12" cy="13" r="3"/></svg>
         <div class="sony-registered-details"><strong class="sony-registered-name"></strong><span class="sony-registered-mac"></span><span class="sony-registered-state">Registered</span></div>
@@ -1341,6 +1371,7 @@ async function loadSonyRegistered(reportError = true) {
       button.addEventListener('click', () => deleteSonyCamera(camera));
       list.append(line);
     }
+    renderSonyRegisteredQualification();
     return true;
   } catch (error) {
     if (reportError) sonyRegistrationMessage(error.message, 'error');
@@ -1359,6 +1390,7 @@ async function deleteSonyCamera(camera) {
   try {
     const result = await sonyRequest('delete', {mac_address: camera.mac_address});
     if (result.deleted !== true || result.mac_address !== camera.mac_address) throw new Error('Unconfirmed deletion');
+    sonyRegisteredQualification.delete(camera.mac_address);
     const form = document.getElementById('sony-registration-form');
     form.reset();
     form.hidden = true;
@@ -1370,6 +1402,7 @@ async function deleteSonyCamera(camera) {
     sonyRegistrationMessage('Camera deleted. You can register it again.', 'success');
   } catch (error) {
     // Refresh from the authoritative server even if a response was lost.
+    sonyRegisteredQualification.delete(camera.mac_address);
     await loadSonyRegistered();
     await loadRigDevices();
     const messages = {
@@ -1481,6 +1514,7 @@ async function registerSonyCamera(event) {
     form.hidden = true;
     sonySelectedMac = null;
     document.getElementById('sony-discovery-results').replaceChildren();
+    sonyRegisteredQualification.delete(payload.mac_address);
     const refreshed = await loadSonyRegistered(false);
     await loadRigDevices();
     const message = recoveredRegistration ? 'Camera registration confirmed in the runtime registry.' : 'Connection test passed · Camera registered · Fingerprint automatically retrieved.';
@@ -2646,6 +2680,7 @@ function renderCameraCharacterizationStatus(status) {
   if (!select) return;
 
   cameraCharacterizationRunning = Boolean(status.running);
+  updateSonyRegisteredQualification(status.qualification_candidates);
   if (Array.isArray(status.qualification_candidates)) {
     const selected = select.value;
     select.replaceChildren();
@@ -2746,6 +2781,7 @@ async function pollCameraCharacterization() {
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     renderCameraCharacterizationStatus(data);
   } catch (error) {
+    updateSonyRegisteredQualification([]);
     updateCameraAddLog(
       'characterization',
       [`Characterization status unavailable: ${error.message}`]

@@ -151,6 +151,57 @@ async function loadRigDevices(){refreshes++}
     subprocess.run([node, '-e', script, scenario], check=True, capture_output=True, text=True, timeout=10)
 
 
+def test_registered_cards_display_authoritative_qualification_in_either_response_order():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js unavailable')
+    source = '// Sony registration:' + JS.split('// Sony registration:', 1)[1].split('function renderSonyCameraStatus', 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+const cameras = ['01','02','03','04'].map(end=>({name:end,mac_address:'02:00:00:00:00:'+end}));
+const elements = {};
+function element(){return {dataset:{},children:[],nodes:{},textContent:'',
+  append(x){this.children.push(x)},replaceChildren(){this.children=[]},
+  querySelector(s){return this.nodes[s] ||= element()},setAttribute(){},addEventListener(){}}}
+const document = {getElementById:id=>elements[id] ||= element(),createElement:()=>element()};
+let reads = 0;
+async function fetch(){reads++;return {ok:true,json:async()=>({cameras})};}
+''' + source + r'''
+(async()=>{
+  const entries = cameras.slice(0,3).map((camera,i)=>({mac_address:camera.mac_address,
+    backend:'sony_sdk',transport:'wifi',operational:i===0,characterized:i!==2}));
+  const list = document.getElementById('sony-registered-list');
+  const states = () => list.children.map(card=>card.querySelector('.sony-registered-state'));
+  const labels = () => states().map(field=>field.textContent);
+  const expected = ['Registered · ✓ Operational','Registered · Validation required',
+    'Registered · Characterization required','Registered · Status unavailable'];
+  // Characterization snapshot arrives first.
+  updateSonyRegisteredQualification(entries);
+  await loadSonyRegistered();
+  assert.deepEqual(labels(),expected);
+  assert.deepEqual(states().map(field=>field.dataset.kind),['operational','required','required','unknown']);
+  // Unknown/failed status clears old evidence without removing cards.
+  const firstCard = list.children[0];
+  updateSonyRegisteredQualification([]);
+  assert.ok(labels().every(label=>label==='Registered · Status unavailable'));
+  assert.equal(list.children[0],firstCard);
+  // Registry response arrives first; subsequent evidence updates existing DOM.
+  await loadSonyRegistered();
+  const newCard = list.children[0];
+  updateSonyRegisteredQualification(entries);
+  assert.deepEqual(labels(),expected);
+  assert.equal(list.children[0],newCard);
+  // Admission revoked; qualification must not leak between MACs or from USB.
+  updateSonyRegisteredQualification([{...entries[0],operational:false},
+    {...entries[1],operational:true,transport:'usb'}]);
+  assert.equal(labels()[0],'Registered · Validation required');
+  assert.equal(labels()[1],'Registered · Status unavailable');
+  assert.equal(reads,2);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+'''
+    subprocess.run([node, '-e', script], check=True, capture_output=True, text=True, timeout=10)
+
+
 def test_status_uses_runtime_timestamp_and_never_stale_other_camera():
     node = shutil.which('node')
     if not node:

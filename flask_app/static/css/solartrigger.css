@@ -1262,7 +1262,9 @@ header {
 .sony-registered-details { flex: 1; min-width: 0; display: grid; gap: 3px; }
 .sony-registered-name { color: #e8edf5; font-size: 14px; overflow-wrap: anywhere; }
 .sony-registered-mac { color: #a4afbf; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
-.sony-registered-state { color: var(--green); font-size: 11px; }
+.sony-registered-state { color: #a4afbf; font-size: 11px; }
+.sony-registered-state[data-kind="operational"] { color: var(--green); }
+.sony-registered-state[data-kind="required"] { color: var(--orange); }
 .sony-delete-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid #ef4444; color: #ef4444; background: transparent; border-radius: 8px; padding: 8px 10px; font: 13px var(--sans); cursor: pointer; flex: 0 0 auto; }
 .sony-delete-button svg { width: 16px; height: 16px; }
 .sony-delete-button:hover:not(:disabled) { background: rgba(239,68,68,.10); }
