@@ -1573,6 +1573,7 @@ async function runRigCameraMaintenance(rigId, action, button) {
   const previousDisabled = controls.map(b => b.disabled);
   const mac = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera?.mac_address;
   let completed = false;
+  let busyRejected = false;
   let verifiedInfo = null;
   controls.forEach(b => { b.disabled = true; });
   message.textContent = action === 'apply' ? 'Applying and verifying settings…' : 'Synchronizing camera…';
@@ -1580,19 +1581,25 @@ async function runRigCameraMaintenance(rigId, action, button) {
     const path = action === 'apply' ? 'apply_eclipse_settings' : 'sync_time';
     const r = await fetch(`/api/rigs/${rigId}/camera/${path}`, {method: 'POST'});
     const data = await r.json();
-    if (!r.ok || data.error) throw new Error(data.error || `HTTP ${r.status}`);
+    if (!r.ok || data.error) {
+      busyRejected = cameraActionRejectedBusy(r, data);
+      throw new Error(data.error || `HTTP ${r.status}`);
+    }
     message.textContent = data.message || 'Operation completed';
     completed = true;
     verifiedInfo = data.camera_info;
     flash(message.textContent, data.status === 'success' ? 'green' : 'yellow');
   } catch (e) {
-    message.textContent = e.message;
-    flash(e.message, 'red');
+    message.textContent = e.message + (busyRejected ? ' · Try again when idle' : '');
+    flash(message.textContent, busyRejected ? 'yellow' : 'red');
   } finally {
     delete column.dataset.maintenancePending;
     const binding = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera;
     if (binding?.backend === 'sony_sdk') {
-      if (completed && binding.mac_address === mac) {
+      if (busyRejected && binding.mac_address === mac) {
+        // Admission was refused, not a failed/uncertain camera operation.
+        controls.forEach((b, i) => { b.disabled = previousDisabled[i]; });
+      } else if (completed && binding.mac_address === mac) {
         // A successful maintenance command already contains the SDK readback.
         // Display that observation, never synthesize values from defaults.
         if (verifiedInfo?.sony?.mac_address === mac && verifiedInfo.sony.state === 'READY' &&
@@ -1615,6 +1622,12 @@ async function runRigCameraMaintenance(rigId, action, button) {
       await readRigCameraInfo(rigId, column.querySelector('[onclick^="readRigCameraInfo"]'));
     }
   }
+}
+
+// Only explicit admission refusals preserve the last operator observation.
+// Unknown outcomes, transport failures and identity mismatches still require Read Info.
+function cameraActionRejectedBusy(response, data) {
+  return response.status === 409 && ['CAMERA_BUSY', 'TRIGGER_RUNNING'].includes(data?.code);
 }
 
 function renderSonyCameraStatus(rigId, info, unavailableLabel = null) {
@@ -1962,6 +1975,11 @@ async function readRigCameraInfo(rigId, button) {
   const binding = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera;
   const sony = binding?.backend === 'sony_sdk';
   let sonyInfo = null;
+  let busyRejected = false;
+  const controls = [...column.querySelectorAll('button.cam-rig-button')];
+  const previousDisabled = controls.map(control => control.disabled);
+  const message = column.querySelector('.cam-rig-maintenance-result');
+  if (message) message.textContent = '';
   column.dataset.readPending = 'true';
   if (sony) {
     column.querySelectorAll('button.cam-rig-button').forEach(control => { control.disabled = true; });
@@ -1986,6 +2004,7 @@ async function readRigCameraInfo(rigId, button) {
     }
 
     if (!response.ok) {
+      busyRejected = cameraActionRejectedBusy(response, data);
       throw new Error(data.error || `HTTP error ${response.status}`);
     }
 
@@ -2023,10 +2042,18 @@ async function readRigCameraInfo(rigId, button) {
 
     flash(`RIG ${rigId} camera information read`, 'green');
   } catch (error) {
-    flash(`RIG ${rigId} camera: ${error.message}`, 'red');
+    if (busyRejected && message) message.textContent = error.message + ' · Try again when idle';
+    flash(`RIG ${rigId} camera: ${error.message}`, busyRejected ? 'yellow' : 'red');
   } finally {
     delete column.dataset.readPending;
-    if (sony) renderSonyCameraStatus(rigId, sonyInfo);
+    if (sony) {
+      const currentBinding = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera;
+      if (busyRejected && currentBinding?.backend === 'sony_sdk' && currentBinding.mac_address === binding.mac_address) {
+        controls.forEach((control, i) => { control.disabled = previousDisabled[i]; });
+      } else {
+        renderSonyCameraStatus(rigId, sonyInfo);
+      }
+    }
     if (button) button.disabled = false;
   }
 }
@@ -2042,6 +2069,8 @@ async function testRigCameraPhoto(rigId, button) {
   const controls = [...column.querySelectorAll('button.cam-rig-button')];
   const previousDisabled = controls.map(control => control.disabled);
   let completed = false;
+  let busyRejected = false;
+  const message = column.querySelector('.cam-rig-maintenance-result');
 
   if (button) {
     if (button.disabled || button.dataset.photoPending === 'true') return;
@@ -2052,6 +2081,7 @@ async function testRigCameraPhoto(rigId, button) {
     }
   }
 
+  if (message) message.textContent = '';
   try {
     const response = await fetch(`/api/rigs/${rigId}/camera/test_photo`, {
       method: 'POST',
@@ -2070,20 +2100,22 @@ async function testRigCameraPhoto(rigId, button) {
     }
 
     if (!response.ok) {
+      busyRejected = cameraActionRejectedBusy(response, data);
       throw new Error(data.error || `HTTP error ${response.status}`);
     }
 
     completed = true;
     flash(`RIG ${rigId} test photo completed`, 'green');
   } catch (error) {
-    flash(`RIG ${rigId} camera: ${error.message}`, 'red');
+    if (busyRejected && message) message.textContent = error.message + ' · Try again when idle';
+    flash(`RIG ${rigId} camera: ${error.message}`, busyRejected ? 'yellow' : 'red');
   } finally {
     if (button) {
       delete button.dataset.photoPending;
       const currentBinding = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera;
       if (sony) {
-        if (completed && currentBinding?.backend === 'sony_sdk' && currentBinding.mac_address === mac) {
-          // A confirmed capture does not invalidate the last explicit read.
+        if ((completed || busyRejected) && currentBinding?.backend === 'sony_sdk' && currentBinding.mac_address === mac) {
+          // A confirmed capture or explicit admission refusal does not invalidate the last explicit read.
           // Restore only the controls that were enabled before this action.
           controls.forEach((control, i) => { control.disabled = previousDisabled[i]; });
         } else {

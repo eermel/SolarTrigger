@@ -36,7 +36,7 @@ def test_camera_actions_make_only_the_requested_sony_call():
     script = r'''
 const assert=require('node:assert/strict');
 const calls=[], rendered=[], settingsRendered=[];
-let failPhoto=false;
+let failPhoto=false, busyPath=null, waitForResponse=null;
 const controls={};
 const rigDevicesState={rigs:[{rig_id:1,devices:{camera:{backend:'sony_sdk',mac_address:'AA'}}}]};
 function control(selector){return controls[selector] ||= {
@@ -62,7 +62,12 @@ async function fetch(path, opts){
   assert.ok([readButton,photoButton,applyButton,syncButton].every(b=>b.disabled));
   const info={sony:{mac_address:'AA',state:'READY',information_stale:false},diagnostic_ready:true};
   const data=path.endsWith('read_info')?info:path.endsWith('test_photo')?{status:'success'}:{status:'success',message:'Done',camera_info:{...info,eclipse_settings:[{name:'ShutterType',status:'compliant'}]}};
-  if (failPhoto && path.endsWith('test_photo')) return {ok:false,status:409,json:async()=>({error:'CAMERA_BUSY'})};
+  if(waitForResponse) await waitForResponse;
+  if (busyPath && path.endsWith(busyPath)) {
+    const busy={error:'Camera or trigger is busy',code:'CAMERA_BUSY'};
+    return {ok:false,status:409,json:async()=>busy,text:async()=>JSON.stringify(busy)};
+  }
+  if (failPhoto && path.endsWith('test_photo')) return {ok:false,status:503,json:async()=>({error:'Outcome unknown',code:'RPC_OUTCOME_UNKNOWN'})};
   return {ok:true,text:async()=>JSON.stringify(data),json:async()=>data};
 }
 ''' + maintenance + read + r'''
@@ -95,12 +100,52 @@ async function fetch(path, opts){
   assert.deepEqual(calls.slice(-2),['/api/rigs/1/camera/apply_eclipse_settings','/api/rigs/1/camera/sync_time']);
   assert.ok([readButton,photoButton,applyButton,syncButton].every(b=>!b.disabled));
   assert.equal(rendered.length,3);
+  // A rejected admission preserves the last verified read and releases the
+  // temporary UI lock for every operator action, with no polling or replay.
+  const actions=[
+    ['read_info',()=>readRigCameraInfo(1,readButton)],
+    ['test_photo',()=>testRigCameraPhoto(1,photoButton)],
+    ['apply_eclipse_settings',()=>runRigCameraMaintenance(1,'apply',applyButton)],
+    ['sync_time',()=>runRigCameraMaintenance(1,'sync',syncButton)]
+  ];
+  for (const [path,action] of actions){
+    busyPath=path;
+    const before=calls.length, observation=rendered.at(-1), renderCount=rendered.length;
+    await action();
+    assert.equal(calls.length,before+1);
+    assert.equal(rendered.length,renderCount);
+    assert.equal(rendered.at(-1),observation);
+    assert.ok([readButton,photoButton,applyButton,syncButton].every(b=>!b.disabled));
+    assert.match(column.querySelector('.cam-rig-maintenance-result').textContent,/Try again when idle/);
+    busyPath=null;
+    await action();
+    assert.ok([readButton,photoButton,applyButton,syncButton].every(b=>!b.disabled));
+  }
+  // Rapid clicks while a request is unresolved must neither submit nor queue
+  // a second operation of any kind.
+  for (const [,action] of actions){
+    let release;
+    waitForResponse=new Promise(resolve=>{release=resolve});
+    const before=calls.length;
+    const pending=action();
+    for(const [,other] of actions) await other();
+    assert.equal(calls.length,before+1);
+    assert.ok([readButton,photoButton,applyButton,syncButton].every(b=>b.disabled));
+    release(); await pending; waitForResponse=null;
+    assert.ok([readButton,photoButton,applyButton,syncButton].every(b=>!b.disabled));
+  }
   // A genuinely failed capture still requires a new operator read.
   failPhoto=true;
   await testRigCameraPhoto(1,photoButton);
   assert.equal(rendered.at(-1).label,'Read Info required');
   assert.equal(readButton.disabled,false);
   assert.equal(photoButton.disabled,true);
+  // Busy on a previously unavailable camera must not enable capture controls.
+  busyPath='read_info';
+  await readRigCameraInfo(1,readButton);
+  assert.equal(readButton.disabled,false);
+  assert.equal(photoButton.disabled,true);
+  busyPath=null;
   failPhoto=false;
   await readRigCameraInfo(1,readButton);
   assert.equal(photoButton.disabled,false);
