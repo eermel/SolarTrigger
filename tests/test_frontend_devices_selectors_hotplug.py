@@ -139,39 +139,26 @@ def test_refresh_posts_once_then_rerenders_with_response(mocked_backend_response
     assert "renderRigDevices(payload, inventory)" in loader
 
 
-def test_devices_poll_usb_presence_every_second_and_refresh_only_on_change():
-    assert "const DEVICE_AUTO_REFRESH_INTERVAL_MS = 1000;" in INDEX_HTML
-    assert "let deviceAutoRefreshInFlight = false;" in INDEX_HTML
-    assert "let deviceUsbPresenceSignature = null;" in INDEX_HTML
-    assert "let deviceUsbPresencePollInFlight = false;" in INDEX_HTML
-    assert "let deviceAutoRefreshTimer = null;" in INDEX_HTML
+def test_devices_refresh_only_on_operator_action():
+    for obsolete in ("DEVICE_AUTO_REFRESH_INTERVAL_MS", "deviceUsbPresenceSignature",
+                     "deviceUsbPresencePollInFlight", "deviceAutoRefreshTimer",
+                     "pollDeviceUsbPresence", "startDeviceAutoRefresh",
+                     "/api/rigs/devices/usb-presence"):
+        assert obsolete not in INDEX_HTML
 
     refresh = _function("refreshRigDevices", async_function=True)
-    assert "if (deviceAutoRefreshInFlight) return;" in refresh
-    assert "deviceAutoRefreshInFlight = true;" in refresh
-    assert "deviceAutoRefreshInFlight = false;" in refresh
+    assert "if (deviceRefreshInFlight) return;" in refresh
+    assert "deviceRefreshInFlight = true;" in refresh
+    assert "deviceRefreshInFlight = false;" in refresh
+    assert "await refreshSonyDeviceStatus();" in refresh
+    assert "setInterval" not in refresh
+    assert "if (!rigDevicesLoaded) await loadRigDevices();" in INDEX_HTML
+    assert "onclick=\"refreshRigDevices()\"" in INDEX_HTML
 
-    poll = _function("pollDeviceUsbPresence", async_function=True)
-    assert "/api/rigs/devices/usb-presence" in poll
-    assert "deviceUsbPresencePollInFlight || deviceAutoRefreshInFlight" in poll
-    assert "if (signature === deviceUsbPresenceSignature) return;" in poll
-    assert "await refreshRigDevices(true, false);" in poll
-
-    auto_refresh = _function("startDeviceAutoRefresh")
-    assert "if (deviceAutoRefreshTimer !== null) return;" in auto_refresh
-    assert "pollDeviceUsbPresence();" in auto_refresh
-    assert "deviceAutoRefreshTimer = setInterval" in auto_refresh
-    assert "DEVICE_AUTO_REFRESH_INTERVAL_MS" in auto_refresh
-    assert "setInterval" in auto_refresh
-    # Startup performs one lightweight inventory refresh so a browser reload
-    # cannot preserve a stale inventory while adopting the current USB
-    # signature as its baseline. Subsequent 1 Hz polls still refresh only
-    # when that signature changes.
-    assert "await refreshRigDevices(true, false);" in auto_refresh
-    assert auto_refresh.count("refreshRigDevices(true, false)") == 1
-
-    assert "loadRigDevices();\nstartDeviceAutoRefresh();" in INDEX_HTML
-
+    # Cached binding hydration and navigation cannot trigger active discovery.
+    loader = _function("loadRigDevices", async_function=True)
+    assert "/api/rigs/devices/refresh" not in loader
+    assert "refreshSonyDeviceStatus" not in loader
 
 
 def test_rig_render_does_not_emit_controls_change_or_restart_status_polling():

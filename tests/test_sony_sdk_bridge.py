@@ -343,3 +343,17 @@ def test_camera_maintenance_clock_ack_not_verified(registry, monkeypatch):
         assert owner.snapshot()['session']['captures'] == 0
     finally:
         owner.stop()
+
+@pytest.mark.parametrize("env,expected", [
+    (None, "present"), ("SOLARTRIGGER_MOCK_NO_CARD", "absent"),
+    ("SOLARTRIGGER_MOCK_NO_MEDIA_STATUS", "unknown"),
+])
+def test_memory_card_health_without_capture(mock_factory, monkeypatch, env, expected):
+    from backend.sony_session_supervisor import project_memory_card
+    if env:
+        monkeypatch.setenv(env, "1")
+    with mock_factory() as client:
+        client.call("connect", MACS[0], USER, PASSWORD, FP)
+        health = client.call("health")
+        assert project_memory_card(health["media_properties"]) == expected
+        assert health["session"]["captures"] == 0

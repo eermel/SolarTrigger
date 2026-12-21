@@ -88,8 +88,8 @@ def test_home_preserves_stop_cancel_behavior():
 
 
 
-def test_initial_device_refresh_can_reuse_recent_indi_catalog():
-    assert "let reuseRecentIndiOnNextRefresh = false;" in JS
-    assert "/api/rigs/devices/refresh?reuse_recent_indi=1" in JS
-    assert "reuseRecentIndiOnNextRefresh = true;" in JS
-    assert "await refreshRigDevices(true, false);" in JS
+def test_initial_device_load_does_not_scan_indi_catalog():
+    assert "reuseRecentIndiOnNextRefresh" not in JS
+    assert "/api/rigs/devices/refresh?reuse_recent_indi=1" not in JS
+    assert "if (!rigDevicesLoaded) await loadRigDevices();" in JS
+    assert "startDeviceAutoRefresh" not in JS

@@ -29,11 +29,8 @@ const DEFAULT_RIGS = Array.from({length: 4}, (_, index) => ({
 }));
 const RIG_DEVICE_CATEGORIES = ['camera', 'mount', 'focuser'];
 let rigDevicesState = {rigs: DEFAULT_RIGS, inventory: {camera: [], mount: [], focuser: []}};
-const DEVICE_AUTO_REFRESH_INTERVAL_MS = 1000;
-let deviceAutoRefreshInFlight = false;
-let deviceUsbPresenceSignature = null;
-let deviceUsbPresencePollInFlight = false;
-let deviceAutoRefreshTimer = null;
+let deviceRefreshInFlight = false;
+let rigDevicesLoaded = false;
 let rigPhotoState = {rigs: []};
 let globalDevicesState = null;
 
@@ -1260,9 +1257,12 @@ async function loadRigDevices(inventoryOverride) {
     if (!responses[0].ok) throw new Error(payload.error || `HTTP error ${responses[0].status}`);
     if (!inventoryOverride && !responses[1].ok) throw new Error(inventory.error || `HTTP error ${responses[1].status}`);
     renderRigDevices(payload, inventory);
+    rigDevicesLoaded = true;
     await loadRigPhotoConfig();
+    return true;
   } catch (error) {
     flash(`Devices RIG : ${error.message}`, 'red');
+    return false;
   }
 }
 
@@ -1644,6 +1644,7 @@ function renderSonyCameraStatus(rigId, info, unavailableLabel = null) {
     if (hadSonyObservation) {
       const battery = column.querySelector('.cam-rig-battery');
       renderRigCameraBattery(battery, null);
+      renderRigCameraStorage(column, null);
       battery?.classList?.remove('sony-setting-stale-row');
       const lastRead = column.querySelector('.cam-rig-last-read');
       if (lastRead) lastRead.textContent = '—';
@@ -1666,6 +1667,7 @@ function renderSonyCameraStatus(rigId, info, unavailableLabel = null) {
       : '—';
   }
   renderRigCameraBattery(column.querySelector('.cam-rig-battery'), display?.battery);
+  renderRigCameraStorage(column, fresh ? {card_status: view.memory_card} : null);
   column.querySelector('.cam-rig-battery')?.classList?.toggle('sony-setting-stale-row', !fresh && Boolean(last));
 }
 
@@ -1839,71 +1841,19 @@ function renderRigCameraBattery(element, value) {
 }
 
 
-function formatCameraStorageKiB(value) {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric) || numeric < 0) return '—';
-
-  const gib = numeric / (1024 * 1024);
-  if (gib >= 1) return `${gib.toFixed(gib >= 100 ? 0 : 1)} GiB`;
-
-  const mib = numeric / 1024;
-  return `${mib.toFixed(mib >= 100 ? 0 : 1)} MiB`;
-}
-
-
 function renderRigCameraStorage(column, storageInfo) {
-  if (!column) return;
-
-  const mediaElement = column.querySelector('.cam-rig-storage-media');
-  const capacityElement = column.querySelector('.cam-rig-storage-capacity');
-  const freeElement = column.querySelector('.cam-rig-storage-free');
-  const imagesElement = column.querySelector('.cam-rig-storage-images');
-
-  [mediaElement, capacityElement, freeElement, imagesElement].forEach(element => {
-    if (element) element.style.color = 'var(--blue)';
-  });
-
-  if (!storageInfo || storageInfo.supported !== true) {
-    if (mediaElement) {
-      mediaElement.textContent =
-        storageInfo?.status === 'error' ? 'Unavailable' : 'Not reported';
-    }
-    if (capacityElement) capacityElement.textContent = '—';
-    if (freeElement) freeElement.textContent = '—';
-    if (imagesElement) imagesElement.textContent = '—';
-    return;
-  }
-
-  const mediaCount = Number(storageInfo.media_count);
-  if (mediaElement) {
-    if (!Number.isFinite(mediaCount) || mediaCount <= 0) {
-      mediaElement.textContent = 'No media';
-    } else {
-      mediaElement.textContent = mediaCount === 1 ? '1 media' : `${mediaCount} media`;
-    }
-  }
-
-  if (capacityElement) {
-    capacityElement.textContent = formatCameraStorageKiB(
-      storageInfo.total_capacity_kib
-    );
-  }
-
-  if (freeElement) {
-    freeElement.textContent = formatCameraStorageKiB(storageInfo.total_free_kib);
-    const freePercent = Number(storageInfo.total_free_percent);
-    if (Number.isFinite(freePercent)) {
-      freeElement.textContent += ` (${freePercent.toFixed(1)}%)`;
-    }
-  }
-
-  if (imagesElement) {
-    const freeImages = Number(storageInfo.total_free_images);
-    if (Number.isFinite(freeImages) && freeImages >= 0) {
-      imagesElement.textContent = String(Math.trunc(freeImages));
-    } else {
-      imagesElement.textContent = '—';
-    }
+  const element = column?.querySelector('.cam-rig-storage-media');
+  if (!element) return;
+  const labels = {present: 'Present', absent: 'No card', error: 'Card error', unknown: 'Not reported'};
+  const status = storageInfo?.card_status;
+  element.style.color = 'var(--blue)';
+  if (Object.hasOwn(labels, status)) {
+    element.textContent = labels[status];
+  } else if (storageInfo?.supported === true &&
+             Number.isInteger(storageInfo.media_count) && storageInfo.media_count >= 0) {
+    element.textContent = storageInfo.media_count > 0 ? 'Present' : 'No card';
+  } else {
+    element.textContent = storageInfo?.status === 'error' ? 'Unavailable' : 'Not reported';
   }
 }
 
@@ -1966,7 +1916,7 @@ async function readRigCameraInfo(rigId, button) {
 
     const battery = column.querySelector('.cam-rig-battery');
     renderRigCameraBattery(battery, data.battery);
-    renderRigCameraStorage(column, data.storage_info);
+    if (!sony) renderRigCameraStorage(column, data.storage_info);
 
     if (lastRead && !data.sony) {
       lastRead.textContent = data.observed_at_utc || '—';
@@ -2380,101 +2330,45 @@ function waitForBrowserPaint() {
   });
 }
 
-let reuseRecentIndiOnNextRefresh = false;
-
-async function refreshRigDevices(silent = false, fullLegacyDetect = true) {
-  const reuseRecentIndi = reuseRecentIndiOnNextRefresh;
-  reuseRecentIndiOnNextRefresh = false;
-  if (deviceAutoRefreshInFlight) return;
-
-  deviceAutoRefreshInFlight = true;
+// Hardware discovery is exclusively an operator action. Startup hydrates
+// the saved configuration/cache; it does not scan USB or query Sony optics.
+async function refreshRigDevices() {
+  if (deviceRefreshInFlight) return;
+  deviceRefreshInFlight = true;
   const buttons = document.querySelectorAll('#devices-rescan, #add-camera-rescan');
   buttons.forEach(button => { button.disabled = true; });
 
-  // Do not let a slow USB inventory postpone the disabled visual state.
+  // Let the disabled visual state paint before the hardware scan.
   await waitForBrowserPaint();
 
   try {
-    // Automatic USB hotplug refreshes must stay lightweight.  The legacy
-    // /api/devices/detect endpoint probes every hardware category (camera,
-    // GPS, focuser and mount) and can be slow on real USB/INDI hardware.
-    // Keep that exhaustive probe for explicit/manual refreshes only.
-    const inventoryResponse = reuseRecentIndi
-      ? await fetch('/api/rigs/devices/refresh?reuse_recent_indi=1', {method: 'POST'})
-      : await fetch('/api/rigs/devices/refresh', {method: 'POST'});
+    const inventoryResponse = await fetch('/api/rigs/devices/refresh', {method: 'POST'});
     const inventory = await inventoryResponse.json();
     if (!inventoryResponse.ok) {
       throw new Error(inventory.error || `HTTP error ${inventoryResponse.status}`);
     }
-    await loadRigDevices(inventory);
-    if (!silent) await refreshSonyDeviceStatus();
+    if (await loadRigDevices(inventory) === false) throw new Error('RIG configuration unavailable');
 
-    if (fullLegacyDetect) {
-      const devicesResponse = await fetch('/api/devices/detect', {method: 'POST'});
-      const devices = await devicesResponse.json();
-      if (!devicesResponse.ok) {
-        throw new Error(devices.error || `HTTP error ${devicesResponse.status}`);
-      }
-      renderDevices(devices);
-      updateControlsVisibility(devices);
-    } else {
-      await fetchDevices();
+    const devicesResponse = await fetch('/api/devices/detect', {method: 'POST'});
+    const devices = await devicesResponse.json();
+    if (!devicesResponse.ok) {
+      throw new Error(devices.error || `HTTP error ${devicesResponse.status}`);
     }
+    renderDevices(devices);
+    updateControlsVisibility(devices);
+
+    // Explicit RIG refresh also reads the runtime's detected Sony lens/focus
+    // values. No camera-maintenance read and no override of manual optics.
+    await refreshSonyDeviceStatus();
     await pollCameraCharacterization();
     await pollCameraValidation();
-    if (!silent) flash('Device inventory refreshed', 'green');
+    flash('Device inventory refreshed', 'green');
   } catch (error) {
     flash(`Detection: ${error.message}`, 'red');
   } finally {
     buttons.forEach(button => { button.disabled = false; });
-    deviceAutoRefreshInFlight = false;
+    deviceRefreshInFlight = false;
   }
-}
-
-async function pollDeviceUsbPresence() {
-  if (deviceUsbPresencePollInFlight || deviceAutoRefreshInFlight) return;
-
-  deviceUsbPresencePollInFlight = true;
-  try {
-    const response = await fetch('/api/rigs/devices/usb-presence', {
-      cache: 'no-store',
-    });
-    const payload = await response.json();
-    if (!response.ok) {
-      throw new Error(payload.error || `HTTP error ${response.status}`);
-    }
-
-    const signature = JSON.stringify([payload.signature || [], payload.gps_usb_present === true]);
-    if (deviceUsbPresenceSignature === null) {
-      deviceUsbPresenceSignature = signature;
-      return;
-    }
-    if (signature === deviceUsbPresenceSignature) return;
-
-    deviceUsbPresenceSignature = signature;
-    await refreshRigDevices(true, false);
-  } catch (error) {
-    console.warn('USB presence polling failed:', error);
-  } finally {
-    deviceUsbPresencePollInFlight = false;
-  }
-}
-
-async function startDeviceAutoRefresh() {
-  if (deviceAutoRefreshTimer !== null) return;
-
-  // A browser reload must not treat the persisted inventory as current.
-  // Perform one lightweight inventory refresh immediately, then establish
-  // the USB signature baseline used for subsequent 1 Hz hot-plug detection.
-  // Keep the slow legacy hardware probes reserved for the manual Refresh
-  // Devices action.
-  reuseRecentIndiOnNextRefresh = true;
-  await refreshRigDevices(true, false);
-  await pollDeviceUsbPresence();
-
-  deviceAutoRefreshTimer = setInterval(() => {
-    pollDeviceUsbPresence();
-  }, DEVICE_AUTO_REFRESH_INTERVAL_MS);
 }
 
 const cameraAddLogState = {
@@ -2993,10 +2887,8 @@ async function _reanchorClockFromStatus() {
       if (status.gps) updateGPS(status.gps);
       updateRigs(payload.rigs || DEFAULT_RIGS);
 
-      // /api/status exposes configuration-only RIG summaries. Reload the
-      // persisted device bindings after a full browser reload so Camera and
-      // Trigger labels keep the assigned hardware.
-      await loadRigDevices();
+      // A clock refresh must not reload the RIG device definition or scan
+      // hardware. The connection handler hydrates the initial cached config.
     }
   } catch (e) {
     console.warn('Unable to re-anchor time from status:', e);
@@ -3016,10 +2908,9 @@ socket.on('connect', async () => {
       if (status.gps) updateGPS(status.gps);
       updateRigs(payload.rigs || DEFAULT_RIGS);
 
-      // A new browser document has no cached device bindings. Rehydrate them
-      // once from the persisted RIG configuration after Socket.IO attaches.
-      await loadRigDevices();
-startDeviceAutoRefresh();
+      // A new browser document needs its saved bindings once. A reconnect
+      // must not rebuild the UI's detected values; Refresh devices is manual.
+      if (!rigDevicesLoaded) await loadRigDevices();
     }
   } catch (e) {
     console.warn('Unable to re-anchor time after connection:', e);

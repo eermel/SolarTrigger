@@ -96,12 +96,16 @@ class Bridge {
     std::string health(){
         const auto before=active().info();
         bool ready=false,idle=false;
-        std::string battery="null",source="unknown",optics="[",settings="[";
+        std::string battery="null",source="unknown",optics="[",settings="[",media="[";
         if(before.state.connected&&!before.state.network_degraded){
             auto props=active().properties();
             const std::set<std::string> lens_names={"LensModelName","LensSerialNumber","LensVersionNumber","ZoomDistance","ZoomDistanceUnitSetting","FNumber","FocusMode"};
             for(const auto& p:props)if(lens_names.count(p.name)){if(optics.size()>1)optics+=",";optics+=property_json(p);}
 
+            for(const auto& p:props)if(p.name=="MediaSLOT1_Status"||p.name=="MediaSLOT2_Status"||p.name=="MediaSLOT3_Status"){
+                if(media.size()>1)media+=",";
+                media+=property_json(p);
+            }
             const std::vector<std::string> setting_names={"ExposureProgramMode","ShutterType","TimeShiftShooting","FileType","RAW_FileCompressionType","StillImageStoreDestination","DriveMode","WhiteBalance","LongExposureNR","FocusMode","AFWithShutter","PreAF","IsoSensitivity","FNumber","ShutterSpeed"};
             for(const auto& name:setting_names){
                 auto p=std::find_if(props.begin(),props.end(),[&](const Property& p){return p.name==name;});
@@ -151,8 +155,9 @@ class Bridge {
         after=final;
         const auto lens=ready&&idle ? optics+"]" : "null";
         const auto camera_settings=ready&&idle ? settings+"]" : "null";
+        const auto media_properties=ready&&idle ? media+"]" : "null";
         auto ip=ip_valid_?ip_json(observed_ip_):"null";
-        return "{\"session\":"+status_json(after)+",\"properties_ready\":"+boolean(ready)+",\"idle\":"+boolean(idle)+",\"ip_address\":"+ip+",\"lens_properties\":"+lens+",\"camera_settings\":"+camera_settings+",\"power\":{\"battery_percent\":"+battery+",\"external_power\":"+quote(source)+",\"charging\":null}}";
+        return "{\"session\":"+status_json(after)+",\"properties_ready\":"+boolean(ready)+",\"idle\":"+boolean(idle)+",\"ip_address\":"+ip+",\"lens_properties\":"+lens+",\"camera_settings\":"+camera_settings+",\"media_properties\":"+media_properties+",\"power\":{\"battery_percent\":"+battery+",\"external_power\":"+quote(source)+",\"charging\":null}}";
     }
     bool wait_properties(){const std::set<std::string> essential={"DriveMode","ShutterSpeed","IsoSensitivity","FileType","FocusMode","StillImageStoreDestination","S1","S2","MediaSLOT1_WritingState","MediaSLOT1_ContentsInfoListUpdateTime","RecordingMedia"};auto end=Clock::now()+8s;while(Clock::now()<end){if(!active().info().state.connected)return false;try{std::set<std::string> found;for(auto& p:active().properties())if(p.readable)found.insert(p.name);if(std::includes(found.begin(),found.end(),essential.begin(),essential.end()))return true;}catch(const std::exception&){}std::this_thread::sleep_for(100ms);}return false;}
 public:

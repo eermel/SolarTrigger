@@ -273,3 +273,15 @@ def test_slow_production_set_never_releases_and_only_verified_skip_is_recoverabl
         assert client.operations.count('discard_production') == 1
     finally:
         owner.stop()
+
+def test_memory_card_projection_is_explicit_and_handles_multiple_slots():
+    from backend.sony_session_supervisor import project_memory_card
+    def slot(text, readable=True):
+        return {"text": text, "readable": readable}
+    assert project_memory_card([slot("absent"), slot("present")]) == "present"
+    assert project_memory_card([slot("absent"), slot("absent")]) == "absent"
+    assert project_memory_card([slot("absent"), slot("error")]) == "error"
+    assert project_memory_card([slot("absent"), slot("present", False)]) == "unknown"
+    assert project_memory_card([slot("unknown")]) == "unknown"
+    assert project_memory_card([]) == "unknown"
+    assert project_memory_card(None) == "unknown"

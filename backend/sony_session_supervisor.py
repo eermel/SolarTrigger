@@ -64,6 +64,24 @@ def _health_projection(raw):
         raise SonyBridgeError("INVALID_HEALTH_RESPONSE") from None
 
 
+def project_memory_card(properties):
+    """Report only explicit readable SDK media-slot status, never destination."""
+    if not isinstance(properties, list) or not properties:
+        return "unknown"
+    states = [
+        p.get("text") if isinstance(p, dict) and p.get("readable") is True
+        else None
+        for p in properties
+    ]
+    if "present" in states:
+        return "present"
+    if "error" in states:
+        return "error"
+    if all(state == "absent" for state in states):
+        return "absent"
+    return "unknown"
+
+
 @dataclass(frozen=True)
 class SonyPreparedDiagnostic:
     native_token: int
@@ -118,7 +136,7 @@ class SonySessionSupervisor:
         self._epoch = 0
         self._view = {"mac_address": self.mac, "state": "STOPPED", "connection_epoch": 0,
                       "session": None, "properties_ready": False, "idle": False,
-                      "power": None, "ip_address": None, "lens": None, "error": None, "last_capture_outcome": None,
+                      "power": None, "ip_address": None, "lens": None, "memory_card": "unknown", "error": None, "last_capture_outcome": None,
                       "observed_at_utc": None}
         self._observed_mono = None
 
@@ -144,6 +162,7 @@ class SonySessionSupervisor:
                 self._view.update(session=None, properties_ready=False, idle=False, power=None, ip_address=None, lens=None, camera_settings=None)
             if state != "READY":
                 self._view["camera_settings"] = None
+                self._view["memory_card"] = "unknown"
             self._view.update(state=state, error=error, connection_epoch=self._epoch, **fields)
             if observed and state == "READY":
                 self._observed_mono = self._clock()
@@ -237,7 +256,7 @@ class SonySessionSupervisor:
         if not ready or not idle:
             self._publish("VERIFYING", error="CAMERA_NOT_READY", observed=True, **fields)
             return
-        self._publish("READY", observed=True, lens=project_sony_lens(raw.get("lens_properties")), camera_settings=project_settings(raw.get("camera_settings")), **fields)
+        self._publish("READY", observed=True, lens=project_sony_lens(raw.get("lens_properties")), camera_settings=project_settings(raw.get("camera_settings")), memory_card=project_memory_card(raw.get("media_properties")), **fields)
 
     def tick(self):
         """One idle poll; returns False if another operation owns this camera."""

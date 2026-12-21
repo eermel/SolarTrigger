@@ -2,6 +2,7 @@
 #include "CameraRemote_SDK.h"
 #include "CrDeviceProperty.h"
 #include "focus_values.inc"
+#include "media_values.inc"
 #include "CrError.h"
 #include "CrCommandData.h"
 #include "ICrCameraObjectInfo.h"
@@ -134,6 +135,21 @@ class SonyCamera final: public Camera {
     default: return {};
    }
  };
+ if(out.name=="MediaSLOT1_Status"||out.name=="MediaSLOT2_Status"||out.name=="MediaSLOT3_Status"){
+   out.text="unknown";
+#ifdef SOLARTRIGGER_SLOT_OK
+   if(out.value==SOLARTRIGGER_SLOT_OK)out.text="present";
+#endif
+#ifdef SOLARTRIGGER_SLOT_NoCard
+   if(out.value==SOLARTRIGGER_SLOT_NoCard)out.text="absent";
+#endif
+#ifdef SOLARTRIGGER_SLOT_CardError
+   if(out.value==SOLARTRIGGER_SLOT_CardError)out.text="error";
+#endif
+#ifdef SOLARTRIGGER_SLOT_RecognizingOrLockedError
+   if(out.value==SOLARTRIGGER_SLOT_RecognizingOrLockedError)out.text="error";
+#endif
+ }
  if(out.name=="FocusMode")out.text=focus_name(out.value);
  if(out.name=="ZoomDistanceUnitSetting"){
    if(out.value==CrZoomDistanceUnitSetting_mm)out.text="mm";

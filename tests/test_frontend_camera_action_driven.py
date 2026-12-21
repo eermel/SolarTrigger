@@ -19,8 +19,8 @@ def test_no_sony_status_poll_or_camera_read_on_navigation_or_reload():
     render = block('function renderRigDevices(', 'async function loadRigDevices(')
     assert 'renderSonyCameraStatus(' not in render
     assert 'refreshSonyDeviceStatus(' not in render
-    refresh = block('async function refreshRigDevices(', 'async function pollDeviceUsbPresence(')
-    assert 'if (!silent) await refreshSonyDeviceStatus();' in refresh
+    refresh = block('async function refreshRigDevices(', 'const cameraAddLogState')
+    assert 'await refreshSonyDeviceStatus();' in refresh
     devices = block('async function refreshSonyDeviceStatus()', 'function renderRigCameraBattery(')
     assert 'renderSonyCameraStatus(' not in devices
     assert 'sonyRequest(\'status\')' in devices

@@ -164,11 +164,13 @@ function renderSonyEclipseSettings(column, rows, stale) {column.lastRendered={ro
 const document={getElementById:()=>column};
 const rigDevicesState={rigs:[{rig_id:1,devices:{camera:{backend:'sony_sdk',mac_address:'02:00:00:00:00:01'}}}]};
 function renderRigCameraBattery(el,value){el.textContent=value;}
+function renderRigCameraStorage(column,info){column.cardStatus=info?.card_status;}
 ''' + source + r'''
-const observed={mac_address:'02:00:00:00:00:01',state:'READY',information_stale:false,ip_address:'192.0.2.1',observed_at_utc:'2026-12-15T23:13:44.281178+00:00',power:{external_power:'usb'}};
+const observed={mac_address:'02:00:00:00:00:01',state:'READY',information_stale:false,ip_address:'192.0.2.1',observed_at_utc:'2026-12-15T23:13:44.281178+00:00',power:{external_power:'usb'},memory_card:'present'};
 renderSonyCameraStatus(1,{sony:observed,battery:45});
 assert.equal(fields['.cam-rig-last-read'].textContent,'2026-12-15 23:13:44 UTC');
 assert.equal(fields['.sony-camera-ip'].textContent,'192.0.2.1');
+assert.equal(column.cardStatus,'present');
 const settings=[{name:'ShutterType',actual:'Electronic',target:'Electronic',status:'compliant'}];
 renderSonyCameraStatus(1,{sony:observed,diagnostic_ready:true,production_ready:false,battery:45,eclipse_settings:settings});
 const button=fields['[onclick^="testRigCameraPhoto"]'];
@@ -181,10 +183,12 @@ assert.equal(fields['.cam-rig-last-read'].textContent,'2026-12-15 23:13:44 UTC (
 assert.equal(fields['.sony-camera-ip'].textContent,'192.0.2.1');
 assert.equal(fields['.cam-rig-battery'].textContent,45);
 assert.deepEqual(column.lastRendered,{rows:settings,stale:true});
+assert.equal(column.cardStatus,undefined);
 renderSonyCameraStatus(1,{sony:{...observed,state:'UNAVAILABLE',information_stale:true,observed_at_utc:'2026-12-15T23:14:00Z'},diagnostic_ready:true});
 assert.equal(button.disabled,true);
 assert.equal(fields['.cam-rig-last-read'].textContent,'2026-12-15 23:13:44 UTC (stale)');
 assert.deepEqual(column.lastRendered,{rows:settings,stale:true});
+assert.equal(column.cardStatus,undefined);
 renderSonyCameraStatus(1,null);
 assert.equal(fields['.cam-rig-last-read'].textContent,'2026-12-15 23:13:44 UTC (stale)');
 

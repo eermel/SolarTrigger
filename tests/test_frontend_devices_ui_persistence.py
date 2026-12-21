@@ -16,17 +16,18 @@ def test_device_discovery_waits_for_operator_refresh():
     assert "renderDevices({" in init
     assert "plugin: 'none'" in init
     assert "fetchDevices();" not in init
-    assert "refreshRigDevices(true);" not in init
+    assert "refreshRigDevices();" not in init
 
 
 def test_devices_refresh_also_reload_gps_state():
-    start = HTML.index("async function refreshRigDevices(silent = false, fullLegacyDetect = true)")
+    start = HTML.index("async function refreshRigDevices()")
     end = HTML.index("// ── AUDIO", start)
     function = HTML[start:end]
 
     assert "/api/rigs/devices/refresh" in function
     assert "/api/devices/detect" in function
-    assert "await fetchDevices();" in function
+    assert "renderDevices(devices);" in function
+    assert "await refreshSonyDeviceStatus();" in function
     assert "await pollCameraCharacterization();" in function
     assert "await pollCameraValidation();" in function
 
@@ -137,7 +138,7 @@ def test_all_rig_device_fields_are_rendered_immediately_at_startup():
     assert "focuser: []" in init
     assert "mount: []" in init
 
-    assert "refreshRigDevices(true);" not in init
+    assert "refreshRigDevices();" not in init
 
 
 def test_disabled_rig_remains_visible_and_configurable():
@@ -158,7 +159,7 @@ def test_system_camera_status_is_event_driven_without_periodic_http_polling():
 
 
 def test_operator_refresh_updates_characterization_and_validation_from_cache_once():
-    start = HTML.index("async function refreshRigDevices(silent = false, fullLegacyDetect = true)")
+    start = HTML.index("async function refreshRigDevices()")
     end = HTML.index("let cameraCharacterizationQuestion = null;", start)
     refresh = HTML[start:end]
 

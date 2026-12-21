@@ -18,3 +18,11 @@ pathlib.Path(sys.argv[2]).write_text(''.join(f'{{static_cast<unsigned>(SCRSDK::C
 match_off = re.search(r'\b(CrPreAF(?:Setting)?_Off)\b\s*(?==|,|})', source, re.I)
 pathlib.Path(sys.argv[2]).with_name('focus_values.inc').write_text(
     f'#define SOLARTRIGGER_PRE_AF_OFF SCRSDK::{match_off.group(1)}\n' if match_off else '')
+
+# Resolve card status codes from the actual SDK header (not guessed integers).
+media_values = []
+for suffix in ('OK', 'NoCard', 'CardError', 'RecognizingOrLockedError'):
+    symbol = f'CrSlotStatus_{suffix}'
+    if re.search(r'\b' + symbol + r'\b\s*(?==|,|})', source):
+        media_values.append(f'#define SOLARTRIGGER_SLOT_{suffix} SCRSDK::{symbol}\n')
+pathlib.Path(sys.argv[2]).with_name('media_values.inc').write_text(''.join(media_values))

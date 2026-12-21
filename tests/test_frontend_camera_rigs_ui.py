@@ -54,25 +54,42 @@ def test_update_rigs_toggles_exposure_opt_column_visibility():
     assert "cameraColumn.hidden = !triggerEnabled" in body
 
 
-def test_camera_tab_contains_storage_rows_for_all_four_rigs():
-    assert INDEX_HTML.count(
-        '<span class="cam-rig-meta-value cam-rig-storage-media">'
-    ) == 4
-    assert INDEX_HTML.count(
-        '<span class="cam-rig-meta-value cam-rig-storage-capacity">'
-    ) == 4
-    assert INDEX_HTML.count(
-        '<span class="cam-rig-meta-value cam-rig-storage-free">'
-    ) == 4
-    assert INDEX_HTML.count(
-        '<span class="cam-rig-meta-value cam-rig-storage-images">'
-    ) == 4
+def test_camera_tab_has_only_memory_card_row_for_all_four_rigs():
+    assert INDEX_HTML.count('>Memory card:</span>') == 4
+    assert INDEX_HTML.count('<span class="cam-rig-meta-value cam-rig-storage-media">') == 4
+    for field in ('capacity', 'free', 'images'):
+        assert f'cam-rig-storage-{field}' not in INDEX_HTML
 
 
-def test_camera_info_and_photo_test_render_fresh_storage():
+def test_camera_info_and_photo_test_render_memory_card():
     assert "function renderRigCameraStorage(column, storageInfo)" in INDEX_HTML
     assert "renderRigCameraStorage(column, data.storage_info);" in INDEX_HTML
-    assert "storageInfo.total_capacity_kib" in INDEX_HTML
-    assert "storageInfo.total_free_kib" in INDEX_HTML
-    assert "storageInfo.total_free_percent" in INDEX_HTML
-    assert "storageInfo.total_free_images" in INDEX_HTML
+    assert "card_status: view.memory_card" in INDEX_HTML
+    assert "storageInfo.media_count > 0" in INDEX_HTML
+
+def test_memory_card_render_distinguishes_absence_from_unknown():
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        return
+    js = (Path(__file__).resolve().parents[1] / "flask_app/static/js/solartrigger.js").read_text()
+    function = "function renderRigCameraStorage" + js.split("function renderRigCameraStorage", 1)[1].split("async function readRigCameraInfo", 1)[0]
+    subprocess.run([node, "-e", function + r"""
+const assert = require('node:assert/strict');
+const element = {style:{}};
+const column = {querySelector:()=>element};
+for(const [info, expected] of [
+  [{card_status:'present'}, 'Present'],
+  [{card_status:'absent'}, 'No card'],
+  [{card_status:'error'}, 'Card error'],
+  [{card_status:'unknown'}, 'Not reported'],
+  [{supported:true,media_count:1}, 'Present'],
+  [{supported:true,media_count:0}, 'No card'],
+  [{supported:false,media_count:0}, 'Not reported'],
+  [null, 'Not reported']
+]) {
+  renderRigCameraStorage(column, info);
+  assert.equal(element.textContent, expected);
+}
+"""], check=True, capture_output=True, text=True, timeout=10)
