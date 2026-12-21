@@ -17,6 +17,11 @@ from plugins.camera.base import CaptureResult
 from services.camera_service import PreparedCapture
 
 
+# Extra SET reservation for autonomous experimental runs only. The model
+# reference and the offline qualification budgets stay unchanged.
+OPERATIONAL_SET_MARGIN_MS = 500
+
+
 @dataclass(frozen=True)
 class SonyCaptureGroup:
     shutter: int
@@ -167,12 +172,13 @@ class SonyQualificationExecutor:
     One immutable model reference and one supervised SDK session are pinned
     at initialization. No automatic replay, no fallback to USB.
     """
-    def __init__(self, supervisor, mac, model, *, directory=DIRECTORY, focus_mode='operator', clock=None, log_fn=print, timed=False, single_group_only=True):
+    def __init__(self, supervisor, mac, model, *, directory=DIRECTORY, focus_mode='operator', clock=None, log_fn=print, timed=False, single_group_only=True, operational_dry_run=False):
         self.supervisor, self.mac, self.model = supervisor, mac, model
         self.directory, self.focus_mode, self.clock = directory, focus_mode, clock
         self.log = log_fn
         self.timed = timed
         self.single_group_only = single_group_only
+        self.operational_dry_run = operational_dry_run
         self._active = None
         self._prepared = None
         self._failed = False
@@ -217,6 +223,8 @@ class SonyQualificationExecutor:
         if self._active is None or self._failed:
             raise SonyBridgeError('SONY_WIFI_INITIALIZATION_REQUIRED')
         model, capabilities, _ = self._active
+        if self.operational_dry_run:
+            model = {**model, "set_overhead_ms": model["set_overhead_ms"] + OPERATIONAL_SET_MARGIN_MS}
         groups = plan_groups(intent, iso=self._iso, aperture=self._aperture,
                              model=model, capabilities=capabilities)
         prepared = PreparedCapture(token=groups, estimated_total_s=sum(
@@ -272,9 +280,18 @@ class SonyQualificationExecutor:
                 outcome = self.supervisor.execute_qualified_group(
                     group, identity, target_monotonic=target if index == 0 else None,
                     deadline_monotonic=monotonic_deadline,
-                    **({"timing_tolerance_ms": 500} if self.timed and index == 0 else {}))
+                    **({"timing_tolerance_ms": 500} if self.timed and index == 0 else {}),
+                    **({"allow_verified_skip": True} if self.operational_dry_run else {}))
                 if outcome is None:
                     return CaptureResult(frames, prepared.planned_count, 'deadline')
+                if outcome.get("not_admitted"):
+                    # The supervisor discarded the unconsumed token and
+                    # verified the unchanged physical session. Never replay
+                    # this slot, but the next scheduled slot may proceed.
+                    self.log(f"SONY_TIMING_SKIP reason={outcome['not_admitted']} "
+                             f"frames={group.count} SET={outcome['prepare_ms']:.1f}/{group.set_ms}ms "
+                             "release_attempted=false")
+                    return CaptureResult(frames, prepared.planned_count, "timing_skip")
                 identity = outcome['identity']
                 self._active = (model, capabilities, identity)
                 frames += group.count
@@ -287,7 +304,12 @@ class SonyQualificationExecutor:
                              f"sdk_call_ms={outcome['result']['command_ms']:.3f} "
                              f"first_callback_ms={outcome['result']['first_ms']:.3f}")
                 if outcome['over_budget']:
-                    raise SonyBridgeError('SONY_WIFI_TIMING_BUDGET_EXCEEDED')
+                    # The group has been confirmed and its session reconciled.
+                    # Count it once; later groups still face the phase deadline.
+                    if not self.operational_dry_run:
+                        raise SonyBridgeError('SONY_WIFI_TIMING_BUDGET_EXCEEDED')
+                    self.log(f"SONY_PHOTO_BUDGET_OVERRUN frames={group.count} "
+                             f"PHOTO={outcome['photo_ms']:.1f}/{group.photo_ms}ms confirmed=true")
             return CaptureResult(frames, prepared.planned_count, 'SDK callbacks and card idle confirmed')
         except Exception:
             self._failed = True  # explicit new qualification owner required

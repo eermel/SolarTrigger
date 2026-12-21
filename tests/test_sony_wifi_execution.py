@@ -150,3 +150,46 @@ def test_photo_target_uses_scheduler_monotonic_anchor_not_persistent_worker_cloc
     prepared = executor.prepare_capture(request)
     executor.trigger_prepared(prepared, deadline=request.deadline, monotonic_deadline=5000.0)
     assert calls[0]['target_monotonic'] == 4960.0
+
+
+def test_autonomous_set_margin_and_known_skip_keep_next_slot_available():
+    calls, logs = [], []
+    def execute(group, identity, **kwargs):
+        calls.append((group, kwargs))
+        if len(calls) == 1:
+            return dict(not_admitted='SONY_WIFI_TIMING_BUDGET_EXCEEDED', prepare_ms=1550)
+        return dict(identity=identity, prepare_ms=1100, photo_ms=2300,
+                    release_error_ms=25, result={'command_ms': .02, 'first_ms': 100},
+                    over_budget=True)
+    executor = SonyQualificationExecutor(SimpleNamespace(execute_qualified_group=execute),
+                                         'mac', 'test', timed=True, operational_dry_run=True,
+                                         single_group_only=False, log_fn=logs.append)
+    executor._active = (MODEL, capabilities(), {})
+    executor._iso, executor._aperture = 100, 0
+    request = intent(['1/500'])
+    prepared = executor.prepare_capture(request)
+    assert prepared.prepare_lead_s == 1.5
+    result = executor.trigger_prepared(prepared)
+    assert (result.frames, result.planned, result.detail) == (0, 1, 'timing_skip')
+    assert calls[0][0].set_ms == 1500 and calls[0][1]['allow_verified_skip']
+    assert calls[0][0].photo_ms == plan(request)[0].photo_ms
+    assert MODEL['set_overhead_ms'] == 1000
+    with pytest.raises(SonyBridgeError, match='STALE_PREPARATION'):
+        executor.trigger_prepared(prepared)
+    assert executor.trigger_prepared(executor.prepare_capture(request)).frames == 1
+    assert executor.prepare_capture(request) is not None
+    assert any('SONY_TIMING_SKIP' in line and '1550.0/1500' in line for line in logs)
+    assert any('SONY_PHOTO_BUDGET_OVERRUN' in line for line in logs)
+
+
+def test_autonomous_uncertain_release_remains_terminal():
+    def execute(*args, **kwargs):
+        raise SonyBridgeError('BRIDGE_OUTCOME_UNKNOWN')
+    executor = SonyQualificationExecutor(SimpleNamespace(execute_qualified_group=execute),
+                                         'mac', 'test', timed=True, operational_dry_run=True)
+    executor._active = (MODEL, capabilities(), {})
+    executor._iso, executor._aperture = 100, 0
+    with pytest.raises(SonyBridgeError, match='BRIDGE_OUTCOME_UNKNOWN'):
+        executor.trigger_prepared(executor.prepare_capture(intent(['1/500'])))
+    with pytest.raises(SonyBridgeError, match='INITIALIZATION_REQUIRED'):
+        executor.prepare_capture(intent(['1/500']))

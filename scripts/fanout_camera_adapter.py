@@ -341,7 +341,7 @@ class FanoutCameraAdapter:
         # Preserve the hard-deadline decision made by the camera plugin.
         # Losing this marker makes the Trigger interpret a safe truncation as
         # a camera failure and immediately retry the same impossible capture.
-        detail = "deadline" if "deadline" in details else "fanout"
+        detail = "timing_skip" if "timing_skip" in details else "deadline" if "deadline" in details else "fanout"
         return CaptureResult(
             frames=max(frames, default=0),
             planned=max(planned, default=0),

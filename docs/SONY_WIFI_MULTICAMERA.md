@@ -541,3 +541,19 @@ carry the phase deadline, not the original target. The measured timestamp is
 the SDK release, not a sensor exposure-start measurement. Inspect confirmed
 RAW counts, all phase transitions, release error, and no release beyond the
 budgeted phase boundary before considering production admission.
+
+
+Cold SET handling: the first real dry-run measured two writes of 380.9 ms
+(shutter) and 676.4 ms (drive), already exceeding the 1000 ms reference SET
+budget before readback overhead. Autonomous experimental runs reserve an
+additional 500 ms per native SET group, and retain the separate 100 ms local
+dispatch lead. This does not alter reference files, PHOTO budgets, the
+500 ms release tolerance, or offline qualification. A SET budget or target
+miss before a release request skips that logical slot only if the native
+token was successfully discarded and a fresh observation verifies the same
+idle unblocked physical session and capture counter. Such skips are logged
+as SONY_TIMING_SKIP with measured SET and no release. Failed discard,
+identity change, or uncertain release still fail closed. No skipped slot
+is replayed. A confirmed PHOTO budget overrun is counted once and logged as
+SONY_PHOTO_BUDGET_OVERRUN; later groups still require phase admission.
+These anomalies do not qualify the run for production.

@@ -216,3 +216,60 @@ def test_last_valid_observation_survives_recovery_and_explicit_read(monkeypatch)
         assert not view["information_stale"]
     finally:
         owner.stop()
+
+
+@pytest.mark.parametrize("behavior", ["verified", "target_missed", "strict", "discard_failed", "identity_changed"])
+def test_slow_production_set_never_releases_and_only_verified_skip_is_recoverable(monkeypatch, behavior):
+    from backend.sony_wifi_execution import SonyCaptureGroup
+    clock = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    class SlowClient(FakeClient):
+        operations = []
+        captures = 0
+
+        def call(self, operation, *args, **kwargs):
+            self.operations.append(operation)
+            if operation == 'prepare_production':
+                clock[0] += 1.4 if behavior == 'target_missed' else 1.55
+                return dict(token=1, generation=1, faults=0, captures=0)
+            if operation == 'discard_production':
+                if behavior == 'discard_failed':
+                    raise SonyBridgeError('SDK_OPERATION_FAILED')
+                if behavior == 'identity_changed':
+                    self.captures += 1
+                return None
+            assert operation == 'health'
+            health = super().call(operation, **kwargs)
+            health['session']['captures'] = self.captures
+            return health
+
+    client = SlowClient()
+    owner = SonySessionSupervisor(FakeRegistry(client), MACS[0], monotonic=lambda: clock[0])
+    owner.tick()
+    identity = owner._characterization_identity()
+    group = SonyCaptureGroup(65536+1000, 100, 800, (.0005, .001, .002), 1500, 2200)
+    try:
+        if behavior in ('verified', 'target_missed'):
+            missed = behavior == 'target_missed'
+            result = owner.execute_qualified_group(group, identity, deadline_monotonic=120,
+                        target_monotonic=100.5 if missed else 102,
+                        timing_tolerance_ms=500, allow_verified_skip=True)
+            assert result['not_admitted'] == ('SONY_WIFI_TIMING_TARGET_MISSED' if missed
+                                                else 'SONY_WIFI_TIMING_BUDGET_EXCEEDED')
+            assert result['prepare_ms'] == pytest.approx(1400 if missed else 1550)
+            assert owner._characterization_identity() == identity
+            assert owner.snapshot()['last_capture_outcome'] == 'NOT_ADMITTED'
+        else:
+            code = {'strict': 'SONY_WIFI_TIMING_BUDGET_EXCEEDED',
+                    'discard_failed': 'SDK_OPERATION_FAILED',
+                    'identity_changed': 'STALE_PREPARATION'}[behavior]
+            with pytest.raises(SonyBridgeError, match=code):
+                owner.execute_qualified_group(group, identity, deadline_monotonic=120,
+                        target_monotonic=102, timing_tolerance_ms=500,
+                        allow_verified_skip=behavior != 'strict')
+        assert 'fire_production' not in client.operations
+        assert 'fire_production_timed' not in client.operations
+        assert client.operations.count('discard_production') == 1
+    finally:
+        owner.stop()

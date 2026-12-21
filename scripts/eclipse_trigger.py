@@ -189,10 +189,11 @@ def _camera_prepare_lead_s(rig_snapshot: dict) -> float:
     backend = camera.get("backend") if isinstance(camera, dict) else None
     if backend == "sony_sdk":
         from backend.sony_wifi_profile import load_candidate, timing_model
+        from backend.sony_wifi_execution import OPERATIONAL_SET_MARGIN_MS
         from backend.sony_worker_binding import sony_binding_mac
         model = timing_model(load_candidate(sony_binding_mac(camera), camera["model"]))
         # A small local dispatch reservation is separate from the measured SET.
-        return max(model["prepare_lead_ms"], model["set_overhead_ms"]) / 1000.0 + 0.1
+        return (max(model["prepare_lead_ms"], model["set_overhead_ms"]) + OPERATIONAL_SET_MARGIN_MS) / 1000.0 + 0.1
     if not isinstance(backend, str) or not backend.startswith("profile-"):
         return 0.0
 

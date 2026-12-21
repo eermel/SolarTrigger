@@ -150,7 +150,7 @@ class SonyWorkerService:
         self._qualification = SonyQualificationExecutor(
             self.supervisor, self.mac, self.model, directory=directory,
             focus_mode=focus_mode, clock=self._clock, log_fn=self._log,
-            timed=True, single_group_only=False)
+            timed=True, single_group_only=False, operational_dry_run=True)
         return True
 
     def end_sony_dry_run(self):

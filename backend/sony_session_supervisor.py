@@ -363,7 +363,7 @@ class SonySessionSupervisor:
             self._op_lock.release()
 
     def execute_qualified_group(self, group, identity, *, target_monotonic=None,
-                                deadline_monotonic=None, timing_tolerance_ms=None):
+                                deadline_monotonic=None, timing_tolerance_ms=None, allow_verified_skip=False):
         """One scheduler SET/PHOTO group, with hardware admission deadline.
 
         This path is used by the explicitly authorized phase-qualification
@@ -404,8 +404,24 @@ class SonySessionSupervisor:
                     or any(type(raw.get(k)) is not int or raw[k] != identity[k] for k in _SESSION_COUNTS)):
                 raise SonyBridgeError('STALE_PREPARATION')
             native_token = raw['token']
+            def skip_before_release(code):
+                nonlocal native_token
+                if not allow_verified_skip:
+                    raise SonyBridgeError(code)
+                # No release request has been sent. A skip is recoverable
+                # only after explicit token discard and fresh verification
+                # of the same idle, unblocked physical session/capture count.
+                token, native_token = native_token, None
+                if self._client.call('discard_production', token, timeout_s=5) is not None:
+                    raise SonyBridgeError('INVALID_DISCARD_RESPONSE')
+                self._observe()
+                if self._characterization_identity() != identity:
+                    raise SonyBridgeError('STALE_PREPARATION')
+                self._publish('READY', last_capture_outcome='NOT_ADMITTED')
+                return {'not_admitted': code, 'prepare_ms': (t1-t0)*1000}
+
             if (t1-t0)*1000 > group.set_ms:
-                raise SonyBridgeError('SONY_WIFI_TIMING_BUDGET_EXCEEDED')
+                return skip_before_release('SONY_WIFI_TIMING_BUDGET_EXCEEDED')
             # No PHOTO before the requested target. The SDK performs its own
             # generation/readback/deadline/marker verification before release.
             while target_monotonic is not None and now() < target_monotonic:
@@ -421,7 +437,7 @@ class SonySessionSupervisor:
                     raise SonyBridgeError('MISSING_TIMING_TARGET')
                 latest = min(latest, target_monotonic+timing_tolerance_ms/1000)
                 if now() >= latest:
-                    raise SonyBridgeError('SONY_WIFI_TIMING_TARGET_MISSED')
+                    return skip_before_release('SONY_WIFI_TIMING_TARGET_MISSED')
             if now() >= latest:
                 return None
             self._publish('CAPTURING', last_capture_outcome='IN_PROGRESS')
