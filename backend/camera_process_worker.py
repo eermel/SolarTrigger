@@ -36,6 +36,9 @@ from backend.sony_worker_binding import is_sony_sdk, sony_binding_mac
 
 _READY_TIMEOUT_S = 10.0
 _KILL_GRACE_S = 0.5
+# Serialize only concurrent status snapshots, not hardware commands.
+# The hardware/IPC lock itself always remains nonblocking for status.
+_SONY_STATUS_LOCK_WAIT_S = 0.10
 
 
 def _clock_snapshot(clock) -> dict[str, Any] | None:
@@ -352,6 +355,7 @@ class ProcessCameraWorker:
         self._lock = threading.RLock()
         self._generation = 0
         self._sony_status_lock = threading.Lock()
+        self._sony_status_read_lock = threading.Lock()
         self._sony_last_observation = None
         self._last_failure: str | None = None
         self._sony_watchdog_stop: threading.Event | None = None
@@ -981,20 +985,40 @@ class ProcessCameraWorker:
         return info
 
     def sony_status(self):
-        """Nonblocking fallback when a worker is occupied or recovering."""
+        """Bounded lock admission for a read-only status snapshot.
+
+        Lock contention is not evidence that the physical camera disconnected.
+        Never return cached READY or authorize capture when the lock is busy.
+        """
         if not is_sony_sdk(self._camera_entry):
             raise ValueError("Sony SDK camera required")
+        if not self._sony_status_read_lock.acquire(timeout=_SONY_STATUS_LOCK_WAIT_S):
+            return self._sony_status_unavailable(busy=True)
         try:
-            return self.read_info()
-        except Exception:
-            mac = sony_binding_mac(self._camera_entry)
-            with self._sony_status_lock:
-                previous = self._sony_last_observation
-            timestamp = previous[1] if previous and previous[0] == mac else None
-            return {"connected": False, "diagnostic_ready": False, "production_ready": False,
-                    "observed_at_utc": timestamp,
-                    "sony": {"mac_address": mac, "state": "UNAVAILABLE",
-                             "observed_at_utc": timestamp, "information_stale": True}}
+            if not self._lock.acquire(blocking=False):
+                return self._sony_status_unavailable(busy=True)
+            try:
+                return self.read_info()
+            except BusyDeviceError:
+                return self._sony_status_unavailable(busy=True)
+            except Exception:
+                return self._sony_status_unavailable(busy=False)
+            finally:
+                self._lock.release()
+        finally:
+            self._sony_status_read_lock.release()
+
+    def _sony_status_unavailable(self, *, busy):
+        mac = sony_binding_mac(self._camera_entry)
+        with self._sony_status_lock:
+            previous = self._sony_last_observation
+        timestamp = previous[1] if previous and previous[0] == mac else None
+        return {"connected": None if busy else False,
+                "diagnostic_ready": False, "production_ready": False,
+                "observed_at_utc": timestamp,
+                "sony": {"mac_address": mac, "state": "BUSY" if busy else "UNAVAILABLE",
+                         "error": "CAMERA_BUSY" if busy else "CAMERA_STATUS_UNAVAILABLE",
+                         "observed_at_utc": timestamp, "information_stale": True}}
 
     def read_lens_info(self):
         return self._diagnostic_remote_call("read_lens_info")

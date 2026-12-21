@@ -337,6 +337,9 @@ def test_runtime_timestamp_survives_worker_busy(registry):
                 stale = pool.submit(worker.sony_status).result(timeout=2)
         assert stale["sony"]["observed_at_utc"] == first
         assert stale["sony"]["information_stale"]
+        assert stale["sony"]["state"] == "BUSY"
+        assert stale["sony"]["error"] == "CAMERA_BUSY"
+        assert stale["connected"] is None
         assert not stale["diagnostic_ready"] and not stale["connected"]
     finally:
         runtime.shutdown()

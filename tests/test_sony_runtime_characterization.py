@@ -94,6 +94,18 @@ def setup_job(tmp_path):
     return runtime, worker, SonyCharacterizationJob(runtime, directory=tmp_path)
 
 
+def test_busy_bound_camera_candidate_is_not_disconnected_or_admitted(tmp_path):
+    runtime, worker, _job = setup_job(tmp_path)
+    worker.info = {'connected': None, 'diagnostic_ready': False,
+                   'sony': {'mac_address': MAC, 'state': 'BUSY', 'error': 'CAMERA_BUSY'}}
+    candidate, = runtime.sony_characterization_candidates()
+    assert candidate['state'] == 'BUSY'
+    assert candidate['unavailable_reason'] == 'CAMERA_BUSY'
+    assert candidate['available'] is False
+    assert candidate['present'] is None
+    assert candidate['operational'] is False
+
+
 def wait_question(job):
     end = time.monotonic()+3
     while time.monotonic()<end:

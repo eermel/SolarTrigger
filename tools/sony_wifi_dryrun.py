@@ -3,11 +3,24 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import time
 import uuid
 
 from backend.dryrun_circumstances import generate_debug_now
 from backend.runtime_paths import GENERATED_DIR
 from backend.runtime_rpc import RuntimeClient
+
+
+def read_ready_sony(client, rig_id, *, sleep=time.sleep):
+    """Retry only a transient, read-only status collision, never a capture."""
+    for attempt in range(5):
+        rows = client.call("sony.status")["cameras"]
+        info = next((row.get("info") or {} for row in rows if row["rig_id"] == rig_id), {})
+        if info.get("diagnostic_ready") is True:
+            return info
+        if (info.get("sony") or {}).get("state") != "BUSY" or attempt == 4:
+            return info
+        sleep(.20)
 
 
 def main():
@@ -33,9 +46,11 @@ def main():
     client = RuntimeClient("/run/solartrigger/runtime.sock")
     if client.call("trigger.any_active_or_starting"):
         parser.error("A Trigger is already running")
-    sony = client.call("sony.status")["cameras"]
-    if not any(row["rig_id"] == args.rig and row["info"]["diagnostic_ready"] for row in sony):
-        parser.error("Selected RIG has no ready Sony Wi-Fi camera")
+    info = read_ready_sony(client, args.rig)
+    if info.get("diagnostic_ready") is not True:
+        view = info.get("sony") or {}
+        parser.error("Selected RIG has no ready Sony Wi-Fi camera "
+                     f"(state={view.get('state', 'UNKNOWN')}, reason={view.get('error') or '-'})")
     scenario = generate_debug_now(now)
     target = GENERATED_DIR / "circumstances" / ("debug_sony_" + uuid.uuid4().hex + ".json")
     target.parent.mkdir(parents=True, exist_ok=True)

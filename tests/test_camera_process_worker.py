@@ -1,15 +1,56 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
+import threading
 
 import pytest
 
 import backend.camera_process_worker as camera_process_worker
 from backend.camera_process_worker import ProcessCameraWorker
 from backend.generic_worker import (
+    BusyDeviceError,
     WorkerTimeoutError,
     WorkerUnavailableError,
 )
+
+
+def test_sony_status_distinguishes_short_contention_and_real_unavailability(monkeypatch):
+    mac = '02:00:00:00:00:01'
+    worker = ProcessCameraWorker(rig_id=1)
+    worker.configure_camera({'backend': 'sony_sdk', 'transport': 'wifi', 'device_id': 'sony:'+mac,
+                             'mac_address': mac, 'model': 'TEST'})
+    ready = {'connected': True, 'diagnostic_ready': True, 'production_ready': True,
+             'sony': {'mac_address': mac, 'state': 'READY', 'information_stale': False}}
+    monkeypatch.setattr(worker, 'read_info', lambda: ready)
+    entered = threading.Event()
+    def read():
+        entered.set()
+        return worker.sony_status()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with worker._sony_status_read_lock:
+            future = pool.submit(read)
+            assert entered.wait(1)
+        assert future.result(timeout=2) == ready
+        with worker._lock:
+            status = pool.submit(worker.sony_status).result(timeout=2)
+        assert status['connected'] is None
+        assert status['sony']['state'] == 'BUSY'
+        assert status['sony']['error'] == 'CAMERA_BUSY'
+        assert status['sony']['information_stale']
+        assert not status['diagnostic_ready'] and not status['production_ready']
+    def fail_busy():
+        raise BusyDeviceError('child busy')
+    monkeypatch.setattr(worker, 'read_info', fail_busy)
+    assert worker.sony_status()['sony']['state'] == 'BUSY'
+    def fail_unavailable():
+        raise WorkerUnavailableError('child exited')
+    monkeypatch.setattr(worker, 'read_info', fail_unavailable)
+    status = worker.sony_status()
+    assert status['connected'] is False
+    assert status['sony']['state'] == 'UNAVAILABLE'
+    assert status['sony']['error'] == 'CAMERA_STATUS_UNAVAILABLE'
+    assert not status['diagnostic_ready'] and not status['production_ready']
 
 
 def _fake_camera_child(

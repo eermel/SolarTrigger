@@ -166,6 +166,11 @@ class CameraWorkerRuntime:
                             available = info.get('diagnostic_ready') is True
                             state = sony.get('state') or ('READY' if available else 'UNAVAILABLE')
                             reason = sony.get('error')
+                        elif sony.get('mac_address') == mac and sony.get('state') == 'BUSY':
+                            # The proxy couldn't read the identity/model while busy.
+                            # Remain fail-closed but do not misreport a disconnect.
+                            available, state = False, 'BUSY'
+                            reason = sony.get('error')
                         else:
                             available, state = False, 'UNAVAILABLE'
                     except Exception:
