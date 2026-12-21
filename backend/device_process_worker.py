@@ -21,6 +21,7 @@ from backend.generic_worker import (
 
 READY_TIMEOUT_S = 10.0
 KILL_GRACE_S = 0.5
+IPC_EXIT_GRACE_S = 0.5
 TRANSPORT_GRACE_S = 2.0
 _PARENT_PROCESS_POLL_S = 0.25
 
@@ -405,20 +406,9 @@ class SupervisedDeviceProcess:
                     }
                 )
             except (BrokenPipeError, EOFError, OSError) as exc:
-                diagnostics = self._process_diagnostics_locked(
-                    process,
-                    settle_s=0.0,
+                message = self._transport_failure_locked(
+                    process, operation, "IPC send failed",
                 )
-                message = (
-                    f"{self.device_kind} child IPC send failed "
-                    f"during {operation} ({diagnostics})"
-                )
-                self._record_error(
-                    "DEVICE_UNAVAILABLE",
-                    message,
-                    operation,
-                )
-                self._kill_current_locked()
                 raise WorkerUnavailableError(message) from exc
 
             response_timeout = (
@@ -455,17 +445,9 @@ class SupervisedDeviceProcess:
                 try:
                     response = conn.recv()
                 except (EOFError, OSError) as exc:
-                    diagnostics = self._process_diagnostics_locked(process)
-                    message = (
-                        f"{self.device_kind} child IPC closed "
-                        f"during {operation} ({diagnostics})"
+                    message = self._transport_failure_locked(
+                        process, operation, "IPC closed",
                     )
-                    self._record_error(
-                        "DEVICE_UNAVAILABLE",
-                        message,
-                        operation,
-                    )
-                    self._kill_current_locked()
                     raise WorkerUnavailableError(message) from exc
 
                 if not isinstance(response, dict):
@@ -596,17 +578,9 @@ class SupervisedDeviceProcess:
             try:
                 response = parent_conn.recv()
             except (EOFError, OSError) as exc:
-                diagnostics = self._process_diagnostics_locked(process)
-                message = (
-                    f"{self.device_kind} child IPC closed during startup "
-                    f"({diagnostics})"
+                message = self._transport_failure_locked(
+                    process, "startup", "IPC closed",
                 )
-                self._record_error(
-                    "DEVICE_UNAVAILABLE",
-                    message,
-                    "startup",
-                )
-                self._discard_dead_process_locked()
                 raise WorkerUnavailableError(message) from exc
 
             if not isinstance(response, dict):
@@ -714,6 +688,39 @@ class SupervisedDeviceProcess:
             self._log(str(message))
         except Exception:
             pass
+
+    def _transport_failure_locked(self, process, operation, description) -> str:
+        """Reap a closed IPC owner before sampling its final diagnostics.
+
+        EOF is not proof of process death: a child can close its connection
+        before the multiprocessing interpreter finishes, or continue running
+        with no IPC at all. Give a clean exit a bounded opportunity, then
+        terminate/kill if needed. Never discard an owner that survives.
+        """
+        self._close_connection_locked()
+        deadline = time.monotonic() + IPC_EXIT_GRACE_S
+        while process.is_alive():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                process.join(timeout=remaining)
+            except Exception:
+                break
+            # A sentinel can become readable just before exit status is
+            # available. Bound the wait and avoid spinning on that race.
+            if process.is_alive():
+                time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
+        stopped = self._kill_current_locked()
+        diagnostics = self._process_diagnostics_locked(process, settle_s=0.0)
+        message = (
+            f"{self.device_kind} child {description} "
+            f"during {operation} ({diagnostics})"
+        )
+        if not stopped:
+            message += "; child survived forced termination; respawn disabled"
+        self._record_error("DEVICE_UNAVAILABLE", message, operation)
+        return message
 
     def _process_diagnostics_locked(
         self,

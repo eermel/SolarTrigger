@@ -541,3 +541,108 @@ def test_focuser_stop_jog_clears_unknown_motion_after_timeout():
         assert worker.start_jog("out")["operation"] == "start_jog"
     finally:
         worker.shutdown()
+
+
+def _delayed_clean_exit_child(conn, spec, call_timeout_s):
+    conn.send({"kind": "ready"})
+    conn.recv()
+    conn.close()
+    # Deterministic EOF-before-exit race, longer than the old 50 ms grace.
+    time.sleep(0.12)
+
+
+def _closed_ipc_live_child(conn, spec, call_timeout_s):
+    conn.send({"kind": "ready"})
+    conn.recv()
+    conn.close()
+    while True:
+        time.sleep(1)
+
+
+def _closed_ipc_at_startup_child(conn, spec, call_timeout_s):
+    conn.close()
+    while True:
+        time.sleep(1)
+
+
+@pytest.mark.parametrize("target,expected_exit", [
+    (_delayed_clean_exit_child, 0),
+    (_closed_ipc_live_child, -signal.SIGTERM),
+])
+def test_closed_ipc_reports_final_exit_without_leaking_owner(target, expected_exit):
+    worker = ProcessMountWorker(
+        rig_id=4, backend="indi", device_config={"serial": "mount-4"},
+        state_path="/tmp/process-worker-test-state.json", call_timeout_s=0.05,
+        log_fn=lambda _: None, process_target=target,
+    )
+    worker.start()
+    try:
+        generation = worker.generation
+        with pytest.raises(WorkerUnavailableError) as caught:
+            worker.start_slew("east")
+        message = str(caught.value)
+        assert "child IPC closed during start_slew" in message
+        assert "alive=False" in message
+        assert f"exitcode={expected_exit}" in message
+        assert worker._process is None and worker._conn is None
+        assert worker.generation == generation  # no replay/respawn
+        assert worker.motion_state_unknown
+        assert worker.last_error["message"] == message
+    finally:
+        worker.shutdown()
+
+
+def test_startup_ipc_close_terminates_live_child_instead_of_forgetting_it():
+    worker = ProcessFocuserWorker(
+        rig_id=4, backend="zwo_eaf", device_config={"serial": "focus-4"},
+        state_path="/tmp/process-worker-test-state.json", call_timeout_s=0.05,
+        log_fn=lambda _: None, process_target=_closed_ipc_at_startup_child,
+    )
+    try:
+        with pytest.raises(WorkerUnavailableError) as caught:
+            worker.start()
+        assert "focuser child IPC closed during startup" in str(caught.value)
+        assert "alive=False" in str(caught.value)
+        assert worker._process is None and worker._conn is None
+        assert worker.healthy is False
+    finally:
+        worker.shutdown()
+
+
+def test_transport_cleanup_retains_surviving_owner_and_disables_respawn(monkeypatch):
+    class ImmortalProcess:
+        pid = 123
+        exitcode = None
+
+        def is_alive(self):
+            return True
+
+        def join(self, timeout=None):
+            pass
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(device_process_worker, "IPC_EXIT_GRACE_S", 0.0)
+    worker = ProcessMountWorker(
+        rig_id=4, backend="indi", device_config={"serial": "mount-4"},
+        state_path="/tmp/process-worker-test-state.json", call_timeout_s=0.05,
+        log_fn=lambda _: None, process_target=_fake_device_child,
+    )
+    process = ImmortalProcess()
+    conn = _CloseTrackingConn()
+    worker._process, worker._conn, worker._started = process, conn, True
+    worker._generation = 1
+
+    with worker._lock:
+        message = worker._transport_failure_locked(process, "status", "IPC closed")
+    assert "alive=True exitcode=None" in message
+    assert "survived forced termination; respawn disabled" in message
+    assert worker._process is process and conn.closed
+    assert worker.healthy is False and worker.generation == 1
+    assert worker.last_error["message"] == message
+    with pytest.raises(WorkerUnavailableError):
+        worker.status()
