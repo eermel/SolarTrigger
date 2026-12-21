@@ -677,7 +677,12 @@ failed or stale camera read preserves the previous configuration.
 
 Last GPS time sync reports the worker's most recent synchronization attempt
 with the synchronized host clock: verified readback, acknowledged but not
-verified, or unverified. It includes the UTC timestamp and whether the
+verified, or unverified. The runtime keeps the UTC timestamp and supplies the
+corresponding local timestamp with the synchronized GPS UTC offset; the Camera
+tab displays that local time, not the browser timezone. Sony zone readback
+checks the camera's local wall clock against the UTC instant and the requested
+area/daylight settings. The result also reports the verified camera local time.
+The UTC timestamp remains available for diagnostics. The record indicates whether the
 timezone was verified. USB cameras use their existing characterized clock
 readback. This is informational only, is not persistent across worker
 restarts, and is not proof of GPS coordinates in EXIF or of current clock

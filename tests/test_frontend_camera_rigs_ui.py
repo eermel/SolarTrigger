@@ -111,6 +111,8 @@ const column = {querySelector:()=>element};
 for(const [sync, expected] of [
   [null, 'Not verified this session'],
   [{status:'verified',at_utc:'2026-12-21T19:00:00Z',timezone_verified:true}, 'Verified · 2026-12-21 19:00:00 UTC'],
+  [{status:'verified',at_utc:'2026-12-21T21:32:45Z',at_local:'2026-12-21T22:32:45.123456+01:00',timezone_verified:true}, 'Verified · 2026-12-21 22:32:45 UTC+01:00'],
+  [{status:'verified',at_utc:'2026-07-01T22:15:00Z',at_local:'2026-07-02T00:15:00+02:00',timezone_verified:true}, 'Verified · 2026-07-02 00:15:00 UTC+02:00'],
   [{status:'verified',timezone_verified:false}, 'Verified · timezone not verified'],
   [{status:'acknowledged'}, 'Write acknowledged — not verified'],
   [{status:'unverified'}, 'Not verified'],

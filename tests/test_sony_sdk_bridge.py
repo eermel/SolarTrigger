@@ -319,8 +319,15 @@ def test_camera_maintenance_targets_match_init_and_clock_no_capture(registry):
         assert view['session']['captures'] == 0
         for key in ('ShutterType', 'TimeShiftShooting', 'RAW_FileCompressionType', 'ExposureProgramMode'):
             assert view['camera_settings'][key]['value'] == view['camera_settings'][key]['target']
-        ref = clock_reference({'synced': True, 'timezone_name': 'UTC', 'utc_offset_minutes': 0})
+        from zoneinfo import ZoneInfo
+        offset = int(datetime.now(ZoneInfo('Europe/Paris')).utcoffset().total_seconds() // 60)
+        ref = clock_reference({'synced': True, 'timezone_name': 'Europe/Paris', 'utc_offset_minutes': offset})
         result = owner.maintenance('sync', ref)
+        local = datetime.fromisoformat(result['camera_datetime_local'])
+        assert local.utcoffset().total_seconds() == offset * 60
+        assert abs((local - datetime.now(timezone.utc)).total_seconds()) < 5
+        sync = result['observation']['time_sync']
+        assert datetime.fromisoformat(sync['at_local']) == datetime.fromisoformat(sync['at_utc'])
         assert result['datetime_synced'] and result['timezone_synced']
         assert result['gps_synced'] is False
         assert result['observation']['time_sync']['status'] == 'verified'

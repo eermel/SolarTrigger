@@ -1943,8 +1943,14 @@ function renderRigCameraTimeSync(column, sync) {
     return;
   }
   const timestamp = typeof sync.at_utc === 'string' ? Date.parse(sync.at_utc) : NaN;
+  // Format the runtime-provided local wall clock without browser timezone conversion.
+  const local = typeof sync.at_local === 'string'
+    ? sync.at_local.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?([+-]\d{2}:\d{2})$/) : null;
+  const displayTime = local && Number.isFinite(Date.parse(sync.at_local))
+    ? local[1] + ' ' + local[2] + ' UTC' + local[3]
+    : Number.isFinite(timestamp) ? new Date(timestamp).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '';
   element.textContent = labels[sync.status]
-    + (Number.isFinite(timestamp) ? ' · ' + new Date(timestamp).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '')
+    + (displayTime ? ' · ' + displayTime : '')
     + (sync.status === 'verified' && sync.timezone_verified !== true ? ' · timezone not verified' : '');
 }
 

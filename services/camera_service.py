@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Any, List, Optional
 
@@ -645,9 +645,17 @@ class CameraService:
             self.connect()
 
         gps_synced = getattr(ref, "gps_synced", False) is True
+        def sync_timestamp():
+            now = datetime.now(timezone.utc)
+            offset = getattr(ref, "utc_offset_minutes", None)
+            fields = {"at_utc": now.isoformat()}
+            if gps_synced and isinstance(offset, (int, float)) and not isinstance(offset, bool) and -1440 < offset < 1440:
+                fields["at_local"] = now.astimezone(timezone(timedelta(minutes=offset))).isoformat()
+            return fields
+
         self._time_sync = {
             "status": "unverified" if gps_synced else "source_unverified",
-            "at_utc": datetime.now(timezone.utc).isoformat(),
+            **sync_timestamp(),
             "timezone_verified": False,
         }
         result = dict(self.plugin.sync_datetime(ref))
@@ -657,7 +665,7 @@ class CameraService:
         if gps_synced and result["datetime_synced"]:
             self._time_sync = {
                 "status": "verified",
-                "at_utc": datetime.now(timezone.utc).isoformat(),
+                **sync_timestamp(),
                 "timezone_verified": result["timezone_synced"],
             }
         result.setdefault("datetime_applied", None)

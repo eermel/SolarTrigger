@@ -455,8 +455,9 @@ def test_gps_clock_sync_remembers_only_confirmed_reference(monkeypatch):
     svc, _, _ = make_sync_service(monkeypatch, {
         'status': 'ok', 'datetime_synced': True, 'timezone_synced': False,
     })
-    svc.sync_datetime(SimpleNamespace(gps_synced=True))
+    svc.sync_datetime(SimpleNamespace(gps_synced=True, utc_offset_minutes=60))
     assert svc._time_sync['status'] == 'verified'
+    assert svc._time_sync['at_local'].endswith('+01:00')
     assert svc._time_sync['at_utc']
     assert not svc._time_sync['timezone_verified']
     svc.sync_datetime(SimpleNamespace(gps_synced=False))

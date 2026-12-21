@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import math
 from ipaddress import IPv4Address
 import threading
@@ -334,10 +334,13 @@ class SonySessionSupervisor:
             raise SonyBridgeError('STALE_PREPARATION')
         return settings
 
-    def _record_time_sync(self, status, *, timezone_verified=False):
+    def _record_time_sync(self, status, reference, *, timezone_verified=False):
+        now = datetime.now(timezone.utc)
+        local = now.astimezone(timezone(timedelta(minutes=reference["utc_offset_minutes"])))
         with self._view_lock:
             self._view["time_sync"] = {
-                "status": status, "at_utc": datetime.now(timezone.utc).isoformat(),
+                "status": status, "at_utc": now.isoformat(),
+                "at_local": local.isoformat(),
                 "timezone_verified": timezone_verified,
             }
 
@@ -358,8 +361,7 @@ class SonySessionSupervisor:
                         'observation': self.snapshot()}
             if action != 'sync':
                 raise ValueError('Invalid Sony maintenance action')
-            from datetime import timedelta
-            self._record_time_sync("unverified")
+            self._record_time_sync("unverified", argument)
             before = datetime.now(timezone.utc)
             z = self._client.call('sync_camera_zone', argument['area'], int(argument['daylight']), timeout_s=45)
             after = datetime.now(timezone.utc)
@@ -367,7 +369,7 @@ class SonySessionSupervisor:
                 self._observe()
                 if self._characterization_identity() != identity:
                     raise SonyBridgeError('STALE_PREPARATION')
-                self._record_time_sync('acknowledged')
+                self._record_time_sync('acknowledged', argument)
                 return {'status': 'partial', 'datetime_synced': False, 'clock_acknowledged': True,
                         'timezone_synced': False, 'gps_synced': False, 'gps_status': 'NOT_IMPLEMENTED',
                         'message': 'Clock write acknowledged; time readback, timezone and GPS not verified',
@@ -375,8 +377,9 @@ class SonySessionSupervisor:
             try:
                 if z['method'] != 'zone':
                     raise ValueError
-                local = datetime.strptime(z['date'].split('.')[0], '%Y%m%dT%H%M%S').replace(tzinfo=timezone.utc)
-                actual = local - timedelta(minutes=argument['utc_offset_minutes'])
+                local = datetime.strptime(z['date'].split('.')[0], '%Y%m%dT%H%M%S').replace(
+                    tzinfo=timezone(timedelta(minutes=argument['utc_offset_minutes'])))
+                actual = local.astimezone(timezone.utc)
                 if (z['area'] != argument['area'] or z['daylight'] is not argument['daylight']
                         or not before-timedelta(seconds=3) <= actual <= after+timedelta(seconds=3)):
                     raise ValueError
@@ -385,12 +388,13 @@ class SonySessionSupervisor:
             self._observe()
             if self._characterization_identity() != identity:
                 raise SonyBridgeError('STALE_PREPARATION')
-            self._record_time_sync('verified', timezone_verified=True)
+            self._record_time_sync('verified', argument, timezone_verified=True)
             return {'status': 'partial', 'datetime_synced': True, 'timezone_synced': True,
                     'gps_synced': False, 'gps_status': 'NOT_IMPLEMENTED',
-                    'datetime_applied': z['date'], 'timezone_name': argument['timezone_name'],
+                    'datetime_applied': z['date'], 'camera_datetime_local': local.isoformat(),
+                    'timezone_name': argument['timezone_name'],
                     'utc_offset_minutes': argument['utc_offset_minutes'],
-                    'message': 'Camera time and timezone verified; GPS metadata not written',
+                    'message': f'Camera local time verified: {local:%Y-%m-%d %H:%M:%S} ({argument["timezone_name"]}); GPS metadata not written',
                     'observation': self.snapshot()}
         except SonyBridgeError as exc:
             if exc.code in _TRANSPORT:
