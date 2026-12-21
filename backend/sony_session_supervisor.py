@@ -280,7 +280,7 @@ class SonySessionSupervisor:
         return {'connection_epoch': view['connection_epoch'],
                 **{key: view['session'][key] for key in _SESSION_COUNTS}}
 
-    def _initialize_eclipse_locked(self, focus_mode):
+    def _initialize_eclipse_locked(self, focus_mode, *, resume=False):
         """Caller owns the exclusive SDK session. No release is issued here."""
         if focus_mode not in ('manual', 'eaf', 'autofocus', 'operator'):
             raise ValueError('Missing physical focus policy')
@@ -300,7 +300,7 @@ class SonySessionSupervisor:
         if autofocus and not (lens.get('detected') is True and lens.get('autofocus_capable') is True):
             raise SonyBridgeError('AUTOFOCUS_LENS_UNAVAILABLE')
         self._prepared = None
-        settings = self._client.call('initialize_eclipse', int(autofocus), timeout_s=90)
+        settings = self._client.call('resume_eclipse' if resume else 'initialize_eclipse', int(autofocus), timeout_s=90)
         if (not isinstance(settings, dict) or settings.get('FocusMode') != (2 if autofocus else 1)
                 or (autofocus and (settings.get('AFWithShutter') != 1 or 'PreAF' not in settings))
                 or settings.get('ShutterType') != 3 or settings.get('FileType') != 2
@@ -312,7 +312,7 @@ class SonySessionSupervisor:
             raise SonyBridgeError('STALE_PREPARATION')
         return settings
 
-    def characterization_plan(self, focus_mode=None):
+    def characterization_plan(self, focus_mode=None, *, resume=False):
         from backend.sony_wifi_profile import advertised_characterization_plan
         if self._stop.is_set() or not self._op_lock.acquire(timeout=2):
             raise SonyBridgeError('SUPERVISOR_BUSY')
@@ -321,7 +321,7 @@ class SonySessionSupervisor:
                 raise SonyBridgeError('CAMERA_NOT_READY')
             self._observe()
             identity = self._characterization_identity()
-            settings = self._initialize_eclipse_locked(focus_mode) if focus_mode is not None else None
+            settings = self._initialize_eclipse_locked(focus_mode, resume=resume) if focus_mode is not None else None
             plan = advertised_characterization_plan(self._client.call('properties', timeout_s=10))
             self._observe()
             if self._characterization_identity() != identity:

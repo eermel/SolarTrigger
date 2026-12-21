@@ -192,7 +192,7 @@ PreparedDiagnostic Session::prepare_diagnostic(unsigned count,U64 shutter){
         plan.state=after.state;return plan;
     }catch(...){blocked_=true;throw;}
 }
-std::map<std::string,U64> Session::initialize_eclipse(bool autofocus){
+std::map<std::string,U64> Session::initialize_eclipse(bool autofocus,bool preserve_drive){
     // Numeric enumerations checked against the installed SDK in sony.cpp.
     std::string stage="Session";
     try{
@@ -228,7 +228,9 @@ std::map<std::string,U64> Session::initialize_eclipse(bool autofocus){
             if(nr.writable||nr.value==1)ensure("LongExposureNR",1);
         }
         ensure("ShutterType",3);
-        ensure("DriveMode",drive(1));
+        // On resume the last native bracket may already be correct. Drive
+        // is not a fixed eclipse setting; the next guarded SET owns it.
+        if(!preserve_drive)ensure("DriveMode",drive(1));
         required.erase("DriveMode"); // drive varies per exposure
         stage="WhiteBalance";
         ensure("WhiteBalance",camera_->daylight_white_balance());
@@ -250,6 +252,27 @@ std::map<std::string,U64> Session::initialize_eclipse(bool autofocus){
         // Read everything again, not just the individual write responses.
         stage="Readback";
         auto props=camera_->properties();
+        if(preserve_drive){
+            // A few shooting modes restrict exposure capabilities. If this
+            // prevents discovering a usable shutter/ISO/drive grid, leave
+            // that mode once, only when necessary. The next SET still owns
+            // the actual exposure and native bracket.
+            auto prop=[&](const std::string& name){
+                return std::find_if(props.begin(),props.end(),[&](const Property& p){return p.name==name;});
+            };
+            auto usable=[&](const std::string& name){
+                auto p=prop(name);
+                return p!=props.end()&&p->readable&&p->writable&&!p->choices.empty();
+            };
+            auto mode=prop("DriveMode"), iris=prop("FNumber");
+            bool need_single=!usable("IsoSensitivity")||!usable("ShutterSpeed")||!usable("DriveMode")||
+                (iris!=props.end()&&iris->readable&&iris->value!=0&&!usable("FNumber"));
+            if(mode!=props.end()&&mode->readable&&mode->value!=drive(1)&&need_single){
+                ensure("DriveMode",drive(1));
+                required.erase("DriveMode");
+                props=camera_->properties();
+            }
+        }
         for(const auto& [name,value]:required){
             stage=name;
             auto p=std::find_if(props.begin(),props.end(),[&](const Property& p){return p.name==name&&p.readable;});
@@ -261,7 +284,7 @@ std::map<std::string,U64> Session::initialize_eclipse(bool autofocus){
         auto after=info();
         if(after.blocked||!same_session(before.state,after.state))throw std::runtime_error("session changed during initialization");
         eclipse_settings_=required;eclipse_session_=after.state;
-        log_.write(device().id,"initialize-eclipse",autofocus?"AF-S":"MF");
+        log_.write(device().id,preserve_drive?"resume-eclipse":"initialize-eclipse",autofocus?"AF-S":"MF");
         return required;
     }catch(...){
         blocked_=true;

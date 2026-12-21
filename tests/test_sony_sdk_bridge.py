@@ -268,3 +268,31 @@ def test_lens_health_no_electronic_lens(mock_factory, monkeypatch):
         client.call('connect', MACS[0], USER, PASSWORD, FP)
         lens = project_sony_lens(client.call('health')['lens_properties'])
         assert not lens['detected'] and lens['focal_length_mm'] is None
+
+
+def test_resume_eclipse_preserves_bracket_and_only_corrects_changed_settings(registry):
+    from backend.sony_wifi_profile import BRACKET_DRIVE, shutter_code
+    registry.register(MACS[0], "Recovery", USER, PASSWORD)
+    with registry.open_registered(MACS[0]) as client:
+        expected = client.call('initialize_eclipse', 0)
+        client.call('set', 'DriveMode', BRACKET_DRIVE[3])
+        client.call('set', 'WhiteBalance', 1)
+        client.call('set', 'IsoSensitivity', 200)
+        # Discard earlier preparations on resume, without issuing a release.
+        old = client.call('prepare_production', shutter_code('1/500'), 200, 800, 3)
+        assert client.call('resume_eclipse', 0) == expected
+        assert client.call('get', 'DriveMode')['value'] == BRACKET_DRIVE[3]
+        assert client.call('get', 'IsoSensitivity')['value'] == 200
+        assert client.call('get', 'FNumber')['value'] == 800
+        assert client.call('get', 'FocusMode')['value'] == 1
+        assert client.call('get', 'WhiteBalance')['value'] == expected['WhiteBalance']
+        assert client.call('status')['captures'] == 0
+        with pytest.raises(SonyBridgeError, match='STALE_PREPARATION'):
+            client.call('fire_production', old['token'], 30, time.monotonic_ns()+5_000_000_000)
+        client.call('set', 'WhiteBalance', 1)
+        assert client.call('resume_eclipse', 0) == expected
+        assert client.call('get', 'WhiteBalance')['value'] == expected['WhiteBalance']
+        assert client.call('get', 'DriveMode')['value'] == BRACKET_DRIVE[3]
+        new = client.call('prepare_production', shutter_code('1/500'), 200, 800, 3)
+        result = client.call('fire_production', new['token'], 30, time.monotonic_ns()+5_000_000_000)
+        assert result['ok'] and result['received'] == 3

@@ -223,7 +223,13 @@ class SonyQualificationExecutor:
         # and verifies the native session before and after initialization.
         recovering = self._reference is not None
         try:
-            plan = self.supervisor.characterization_plan(self.focus_mode)
+            if recovering and self.operational_dry_run:
+                view = self.supervisor.snapshot()
+                if view.get('state') != 'READY' or view.get('information_stale', True):
+                    raise SonyBridgeError('CAMERA_NOT_READY')
+                plan = self.supervisor.characterization_plan(self.focus_mode, resume=True)
+            else:
+                plan = self.supervisor.characterization_plan(self.focus_mode)
             if plan.get('initialization_settings') != reference[1]:
                 raise SonyBridgeError('REFERENCE_INITIALIZATION_CHANGED')
             self._active = (reference[0], plan['capabilities'], plan['identity'])
@@ -234,7 +240,7 @@ class SonyQualificationExecutor:
             raise
         self._reference = reference
         if recovering and self.operational_dry_run:
-            self.log("SONY_SESSION_RECOVERED verified initialization; next slot only")
+            self.log("SONY_SESSION_RECOVERED verified settings; next slot only")
         return {'model': self.model, 'qualification': 'REFERENCE_PASS', 'production_ready': False,
                 'timed_qualification': self.timed}
 

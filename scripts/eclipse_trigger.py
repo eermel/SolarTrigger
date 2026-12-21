@@ -1107,6 +1107,7 @@ def main() -> int:
                     next_capture_log=log_next_capture,
                     reserve_future_target=sony_scheduled,
                     log_timing=log,
+                    maintain_phase=reconcile_phase if sony_scheduled else None,
                 ).run()
                 heartbeat.pulse("runtime.end")
             except EmergencyTotalityRequested:

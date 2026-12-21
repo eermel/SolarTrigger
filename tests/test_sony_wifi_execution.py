@@ -203,7 +203,7 @@ def test_operational_recovery_requires_verified_new_session_and_never_replays(mo
     monkeypatch.setattr(execution, 'load_reference_check',
                         lambda *_, **kw: {'status': 'PASS', 'initialization_settings': initial})
     monkeypatch.setattr(execution, 'timing_model', lambda _: MODEL)
-    calls, logs = [], []
+    calls, logs, resume_flags = [], [], []
 
     class Supervisor:
         state = 'READY'
@@ -213,8 +213,9 @@ def test_operational_recovery_requires_verified_new_session_and_never_replays(mo
             return {'state': self.state, 'information_stale': self.state != 'READY',
                     'mac_address': 'mac', 'connection_epoch': self.epoch,
                     'session': {'generation': 1, 'faults': 0, 'captures': self.captures}}
-        def characterization_plan(self, focus):
+        def characterization_plan(self, focus, *, resume=False):
             assert focus == 'manual'
+            resume_flags.append(resume)
             if self.state != 'READY':
                 raise SonyBridgeError('CAMERA_NOT_READY')
             return {'initialization_settings': initial, 'capabilities': capabilities(),
@@ -258,6 +259,7 @@ def test_operational_recovery_requires_verified_new_session_and_never_replays(mo
     assert len(calls) == 2 and calls[1][1]['connection_epoch'] == 2
     assert calls[1][0].iso == 200 and calls[1][0].aperture == 400
     assert any('SONY_SESSION_RECOVERED' in line for line in logs)
+    assert resume_flags[-1] is True and resume_flags[0] is False
 
     # Reconnect between captures also requires a fresh initialization.
     supervisor.epoch = 3

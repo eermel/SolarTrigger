@@ -231,6 +231,7 @@ class PhaseRuntime:
         next_capture_log: Callable[[PhaseWindow, datetime], None] | None = None,
         reserve_future_target: bool = False,
         log_timing: Callable[[str], None] = lambda _message: None,
+        maintain_phase: Callable[[PhaseWindow], None] | None = None,
     ) -> None:
         self.schedule = schedule
         self.now = now
@@ -246,6 +247,7 @@ class PhaseRuntime:
         self.next_capture_log = next_capture_log
         self.reserve_future_target = reserve_future_target
         self.log_timing = log_timing
+        self.maintain_phase = maintain_phase
 
     def run(self) -> None:
         active: PhaseWindow | None = None
@@ -253,6 +255,36 @@ class PhaseRuntime:
         announced_next_capture: datetime | None = None
         reserved_target = None
         retry_not_before = None
+        maintenance_due = None
+        maintenance_error = None
+
+        def wait_with_maintenance(window, wake):
+            nonlocal maintenance_due, maintenance_error, reserved_target
+            # Poll only during spare time in the active phase, never while
+            # a prepared token or PHOTO owns the camera. Include the idle
+            # tail after the last periodic slot, before the next phase.
+            current = self.now()
+            if self.maintain_phase is not None:
+                cutoff = wake - timedelta(seconds=5)
+                if current < cutoff:
+                    if maintenance_due is None or current >= maintenance_due:
+                        try:
+                            self.maintain_phase(window)
+                            maintenance_error = None
+                        except Exception as exc:
+                            reason = f"{type(exc).__name__}: {exc}"
+                            if maintenance_error != reason:
+                                self.log_timing(f"SONY_IDLE_RECOVERY_WAIT phase={window.name} reason={reason}")
+                            maintenance_error = reason
+                        current = self.now()
+                        maintenance_due = current + timedelta(seconds=2)
+                        if current >= wake:
+                            reserved_target = None
+                        # Re-evaluate stop, phase boundary and target
+                        # after each maintenance RPC, even if it overran.
+                        return
+                    wake = min(wake, maintenance_due)
+            self.wait_until(wake)
 
         while not self.stopped():
             current = self.now()
@@ -270,6 +302,8 @@ class PhaseRuntime:
                 announced_next_capture = None
                 reserved_target = None
                 retry_not_before = None
+                maintenance_due = None
+                maintenance_error = None
                 try:
                     self.enter_phase(window)
                 except Exception as exc:  # settings failure must not stop photos
@@ -305,7 +339,7 @@ class PhaseRuntime:
                         next_capture = earliest
                 reserved_target = next_capture
             if next_capture >= window.end:
-                self.wait_until(window.end)
+                wait_with_maintenance(window, window.end)
                 continue
             try:
                 lead_s = float(self.capture_lead_s(window, next_capture))
@@ -329,7 +363,7 @@ class PhaseRuntime:
                 ):
                     self.next_capture_log(window, next_capture)
                     announced_next_capture = next_capture
-                self.wait_until(min(prepare_at, window.end))
+                wait_with_maintenance(window, min(prepare_at, window.end))
                 continue
 
             # Re-evaluate the phase immediately before every capture.

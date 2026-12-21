@@ -588,6 +588,20 @@ targets retain their original grid. Continuous phases reserve a new future
 target. No recovery authorizes capture past a phase boundary. No production
 admission is changed.
 
+The follow-up recovery optimization polls local phase readiness at most once
+per two seconds during spare time inside the active phase, including its
+idle tail. Polling is not started within five seconds of the next SET or
+phase boundary. A failed poll never takes a PHOTO or changes the slot grid.
+If a maintenance RPC overruns a slot, the original grid remains authoritative.
+The first initialization still uses initialize_eclipse; a verified resume
+uses resume_eclipse to refresh the session identity and compare the actual
+camera settings. Only differing required settings are written. The current
+DriveMode is kept unless it prevents discovering usable exposure capabilities.
+The next guarded SET owns the actual bracket, shutter, ISO and aperture.
+Focus mode is operator-owned and is verified, never changed. The previous
+prepared token is invalidated even if no camera property needs changing.
+Build and deploy the updated native bridge together with the Python changes.
+
 Qualification: first repeat the powered, short-range dry-run; then interrupt
 the connection during idle and during a bracket, restore it, and verify
 new future captures only after fresh READY and full initialization. Check
