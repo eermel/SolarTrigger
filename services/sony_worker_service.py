@@ -24,7 +24,7 @@ class _UnavailableRegistry:
 
 class SonyWorkerService:
     def __init__(self, camera_identity, *, registry=None, supervisor_factory=SonySessionSupervisor,
-                 qualification=False, focus_mode="operator", clock=None, qualification_directory=None, log_fn=print):
+                 qualification=False, focus_mode="operator", clock=None, qualification_directory=None, log_fn=print, timed=False):
         self.mac = sony_binding_mac(camera_identity)
         try:
             self.registry = registry if registry is not None else SonyCameraRegistry()
@@ -46,7 +46,7 @@ class SonyWorkerService:
             from backend.sony_wifi_profile import DIRECTORY
             self._qualification = SonyQualificationExecutor(
                 self.supervisor, self.mac, self.model, focus_mode=focus_mode, clock=clock,
-                directory=DIRECTORY if qualification_directory is None else qualification_directory, log_fn=log_fn)
+                directory=DIRECTORY if qualification_directory is None else qualification_directory, log_fn=log_fn, timed=timed)
 
     @property
     def connected(self):

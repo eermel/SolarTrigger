@@ -99,7 +99,7 @@ def _camera_process_main(
     camera_entry: dict[str, Any],
     clock_spec: dict[str, Any] | None,
     call_timeout_s: float,
-    *, sony_qualification=False, focus_mode="operator", qualification_directory=None,
+    *, sony_qualification=False, focus_mode="operator", qualification_directory=None, timed_qualification=False,
 ) -> None:
     """Own the real CameraWorker and its hardware objects in the child."""
 
@@ -125,7 +125,7 @@ def _camera_process_main(
         from services.sony_worker_service import SonyWorkerService
         service_factory = lambda: SonyWorkerService(
             camera_entry, qualification=True, focus_mode=focus_mode, clock=clock,
-            qualification_directory=qualification_directory, log_fn=log)
+            qualification_directory=qualification_directory, log_fn=log, timed=timed_qualification)
     worker = CameraWorker(
         rig_id=rig_id,
         clock=clock,

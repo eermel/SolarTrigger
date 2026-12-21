@@ -487,3 +487,25 @@ and every five seconds; a terminal supervisor error aborts immediately.
 The readiness wait is limited to 45 seconds (individual worker RPC and
 initialization watchdogs are separate). Failed results include a fixed
 stage/error code, not raw credentials or registry/SDK payloads.
+
+### Timed SDK release qualification
+
+After the 13-frame adapter qualification, build the updated native bridge
+and run the same offline tool with `--timed --yes`. This is a separate
+17-RAW test: two singles, two three-frame partial brackets and one
+nine-frame totality bracket, followed by a zero-release deadline test.
+The targets are anchored to the same runtime clock and spaced by the
+characterized budget plus two seconds; completing a capture late never
+moves the next target. SDK SET happens before the intended release.
+The timed native operation refuses release after the earlier of the phase
+budget cutoff and target + 500 ms. Each successful group must report a
+positive native CLOCK_MONOTONIC timestamp immediately before calling
+the SDK shutter-down method, and an error in [0, 500] ms. An older bridge
+does not recognize the timed operation and cannot release through it.
+
+`SONY_TIMING` reports the release error, SDK call duration and first
+callback delay (not a physical exposure timestamp). `PHASE_TIMING_PASS`
+requires all five groups, deadline refusal and unchanged worker/session
+identity. A single campaign is not statistical qualification or a C1-C4
+run; production remains blocked. Absolute GPS/UTC alignment and actual
+sensor exposure timing require independent validation.

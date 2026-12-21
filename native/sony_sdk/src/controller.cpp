@@ -338,7 +338,7 @@ Result Session::fire_diagnostic(const PreparedDiagnostic& plan,unsigned timeout,
             check_start_deadline(deadline_ns);
         };
         auto focus=plan.settings.find("FocusMode");
-        auto r=capture(*camera_,plan.count,budget,400ms,admit,!plan.production,focus==plan.settings.end()?1:focus->second);
+        auto r=capture(*camera_,plan.count,budget,400ms,admit,!plan.production,focus==plan.settings.end()?1:focus->second,deadline_ns);
         log_.capture(device().id,r);
         if(r.ok || (marked&&!r.release_attempted)){
             clear_pending();uncertain_until_.reset();

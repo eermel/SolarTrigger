@@ -363,7 +363,7 @@ class SonySessionSupervisor:
             self._op_lock.release()
 
     def execute_qualified_group(self, group, identity, *, target_monotonic=None,
-                                deadline_monotonic=None):
+                                deadline_monotonic=None, timing_tolerance_ms=None):
         """One scheduler SET/PHOTO group, with hardware admission deadline.
 
         This path is used by the explicitly authorized phase-qualification
@@ -416,15 +416,30 @@ class SonySessionSupervisor:
             if not fits():
                 return None
             latest = now()+5 if deadline_monotonic is None else deadline_monotonic-photo_s
+            if timing_tolerance_ms is not None:
+                if target_monotonic is None:
+                    raise SonyBridgeError('MISSING_TIMING_TARGET')
+                latest = min(latest, target_monotonic+timing_tolerance_ms/1000)
+                if now() >= latest:
+                    raise SonyBridgeError('SONY_WIFI_TIMING_TARGET_MISSED')
             if now() >= latest:
                 return None
             self._publish('CAPTURING', last_capture_outcome='IN_PROGRESS')
             attempted = True
             t2 = now()
-            result = self._client.call('fire_production', native_token, 30, int(latest*1e9),
+            operation = 'fire_production_timed' if timing_tolerance_ms is not None else 'fire_production'
+            result = self._client.call(operation, native_token, 30, int(latest*1e9),
                 timeout_s=max(45, 2*sum(group.views_s)+25+group.count))
             t3 = now()
             _confirmed_result(result, group.count)
+            release_error_ms = None
+            if timing_tolerance_ms is not None:
+                release_ns = result.get('release_monotonic_ns')
+                if type(release_ns) is not int or release_ns <= 0:
+                    raise SonyBridgeError('SONY_WIFI_RELEASE_TIMESTAMP_MISSING')
+                release_error_ms = (release_ns-int(target_monotonic*1e9))/1e6
+                if not 0 <= release_error_ms <= timing_tolerance_ms:
+                    raise SonyBridgeError('SONY_WIFI_TIMING_TARGET_MISSED')
             self._publish('VERIFYING', last_capture_outcome='EVENTS_OK')
             self._observe()
             next_identity = {**identity, 'captures': identity['captures']+group.count}
@@ -432,7 +447,7 @@ class SonySessionSupervisor:
                 raise SonyBridgeError('STALE_PREPARATION')
             return {'identity': next_identity, 'prepare_ms': (t1-t0)*1000,
                     'photo_ms': (t3-t2)*1000, 'over_budget': (t3-t2)*1000 > group.photo_ms,
-                    'result': result}
+                    'result': result, 'release_error_ms': release_error_ms}
         except SonyBridgeError as exc:
             self._publish('VERIFYING', error=exc.code,
                           last_capture_outcome='UNCERTAIN' if attempted else 'NOT_ADMITTED')

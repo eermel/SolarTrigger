@@ -55,7 +55,7 @@ std::string device_mac(const Device& d){auto i=d.id.rfind('/');if(!d.auth||i==st
 std::string ip_json(const std::string& ip){in_addr addr{};return inet_pton(AF_INET,ip.c_str(),&addr)==1 && addr.s_addr!=0 ? quote(ip):"null";}
 std::string device_json(const Device& d){auto m=device_mac(d);return "{\"mac_address\":"+quote(m)+",\"model\":"+quote(d.model)+",\"transport\":\"wifi\",\"backend\":\"sony_sdk\",\"device_id\":"+quote("sony:"+m)+",\"ip_address\":"+ip_json(d.ip_address)+"}";}
 std::string property_json(const Property& p){std::ostringstream o;o<<"{\"name\":"<<quote(p.name)<<",\"value\":"<<p.value<<",\"readable\":"<<boolean(p.readable)<<",\"writable\":"<<boolean(p.writable)<<",\"text\":"<<quote(p.text)<<",\"choices\":[";bool first=true;for(auto v:p.choices){if(!first)o<<',';first=false;o<<v;}o<<"]";if(!p.range.empty()){o<<",\"range\":[";first=true;for(auto v:p.range){if(!first)o<<',';first=false;o<<v;}o<<"]";}if(!p.choice_texts.empty()){o<<",\"choice_texts\":[";first=true;for(const auto& v:p.choice_texts){if(!first)o<<',';first=false;o<<quote(v);}o<<"]";}o<<"}";return o.str();}
-std::string result_json(const Result& r){std::ostringstream o;o<<std::setprecision(12)<<"{\"ok\":"<<boolean(r.ok)<<",\"expected\":"<<r.expected<<",\"received\":"<<r.received<<",\"status\":"<<quote(r.status)<<",\"command_ms\":"<<r.command_ms<<",\"first_ms\":"<<r.first_ms<<",\"last_ms\":"<<r.last_ms<<",\"ready_ms\":"<<r.ready_ms<<",\"release_attempted\":"<<boolean(r.release_attempted)<<",\"events_ms\":[";bool first=true;for(auto v:r.events_ms){if(!first)o<<',';first=false;o<<v;}o<<"]}";return o.str();}
+std::string result_json(const Result& r){std::ostringstream o;o<<std::setprecision(12)<<"{\"ok\":"<<boolean(r.ok)<<",\"expected\":"<<r.expected<<",\"received\":"<<r.received<<",\"status\":"<<quote(r.status)<<",\"command_ms\":"<<r.command_ms<<",\"first_ms\":"<<r.first_ms<<",\"last_ms\":"<<r.last_ms<<",\"ready_ms\":"<<r.ready_ms<<",\"release_attempted\":"<<boolean(r.release_attempted)<<",\"release_monotonic_ns\":"<<r.release_monotonic_ns<<",\"events_ms\":[";bool first=true;for(auto v:r.events_ms){if(!first)o<<',';first=false;o<<v;}o<<"]}";return o.str();}
 void credentials_valid(const Credentials& c,bool require_fp){if(c.user.empty()||c.password.empty()||c.user.size()>1024||c.password.size()>1024||c.user.find_first_of("\r\n")!=std::string::npos||c.password.find_first_of("\r\n")!=std::string::npos||(require_fp&&(c.fingerprint.empty()||c.fingerprint.size()>128)))throw Failure("INVALID_CREDENTIALS");}
 class Bridge {
     // Lock ordering is common lab lock -> per-MAC lock -> SDK session.
@@ -202,9 +202,9 @@ public:
             const auto& st=prepared_->state;
             return "{\"token\":"+std::to_string(preparation_id_)+",\"generation\":"+std::to_string(st.generation)+",\"faults\":"+std::to_string(st.faults)+",\"captures\":"+std::to_string(st.captures)+"}";
         }
-        if(cmd=="fire_diagnostic"||cmd=="fire_production"){
+        if(cmd=="fire_diagnostic"||cmd=="fire_production"||cmd=="fire_production_timed"){
             arity(a,4);auto token=number(a[1],std::numeric_limits<U64>::max());
-            if(!prepared_||token!=preparation_id_||prepared_->production!=(cmd=="fire_production"))throw Failure("STALE_PREPARATION");
+            if(!prepared_||token!=preparation_id_||prepared_->production!=(cmd!="fire_diagnostic"))throw Failure("STALE_PREPARATION");
             auto plan=*prepared_;prepared_.reset(); // consume before any admission attempt
             auto timeout=number(a[2],300);if(!timeout)throw Failure("INVALID_REQUEST");
             auto deadline=number(a[3],std::numeric_limits<U64>::max());

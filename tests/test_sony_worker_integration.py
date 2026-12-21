@@ -418,10 +418,12 @@ def _mock_qualification_main(*args):
     import services.sony_worker_service as svc
     svc.SonyCameraRegistry = _mock_factory
     _camera_process_main(*args, sony_qualification=True,
-                         qualification_directory=os.environ['TEST_SONY_PROFILES'])
+                         qualification_directory=os.environ['TEST_SONY_PROFILES'],
+                         timed_qualification=os.environ.get('TEST_SONY_TIMED') == '1')
 
 
-def test_phase_adapter_through_ipc_and_native_mock(registry, tmp_path, monkeypatch):
+@pytest.mark.parametrize("timed", [False, True])
+def test_phase_adapter_through_ipc_and_native_mock(registry, tmp_path, monkeypatch, timed):
     from backend.sony_wifi_profile import (make_candidate, save_candidate, reference_check,
         validation_plan, bracket_views, shutter_code)
     from backend.trigger_runtime import RuntimeClock
@@ -451,6 +453,7 @@ def test_phase_adapter_through_ipc_and_native_mock(registry, tmp_path, monkeypat
 
     directory = tmp_path / 'profiles'
     monkeypatch.setenv('TEST_SONY_PROFILES', str(directory))
+    monkeypatch.setenv('TEST_SONY_TIMED', '1' if timed else '0')
     cells = [(shutter_code('1/500'), 100, 0, n) for n in (1, 3, 5, 7, 9)]
     reference = make_candidate(mac, record['model'], [sample(c) for c in cells for _ in range(3)])
     save_candidate(reference, directory)
@@ -472,9 +475,14 @@ def test_phase_adapter_through_ipc_and_native_mock(registry, tmp_path, monkeypat
         ('totality-bracket', 'totality', ['1/4000', '1/2000', '1/1000', '1/500',
                                         '1/250', '1/125', '1/60', '1/30', '1/15']),
     )
-    report = run_qualification(worker, clock, steps=steps, log=logs.append)
-    assert report['status'] == 'PHASE_ADAPTER_PASS'
+    report = run_qualification(worker, clock, steps=steps, log=logs.append, timed=timed)
+    assert report['status'] == ('PHASE_TIMING_PASS' if timed else 'PHASE_ADAPTER_PASS')
     assert report['captures'] == 13 and report['production_ready'] is False
     assert [row['frames'] for row in report['checks']] == [1, 3, 9, 0]
     assert [int(line.split('frames=')[1].split()[0]) for line in logs
             if 'SONY_QUALIFICATION_GROUP frames=' in line] == [1, 3, 9]
+
+    if timed:
+        timing = [float(line.split('release_error_ms=')[1].split()[0])
+                  for line in logs if 'SONY_TIMING frames=' in line]
+        assert len(timing) == 3 and all(0 <= error <= 500 for error in timing)

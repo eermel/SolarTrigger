@@ -32,6 +32,16 @@ STEPS = (
 )
 
 
+# Repeated fast groups exercise changes of drive mode and exposure on the
+# same monotonic timeline; one long bracket confirms the totality budget.
+TIMED_STEPS = (
+    STEPS[0], STEPS[1],
+    ('partial-single-repeat', 'partial', ['1/500']),
+    ('partial-bracket-repeat', 'partial', ['1/1000', '1/500', '1/250']),
+    STEPS[2],
+)
+
+
 class _QualificationScope:
     """Private, one-camera lease. No real RIG is created or modified."""
     def __init__(self, worker):
@@ -80,7 +90,7 @@ def _await_ready(worker, generation, *, log, timeout_s=45, monotonic=time.monoto
         sleep(min(.25, max(0, timeout_s-elapsed)))
 
 
-def run_qualification(worker, clock, *, aperture=None, steps=STEPS, log=print, check_only=False):
+def run_qualification(worker, clock, *, aperture=None, steps=STEPS, log=print, check_only=False, timed=False):
     """Run the same SET/PHOTO IPC interface used by the phase runtime."""
     stage = 'worker-start'
     log('SONY_PHASE_STAGE worker-start')
@@ -103,7 +113,9 @@ def run_qualification(worker, clock, *, aperture=None, steps=STEPS, log=print, c
                 client = CameraIpcClient(server.socket_path, session, clock=clock, log_fn=log)
                 stage = 'initialize'
                 log('SONY_PHASE_STAGE initialize (verified camera settings; no capture)')
-                client.initialize(1, aperture=aperture, iso='100', timeout_s=150)
+                initialized = client.initialize(1, aperture=aperture, iso='100', timeout_s=150)
+                if timed and (initialized.get('details') or {}).get('timed_qualification') is not True:
+                    raise QualificationError('TIMED_WORKER_REQUIRED')
                 adapter = FanoutCameraAdapter(client, log_fn=log)
                 stage = 'phase-settings'
                 adapter.apply_phase_settings(aperture=aperture, iso='100')
@@ -114,12 +126,15 @@ def run_qualification(worker, clock, *, aperture=None, steps=STEPS, log=print, c
                         raise QualificationError('UNEXPECTED_CAPTURE_OR_GENERATION_CHANGE')
                     return dict(status='PHASE_ADAPTER_CHECK_PASS', captures=0, production_ready=False)
                 report = []
+                next_target = clock.now()+timedelta(seconds=3)
                 for label, phase, speeds in (*steps, ('deadline-no-release', 'totality', ['1/500'])):
                     stage = label + ':prepare'
                     log(f'SONY_PHASE_STAGE {stage} expected={len(speeds)}')
                     if worker.generation != generation:
                         raise QualificationError('WORKER_GENERATION_CHANGED')
-                    target = (clock.now()+timedelta(seconds=2)).replace(tzinfo=timezone.utc)
+                    target = (next_target if timed else clock.now()+timedelta(seconds=2)).replace(tzinfo=timezone.utc)
+                    if timed and clock.remaining(target.replace(tzinfo=None)) <= 0:
+                        raise QualificationError('TIMELINE_TARGET_ALREADY_PASSED')
                     truncate = label == 'deadline-no-release'
                     deadline = target+timedelta(seconds=.1 if truncate else 40)
                     intent = CaptureIntent(None, None, None, list(speeds), phase, target, deadline,
@@ -128,15 +143,24 @@ def run_qualification(worker, clock, *, aperture=None, steps=STEPS, log=print, c
                     if prepared.planned_count != len(speeds):
                         raise QualificationError('UNEXPECTED_PLANNED_COUNT',
                                                  expected=len(speeds), planned=prepared.planned_count)
+                    if timed and not truncate:
+                        # Keep a fixed timeline based on the previous target,
+                        # never schedule from actual capture completion.
+                        budget = prepared.estimated_total_s
+                        if not isinstance(budget, (int, float)) or not 0 < budget <= 120:
+                            raise QualificationError('INVALID_TIMELINE_BUDGET')
+                        deadline = target+timedelta(seconds=budget+.75)
+                        next_target = (target+timedelta(seconds=budget+2)).replace(tzinfo=None)
                     stage = label + ':photo'
-                    log(f'SONY_PHASE_STAGE {stage} budget_s={prepared.estimated_total_s}')
+                    log(f'SONY_PHASE_STAGE {stage} budget_s={prepared.estimated_total_s} target={target.isoformat()}')
                     result = adapter.trigger_prepared(prepared, deadline=deadline)
                     expected = 0 if truncate else len(speeds)
                     if result.frames != expected or result.planned != len(speeds) or (truncate and result.detail != 'deadline'):
                         raise QualificationError('UNEXPECTED_CAPTURE_OUTCOME', expected=expected,
                                                  frames=result.frames, planned=result.planned)
                     report.append(dict(test=label, frames=result.frames, planned=result.planned,
-                                       total_budget_s=prepared.estimated_total_s, detail=result.detail))
+                                       total_budget_s=prepared.estimated_total_s, detail=result.detail,
+                                       target_utc=target.isoformat()))
                     log(f"SONY_PHASE_CHECK {label}: {result.frames}/{result.planned} {result.detail}")
                 stage = 'capture-count'
                 after = worker.sony_status()['sony']['session']['captures']
@@ -144,7 +168,8 @@ def run_qualification(worker, clock, *, aperture=None, steps=STEPS, log=print, c
                 if worker.generation != generation or after-before != expected:
                     raise QualificationError('UNEXPECTED_CAPTURE_OR_GENERATION_CHANGE', expected=expected,
                                              confirmed=after-before)
-                return dict(status='PHASE_ADAPTER_PASS', captures=expected, checks=report,
+                return dict(status='PHASE_TIMING_PASS' if timed else 'PHASE_ADAPTER_PASS',
+                            captures=expected, checks=report,
                             production_ready=False)
             finally:
                 # Preserve the primary stage error when cleanup also fails.
@@ -179,8 +204,9 @@ def main(argv=None):
     p.add_argument('mac')
     p.add_argument('--focus-mode', choices=('manual', 'eaf', 'autofocus', 'operator'), default='operator')
     p.add_argument('--aperture', help='Explicit SDK aperture, e.g. f/8; omitted means fixed operator aperture')
+    p.add_argument('--timed', action='store_true', help='Qualify SDK release timing on a fixed timeline (17 RAW)')
     p.add_argument('--check-only', action='store_true', help='Initialize and verify connection, without any RAW capture')
-    p.add_argument('--yes', action='store_true', help='Authorize camera setting changes and, unless check-only, 13 real RAW captures')
+    p.add_argument('--yes', action='store_true', help='Authorize camera setting changes and, unless check-only, 13 or 17 real RAW captures')
     args = p.parse_args(argv)
     if not args.yes:
         p.error('Camera setting changes and optional captures require --yes')
@@ -204,11 +230,13 @@ def main(argv=None):
         log('SONY_PHASE_REFERENCE PASS with initialization evidence')
         clock = RuntimeClock()
         clock.configure()
-        target = partial(_camera_process_main, sony_qualification=True, focus_mode=args.focus_mode)
+        target = partial(_camera_process_main, sony_qualification=True, focus_mode=args.focus_mode,
+                         timed_qualification=args.timed)
         worker = ProcessCameraWorker(1, clock=clock, call_timeout_s=150, process_target=target, log_fn=log)
         worker.configure_camera(dict(backend='sony_sdk', transport='wifi', device_id='sony:'+mac,
                                      mac_address=mac, model=record['model'], manufacturer='Sony'))
-        result = run_qualification(worker, clock, aperture=args.aperture, log=log, check_only=args.check_only)
+        result = run_qualification(worker, clock, aperture=args.aperture, log=log, check_only=args.check_only,
+                                   timed=args.timed, steps=TIMED_STEPS if args.timed else STEPS)
         print(json.dumps(result, indent=2))
         return 0
     except (Exception, KeyboardInterrupt) as exc:

@@ -166,10 +166,11 @@ class SonyQualificationExecutor:
     One immutable model reference and one supervised SDK session are pinned
     at initialization. No automatic replay, no fallback to USB.
     """
-    def __init__(self, supervisor, mac, model, *, directory=DIRECTORY, focus_mode='operator', clock=None, log_fn=print):
+    def __init__(self, supervisor, mac, model, *, directory=DIRECTORY, focus_mode='operator', clock=None, log_fn=print, timed=False):
         self.supervisor, self.mac, self.model = supervisor, mac, model
         self.directory, self.focus_mode, self.clock = directory, focus_mode, clock
         self.log = log_fn
+        self.timed = timed
         self._active = None
         self._prepared = None
         self._failed = False
@@ -194,7 +195,8 @@ class SonyQualificationExecutor:
         except Exception:
             self._active = None
             raise
-        return {'model': self.model, 'qualification': 'REFERENCE_PASS', 'production_ready': False}
+        return {'model': self.model, 'qualification': 'REFERENCE_PASS', 'production_ready': False,
+                'timed_qualification': self.timed}
 
     def apply_phase_settings(self, aperture=None, iso=None):
         if self._active is None or self._failed:
@@ -220,6 +222,8 @@ class SonyQualificationExecutor:
             exposures_s=[v for g in groups for v in g.views_s],
             planned_count=sum(g.count for g in groups), plugin_name='sony_sdk',
             prepare_lead_s=groups[0].set_ms/1000, target_time=intent.target_time)
+        if self.timed and len(groups) != 1:
+            raise SonyBridgeError('TIMED_QUALIFICATION_REQUIRES_ONE_NATIVE_GROUP')
         self._prepared = prepared
         return prepared
 
@@ -242,7 +246,7 @@ class SonyQualificationExecutor:
         self._prepared = None  # consume before every attempt
         if monotonic_deadline is None and deadline is not None:
             monotonic_deadline = time.monotonic() + self._remaining(deadline)
-        target = time.monotonic() + max(0, self._remaining(prepared.target_time)) if prepared.target_time else None
+        target = time.monotonic() + self._remaining(prepared.target_time) if prepared.target_time else None
         model, capabilities, identity = self._active
         frames = 0
         try:
@@ -250,7 +254,8 @@ class SonyQualificationExecutor:
                 # Exact phase boundary: never admit a group that cannot fit.
                 outcome = self.supervisor.execute_qualified_group(
                     group, identity, target_monotonic=target if index == 0 else None,
-                    deadline_monotonic=monotonic_deadline)
+                    deadline_monotonic=monotonic_deadline,
+                    **({"timing_tolerance_ms": 500} if self.timed else {}))
                 if outcome is None:
                     return CaptureResult(frames, prepared.planned_count, 'deadline')
                 identity = outcome['identity']
@@ -259,6 +264,11 @@ class SonyQualificationExecutor:
                 self.log(f"SONY_QUALIFICATION_GROUP frames={group.count} "
                          f"SET={outcome['prepare_ms']:.1f}/{group.set_ms}ms "
                          f"PHOTO={outcome['photo_ms']:.1f}/{group.photo_ms}ms")
+                if self.timed:
+                    self.log(f"SONY_TIMING frames={group.count} "
+                             f"release_error_ms={outcome['release_error_ms']:+.3f} "
+                             f"sdk_call_ms={outcome['result']['command_ms']:.3f} "
+                             f"first_callback_ms={outcome['result']['first_ms']:.3f}")
                 if outcome['over_budget']:
                     raise SonyBridgeError('SONY_WIFI_TIMING_BUDGET_EXCEEDED')
             return CaptureResult(frames, prepared.planned_count, 'SDK callbacks and card idle confirmed')
