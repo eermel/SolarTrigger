@@ -160,27 +160,38 @@ def test_status_uses_runtime_timestamp_and_never_stale_other_camera():
 const assert = require('node:assert/strict');
 const fields = {};
 const column = {dataset:{}, querySelector:s=>fields[s] ||= {dataset:{},textContent:''},querySelectorAll:()=>[]};
-function renderSonyEclipseSettings(column, rows) {}
+function renderSonyEclipseSettings(column, rows, stale) {column.lastRendered={rows,stale};}
 const document={getElementById:()=>column};
 const rigDevicesState={rigs:[{rig_id:1,devices:{camera:{backend:'sony_sdk',mac_address:'02:00:00:00:00:01'}}}]};
 function renderRigCameraBattery(el,value){el.textContent=value;}
 ''' + source + r'''
-const observed={mac_address:'02:00:00:00:00:01',state:'READY',ip_address:'192.0.2.1',observed_at_utc:'2026-12-15T23:13:44.281178+00:00',power:{external_power:'usb'}};
+const observed={mac_address:'02:00:00:00:00:01',state:'READY',information_stale:false,ip_address:'192.0.2.1',observed_at_utc:'2026-12-15T23:13:44.281178+00:00',power:{external_power:'usb'}};
 renderSonyCameraStatus(1,{sony:observed,battery:45});
 assert.equal(fields['.cam-rig-last-read'].textContent,'2026-12-15 23:13:44 UTC');
 assert.equal(fields['.sony-camera-ip'].textContent,'192.0.2.1');
-renderSonyCameraStatus(1,{sony:observed,diagnostic_ready:true,production_ready:false});
+const settings=[{name:'ShutterType',actual:'Electronic',target:'Electronic',status:'compliant'}];
+renderSonyCameraStatus(1,{sony:observed,diagnostic_ready:true,production_ready:false,battery:45,eclipse_settings:settings});
 const button=fields['[onclick^="testRigCameraPhoto"]'];
 assert.equal(button.disabled,false);
 renderSonyCameraStatus(1,{sony:{...observed,state:'RECOVERING',information_stale:true},diagnostic_ready:false});
 assert.equal(button.disabled,true);
+assert.equal(fields['.sony-apply-settings'].disabled,true);
+assert.equal(fields['.cam-rig-sync'].disabled,true);
 assert.equal(fields['.cam-rig-last-read'].textContent,'2026-12-15 23:13:44 UTC (stale)');
+assert.equal(fields['.sony-camera-ip'].textContent,'192.0.2.1');
+assert.equal(fields['.cam-rig-battery'].textContent,45);
+assert.deepEqual(column.lastRendered,{rows:settings,stale:true});
+renderSonyCameraStatus(1,{sony:{...observed,state:'UNAVAILABLE',information_stale:true,observed_at_utc:'2026-12-15T23:14:00Z'},diagnostic_ready:true});
+assert.equal(button.disabled,true);
+assert.equal(fields['.cam-rig-last-read'].textContent,'2026-12-15 23:13:44 UTC (stale)');
+assert.deepEqual(column.lastRendered,{rows:settings,stale:true});
 renderSonyCameraStatus(1,null);
 assert.equal(fields['.cam-rig-last-read'].textContent,'2026-12-15 23:13:44 UTC (stale)');
 
 renderSonyCameraStatus(1,{sony:{...observed,mac_address:'02:00:00:00:00:02'},battery:45});
 assert.equal(fields['.cam-rig-last-read'].textContent,'—');
 assert.equal(fields['.sony-camera-ip'].textContent,'Unknown');
+assert.deepEqual(column.lastRendered,{rows:undefined,stale:true});
 renderSonyCameraStatus(1,{sony:{...observed,observed_at_utc:null}});
 assert.equal(fields['.cam-rig-last-read'].textContent,'—');
 '''
@@ -204,12 +215,23 @@ renderSonyEclipseSettings(column,[
   ...['IsoSensitivity','FNumber','ShutterSpeed','DriveMode'].map(name=>({name,label:name,actual:'1',target:'1',status:'compliant'})),
   {name:'FuturePhaseSetting',label:'Future phase setting',actual:'1',target:'Per phase',status:'phase'}
 ]);
-assert.equal(list.children.length,1);
+assert.equal(list.children.length,11);
 assert.deepEqual(list.children[0].children.slice(0,3).map(x=>x.textContent),['Exposure mode','SDK value 2','M (manual)']);
 assert.deepEqual(list.children[0].children[3].children.map(x=>x.textContent),['⚠','Set manually on camera']);
-renderSonyEclipseSettings(column,null);
-assert.equal(list.children.length,1);
-assert.equal(list.children[0].children[0].textContent,'Not reported / stale');
-assert.equal(list.children[0].children[0].colSpan,4);
+const settings=[{name:'ShutterType',label:'Shutter',actual:'Electronic',target:'Electronic',status:'compliant'}];
+renderSonyEclipseSettings(column,settings);
+assert.equal(list.children.length,11);
+const stableRow=list.children[1];
+renderSonyEclipseSettings(column,settings);
+assert.equal(list.children[1],stableRow);
+renderSonyEclipseSettings(column,settings,true);
+assert.equal(list.children.length,11);
+assert.equal(list.children[1].children[1].textContent,'Electronic');
+assert.equal(list.children[1].children[3].children[0].textContent,'Stale');
+assert.ok(list.children[1].className.includes('sony-setting-stale-row'));
+renderSonyEclipseSettings(column,null,true);
+assert.equal(list.children.length,11);
+assert.equal(list.children[1].children[1].textContent,'—');
+assert.equal(list.children[1].children[3].children[0].textContent,'?');
 '''
     subprocess.run([node, '-e', script], check=True, capture_output=True, text=True, timeout=10)

@@ -1503,34 +1503,39 @@ async function registerSonyCamera(event) {
   }
 }
 
-function renderSonyEclipseSettings(column, rows) {
+function renderSonyEclipseSettings(column, rows, stale = false) {
   const list = column.querySelector('.sony-camera-settings-list');
   if (!list) return;
+  // Keep the display schema stable even before the first successful read.
+  // The backend remains the sole source of values, targets and compliance.
+  const parameters = [
+    ['ExposureProgramMode', 'Exposure mode'], ['ShutterType', 'Shutter'],
+    ['TimeShiftShooting', 'Pre-shoot'], ['FileType', 'File format'],
+    ['RAW_FileCompressionType', 'RAW quality'], ['StillImageStoreDestination', 'Save to'],
+    ['WhiteBalance', 'White balance'], ['LongExposureNR', 'Long exposure NR'],
+    ['FocusMode', 'Focus mode'], ['AFWithShutter', 'AF with shutter'], ['PreAF', 'Pre-AF'],
+  ];
+  const byName = new Map((Array.isArray(rows) ? rows : []).map(setting => [setting.name, setting]));
+  const settings = parameters.map(([name, label]) => {
+    const row = byName.get(name);
+    if (!row || row.status === 'phase') return {label, actual: '—', target: '—', status: 'unknown'};
+    return {...row, status: stale ? 'stale' : row.status};
+  });
+  const signature = JSON.stringify(settings);
+  // Identical polls must not remove/reinsert the table DOM.
+  if (list.sonySettingsSignature === signature) return;
+  list.sonySettingsSignature = signature;
   list.replaceChildren();
-  // These values are deliberately absent from the maintenance view: they
-  // vary during exposure execution, including the single/bracket drive mode.
-  const variableSettings = new Set(['IsoSensitivity', 'FNumber', 'ShutterSpeed', 'DriveMode']);
-  const settings = Array.isArray(rows)
-    ? rows.filter(setting => setting.status !== 'phase' && !variableSettings.has(setting.name))
-    : [];
-  if (!settings.length) {
-    const row = document.createElement('tr');
-    const cell = document.createElement('td');
-    cell.colSpan = 4;
-    cell.textContent = 'Not reported / stale';
-    row.append(cell);
-    list.append(row);
-    return;
-  }
   const icons = {
     compliant: ['✓', 'Matches eclipse setting'],
     manual: ['⚠', 'Set manually on camera'],
     adjustable: ['⚠', 'Apply eclipse settings'],
     unknown: ['?', 'Not reported / cannot verify'],
+    stale: ['Stale', 'Last known value; not currently verified'],
   };
   for (const setting of settings) {
     const row = document.createElement('tr');
-    row.className = 'sony-setting-row';
+    row.className = 'sony-setting-row' + (setting.status === 'stale' ? ' sony-setting-stale-row' : '');
     const label = document.createElement('th');
     label.scope = 'row';
     label.className = 'cam-rig-meta-label';
@@ -1580,7 +1585,9 @@ async function runRigCameraMaintenance(rigId, action, button) {
     flash(e.message, 'red');
   } finally {
     delete column.dataset.maintenancePending;
-    controls.forEach(b => { b.disabled = false; });
+    // Leave Sony diagnostic/mutation buttons disabled until fresh telemetry.
+    const sony = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera?.backend === 'sony_sdk';
+    controls.forEach(b => { if (!sony || b.matches('[onclick^="readRigCameraInfo"]')) b.disabled = false; });
     await readRigCameraInfo(rigId, column.querySelector('[onclick^="readRigCameraInfo"]'));
     await pollSonyCameraStatus();
   }
@@ -1596,9 +1603,24 @@ function renderSonyCameraStatus(rigId, info) {
   const test = column.querySelector('[onclick^="testRigCameraPhoto"]');
   const view = info?.sony;
   const matching = sony && view?.mac_address === binding.mac_address;
+  const fresh = matching && view.state === 'READY' && view.information_stale === false;
+  const hadSonyObservation = Boolean(column.sonyLastObservation);
+  // Presentation-only snapshot, tied to the configured MAC. Never use cached
+  // values for admission, nor carry another camera's information across a rebind.
+  if (!sony || column.sonyLastObservation?.mac !== binding.mac_address || (info && !matching)) {
+    delete column.sonyLastObservation;
+  }
+  if (fresh) {
+    column.sonyLastObservation = {
+      mac: binding.mac_address, info,
+    };
+  }
+  const last = column.sonyLastObservation?.info;
+  const display = fresh ? info : last;
+  const displayedView = display?.sony;
   if (test && sony) {
     test.dataset.sonyDiagnostic = 'true';
-    test.dataset.sonyDiagnosticReady = String(matching && info.diagnostic_ready === true);
+    test.dataset.sonyDiagnosticReady = String(fresh && info.diagnostic_ready === true);
     test.disabled = column.dataset.maintenancePending === 'true' || test.dataset.photoPending === 'true' || test.dataset.sonyDiagnosticReady !== 'true';
     test.title = test.disabled ? 'Camera diagnostic unavailable' : 'One diagnostic photo; remains on the memory card';
   } else if (test?.dataset.sonyDiagnostic === 'true') {
@@ -1607,7 +1629,7 @@ function renderSonyCameraStatus(rigId, info) {
     test.disabled = test.dataset.photoPending === 'true';
     test.title = '';
   }
-  const ready = matching && info.diagnostic_ready === true;
+  const ready = fresh && info.diagnostic_ready === true;
   const apply = column.querySelector('.sony-apply-settings');
   const sync = column.querySelector('.cam-rig-sync');
   if (apply) apply.disabled = !ready || column.dataset.maintenancePending === 'true';
@@ -1615,33 +1637,34 @@ function renderSonyCameraStatus(rigId, info) {
     sync.textContent = 'Synchronize time';
     sync.disabled = (sony && !ready) || column.dataset.maintenancePending === 'true';
   }
-  if (sony) renderSonyEclipseSettings(column, matching && !view.information_stale ? info.eclipse_settings : null);
-  if (!sony) return;
+  if (sony) renderSonyEclipseSettings(column, display?.eclipse_settings, !fresh);
+  if (!sony) {
+    if (hadSonyObservation) {
+      const battery = column.querySelector('.cam-rig-battery');
+      renderRigCameraBattery(battery, null);
+      battery?.classList?.remove('sony-setting-stale-row');
+      const lastRead = column.querySelector('.cam-rig-last-read');
+      if (lastRead) lastRead.textContent = '—';
+    }
+    return;
+  }
   const text = (selector, value) => {
     const element = column.querySelector(selector);
     if (element) element.textContent = value;
   };
-  text('.sony-camera-status', matching ? `${view.state}${view.error ? ' · ' + view.error : ''}` : 'Status unavailable');
-  text('.sony-camera-ip', matching ? view.ip_address || 'Unknown' : 'Unknown');
-  text('.sony-camera-power', matching ? view.power?.external_power || 'Unknown' : 'Unknown');
-  text('.sony-camera-production', matching ? (info.production_ready ? 'Ready' : (info.production_block_reason === 'SONY_WIFI_QUALIFICATION_REQUIRED' ? 'Qualification required' : info.production_block_reason || 'Not qualified')) : 'Unknown');
-  const observed = matching && typeof view.observed_at_utc === 'string' ? Date.parse(view.observed_at_utc) : NaN;
+  text('.sony-camera-status', matching ? `${view.state}${view.error ? ' · ' + view.error : ''}${!fresh && last ? ' · stale' : ''}` : (last ? 'Status unavailable · stale' : 'Status unavailable'));
+  text('.sony-camera-ip', displayedView?.ip_address || 'Unknown');
+  text('.sony-camera-power', displayedView?.power?.external_power || 'Unknown');
+  text('.sony-camera-production', fresh ? (info.production_ready ? 'Ready' : (info.production_block_reason === 'SONY_WIFI_QUALIFICATION_REQUIRED' ? 'Qualification required' : info.production_block_reason || 'Not qualified')) : 'Unknown');
+  const observed = typeof displayedView?.observed_at_utc === 'string' ? Date.parse(displayedView.observed_at_utc) : NaN;
   const lastRead = column.querySelector('.cam-rig-last-read');
   if (lastRead) {
-    if (Number.isFinite(observed)) {
-      lastRead.dataset.sonyMac = binding.mac_address;
-      lastRead.dataset.sonyObserved = new Date(observed).toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
-      lastRead.textContent = lastRead.dataset.sonyObserved + (view.information_stale ? ' (stale)' : '');
-    } else if (!info && lastRead.dataset.sonyMac === binding.mac_address && lastRead.dataset.sonyObserved) {
-      // Display the last runtime-issued value only; never infer readiness.
-      lastRead.textContent = lastRead.dataset.sonyObserved + ' (stale)';
-    } else {
-      delete lastRead.dataset.sonyMac;
-      delete lastRead.dataset.sonyObserved;
-      lastRead.textContent = '—';
-    }
+    lastRead.textContent = Number.isFinite(observed)
+      ? new Date(observed).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' + (!fresh ? ' (stale)' : '')
+      : '—';
   }
-  renderRigCameraBattery(column.querySelector('.cam-rig-battery'), matching ? info.battery : null);
+  renderRigCameraBattery(column.querySelector('.cam-rig-battery'), display?.battery);
+  column.querySelector('.cam-rig-battery')?.classList?.toggle('sony-setting-stale-row', !fresh && Boolean(last));
 }
 
 // The runtime supplies both the measurement and the persisted reference.
@@ -2200,6 +2223,10 @@ function updateRigs(rigs) {
       if (nameElement) nameElement.textContent = rigName;
 
       const camera = rig.devices && rig.devices.camera;
+      if (cameraRigColumn.sonyLastObservation && (camera?.backend !== 'sony_sdk' ||
+          cameraRigColumn.sonyLastObservation.mac !== camera.mac_address)) {
+        renderSonyCameraStatus(defaultRig.rig_id, null);
+      }
 
       const vendorElement = cameraRigColumn.querySelector('.cam-rig-vendor');
       if (vendorElement) {

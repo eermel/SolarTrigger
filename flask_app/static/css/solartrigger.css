@@ -1319,3 +1319,11 @@ header {
 .cam-rig-maintenance-result { color: var(--text-dim); font-size: 11px; overflow-wrap: anywhere; }
 .cam-rig-maintenance-result:empty { display: none; }
 .sony-setting-manual-hint { display: block; color: var(--orange); font-size: 10px; }
+
+/* Last observed values stay visible, but are never presented as verified. */
+.sony-setting-stale-row .sony-setting-value,
+.sony-setting-stale-row .sony-setting-target,
+.sony-setting-stale,
+.cam-rig-battery.sony-setting-stale-row {
+  color: var(--text-dim) !important;
+}
