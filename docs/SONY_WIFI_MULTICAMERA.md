@@ -553,11 +553,48 @@ miss before a release request skips that logical slot only if the native
 token was successfully discarded and a fresh observation verifies the same
 idle unblocked physical session and capture counter. Such skips are logged
 as SONY_TIMING_SKIP with measured SET and no release. Failed discard,
-identity change, or uncertain release still fail closed. No skipped slot
-is replayed. A confirmed PHOTO budget overrun is counted once and logged as
+identity change, or uncertain release still fail closed for the affected
+capture. No skipped or uncertain slot is replayed. A confirmed PHOTO budget overrun is counted once and logged as
 SONY_PHOTO_BUDGET_OVERRUN; later groups still require phase admission.
 These anomalies do not qualify the run for production.
 
+
+
+### Autonomous dry-run recovery after a link failure
+
+The outdoor A7 V run on 2026-12-21 reached a confirmed initialization but
+reported an uncertain three-frame release (0/3 callbacks, RELEASE UP
+FAILED). The native supervisor later recovered the idle session. The phase
+executor was previously invalidated for the rest of the run, and its retry
+delay was consumed by the reserved SET lead during continuous totality.
+
+In an explicitly authorized autonomous dry-run only, a recoverable session
+failure now consumes the preparation and invalidates the settings/session
+identity. A subsequent scheduled cycle requests full initialization rather
+than attempting a stale SET or PHOTO. Initialization is still gated by fresh
+supervisor health, native idle/reconciliation protection and unchanged
+reference timing and initialization evidence. A native pending marker from a
+crashed process still requires manual reconciliation; no automatic marker
+clearing, credential retry policy change, shutter replay or fallback is
+introduced. The existing per-RIG Trigger lease remains mandatory; process
+restart does not silently rearm it. Strict offline qualification still
+requires a new owner after failure.
+
+Log markers: SONY_SESSION_RECOVERY_REQUIRED, SONY_SESSION_RECOVERED and
+SONY_SLOT_MISSED_DURING_SETTINGS. The scheduler enforces a separate minimum
+one-second retry admission delay after failures, without shortening it by
+SET lead. Recovery that overruns a periodic slot skips it; future periodic
+targets retain their original grid. Continuous phases reserve a new future
+target. No recovery authorizes capture past a phase boundary. No production
+admission is changed.
+
+Qualification: first repeat the powered, short-range dry-run; then interrupt
+the connection during idle and during a bracket, restore it, and verify
+new future captures only after fresh READY and full initialization. Check
+card RAW files independently: an uncertain group is not proof of zero
+physical exposures. Repeat during totality and verify phase boundaries and
+independence of other RIGs. A successful recovery is not production
+qualification.
 
 ### USB GPS source in Devices
 

@@ -252,6 +252,7 @@ class PhaseRuntime:
         next_capture: datetime | None = None
         announced_next_capture: datetime | None = None
         reserved_target = None
+        retry_not_before = None
 
         while not self.stopped():
             current = self.now()
@@ -268,15 +269,26 @@ class PhaseRuntime:
                 next_capture = self._first_capture(window, current)
                 announced_next_capture = None
                 reserved_target = None
+                retry_not_before = None
                 try:
                     self.enter_phase(window)
                 except Exception as exc:  # settings failure must not stop photos
+                    if self.reserve_future_target:
+                        retry_not_before = self.now() + timedelta(seconds=1)
                     self.log_error(
                         f"phase={window.name} stage=settings "
                         f"error={type(exc).__name__}: {exc}"
                     )
 
             assert next_capture is not None
+            # A retry delay is an admission constraint, not a PHOTO target:
+            # subtracting SET lead from it would otherwise erase the delay.
+            if retry_not_before is not None:
+                current = self.now()
+                if current < retry_not_before:
+                    self.wait_until(min(retry_not_before, window.end))
+                    continue
+                retry_not_before = None
             if self.reserve_future_target and reserved_target != next_capture:
                 # The physical release is scheduled in the future, after SET.
                 # Preserve the periodic grid, skipping unavailable slots rather
@@ -356,12 +368,23 @@ class PhaseRuntime:
 
             if not settings_ok:
                 announced_next_capture = None
+                if self.reserve_future_target or window.interval_s <= 0:
+                    retry_not_before = current + timedelta(seconds=1)
                 if window.interval_s > 0:
-                    next_capture = started + timedelta(seconds=window.interval_s)
+                    anchor = next_capture if self.reserve_future_target else started
+                    next_capture = anchor + timedelta(seconds=window.interval_s)
                 else:
-                    # Continuous phases must retry promptly, but never spin
-                    # against a failing camera SET operation.
-                    next_capture = started + timedelta(seconds=1)
+                    next_capture = retry_not_before
+                reserved_target = None
+                continue
+
+            # Recovery/initialization can consume the whole reserved SET lead.
+            # Do not fire a late slot or re-anchor the periodic grid.
+            if self.reserve_future_target and lead_s > 0 and current >= next_capture:
+                self.log_timing(f"SONY_SLOT_MISSED_DURING_SETTINGS phase={window.name} target={next_capture.isoformat()}")
+                next_capture = (next_capture + timedelta(seconds=window.interval_s)
+                                if window.interval_s > 0 else current)
+                reserved_target = None
                 continue
 
             captured = None
@@ -376,6 +399,8 @@ class PhaseRuntime:
                 else:
                     captured = self.capture(window, started)
             except Exception as exc:
+                if self.reserve_future_target:
+                    retry_not_before = self.now() + timedelta(seconds=1)
                 self.log_error(
                     f"phase={window.name} stage=photo "
                     f"error={type(exc).__name__}: {exc}"
@@ -388,13 +413,12 @@ class PhaseRuntime:
                 # Normal case: cadence remains anchored to the requested PHOTO
                 # target even though preparation began early.
                 #
-                # Overrun case: if the target was already in the past when this
-                # cycle was admitted, retain the historical behaviour and start
-                # the next interval from the actual admission time.
-                cadence_anchor = max(
+                # Sony always preserves its grid, even after an overrun.
+                # Other cameras retain the historical admission-time fallback.
+                cadence_anchor = (target_capture if self.reserve_future_target else max(
                     target_capture,
                     started,
-                )
+                ))
                 next_capture = cadence_anchor + timedelta(
                     seconds=window.interval_s
                 )

@@ -182,7 +182,7 @@ def test_autonomous_set_margin_and_known_skip_keep_next_slot_available():
     assert any('SONY_PHOTO_BUDGET_OVERRUN' in line for line in logs)
 
 
-def test_autonomous_uncertain_release_remains_terminal():
+def test_autonomous_uncertain_release_requires_fresh_initialization():
     def execute(*args, **kwargs):
         raise SonyBridgeError('BRIDGE_OUTCOME_UNKNOWN')
     executor = SonyQualificationExecutor(SimpleNamespace(execute_qualified_group=execute),
@@ -193,3 +193,96 @@ def test_autonomous_uncertain_release_remains_terminal():
         executor.trigger_prepared(executor.prepare_capture(intent(['1/500'])))
     with pytest.raises(SonyBridgeError, match='INITIALIZATION_REQUIRED'):
         executor.prepare_capture(intent(['1/500']))
+
+
+def test_operational_recovery_requires_verified_new_session_and_never_replays(monkeypatch):
+    from backend import sony_wifi_execution as execution
+
+    initial = {'FocusMode': 1, 'ShutterType': 3}
+    monkeypatch.setattr(execution, 'load_candidate', lambda *_: {})
+    monkeypatch.setattr(execution, 'load_reference_check',
+                        lambda *_, **kw: {'status': 'PASS', 'initialization_settings': initial})
+    monkeypatch.setattr(execution, 'timing_model', lambda _: MODEL)
+    calls, logs = [], []
+
+    class Supervisor:
+        state = 'READY'
+        epoch = 1
+        captures = 0
+        def snapshot(self):
+            return {'state': self.state, 'information_stale': self.state != 'READY',
+                    'mac_address': 'mac', 'connection_epoch': self.epoch,
+                    'session': {'generation': 1, 'faults': 0, 'captures': self.captures}}
+        def characterization_plan(self, focus):
+            assert focus == 'manual'
+            if self.state != 'READY':
+                raise SonyBridgeError('CAMERA_NOT_READY')
+            return {'initialization_settings': initial, 'capabilities': capabilities(),
+                    'identity': {'connection_epoch': self.epoch, **self.snapshot()['session']}}
+        def execute_qualified_group(self, group, identity, **kw):
+            calls.append((group, identity.copy()))
+            if len(calls) == 1:
+                self.state = 'RECOVERING'
+                raise SonyBridgeError('CAPTURE_NOT_CONFIRMED')
+            self.captures += group.count
+            return dict(identity={**identity, 'captures': self.captures},
+                        prepare_ms=10, photo_ms=20, over_budget=False)
+
+    supervisor = Supervisor()
+    executor = SonyQualificationExecutor(supervisor, 'mac', 'test', focus_mode='manual',
+                                         operational_dry_run=True, log_fn=logs.append)
+    supervisor.state = 'OFFLINE'
+    with pytest.raises(SonyBridgeError, match='CAMERA_NOT_READY'):
+        executor.initialize(aperture='f/8', iso='100')
+    supervisor.state = 'READY'
+    executor.initialize(aperture='f/8', iso='100')
+    old = executor.prepare_capture(intent(['1/1000', '1/500', '1/250']))
+    with pytest.raises(SonyBridgeError, match='CAPTURE_NOT_CONFIRMED'):
+        executor.trigger_prepared(old)
+    # Native pending/blocked state has not been reconciled.
+    for state in ('RECOVERING', 'BLOCKED', 'OFFLINE'):
+        supervisor.state = state
+        with pytest.raises(SonyBridgeError, match='CAMERA_NOT_READY'):
+            executor.initialize(aperture='f/8', iso='100')
+        with pytest.raises(SonyBridgeError, match='INITIALIZATION_REQUIRED'):
+            executor.prepare_capture(intent(['1/500']))
+    assert len(calls) == 1
+
+    # A newly verified idle session is admitted with fresh settings and identity.
+    supervisor.state, supervisor.epoch = 'READY', 2
+    executor.initialize(aperture='f/4', iso='200')
+    with pytest.raises(SonyBridgeError, match='STALE_PREPARATION'):
+        executor.trigger_prepared(old)
+    new = executor.prepare_capture(intent(['1/250']))
+    assert executor.trigger_prepared(new).frames == 1
+    assert len(calls) == 2 and calls[1][1]['connection_epoch'] == 2
+    assert calls[1][0].iso == 200 and calls[1][0].aperture == 400
+    assert any('SONY_SESSION_RECOVERED' in line for line in logs)
+
+    # Reconnect between captures also requires a fresh initialization.
+    supervisor.epoch = 3
+    with pytest.raises(SonyBridgeError, match='STALE_PREPARATION'):
+        executor.apply_phase_settings(aperture='f/8')
+    with pytest.raises(SonyBridgeError, match='INITIALIZATION_REQUIRED'):
+        executor.prepare_capture(intent(['1/500']))
+    executor.initialize(aperture='f/8')
+    assert executor.prepare_capture(intent(['1/500'])) is not None
+
+    # Changed characterization evidence is not silently accepted mid-run.
+    monkeypatch.setattr(execution, 'timing_model', lambda _: {**MODEL, 'set_overhead_ms': 9999})
+    with pytest.raises(SonyBridgeError, match='REFERENCE_INITIALIZATION_CHANGED'):
+        executor.initialize()
+    with pytest.raises(SonyBridgeError, match='QUALIFICATION_ABORTED'):
+        executor.initialize()
+
+
+def test_strict_qualification_cannot_reinitialize_after_uncertain_capture():
+    def fail(*args, **kwargs):
+        raise SonyBridgeError('CAPTURE_NOT_CONFIRMED')
+    executor = SonyQualificationExecutor(SimpleNamespace(execute_qualified_group=fail), 'mac', 'test')
+    executor._active = (MODEL, capabilities(), {})
+    executor._iso, executor._aperture = 100, 0
+    with pytest.raises(SonyBridgeError, match='CAPTURE_NOT_CONFIRMED'):
+        executor.trigger_prepared(executor.prepare_capture(intent(['1/500'])))
+    with pytest.raises(SonyBridgeError, match='QUALIFICATION_ABORTED'):
+        executor.initialize()

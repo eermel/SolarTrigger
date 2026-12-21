@@ -21,6 +21,15 @@ from services.camera_service import PreparedCapture
 # reference and the offline qualification budgets stay unchanged.
 OPERATIONAL_SET_MARGIN_MS = 500
 
+# These failures invalidate a prepared session, not the model reference.
+# A later slot may use a freshly verified session, never the old token.
+_RECOVERABLE_SESSION_ERRORS = frozenset({
+    'CAMERA_NOT_READY', 'SUPERVISOR_BUSY', 'STALE_PREPARATION',
+    'BRIDGE_CLOSED', 'BRIDGE_OUTCOME_UNKNOWN', 'SDK_OPERATION_FAILED',
+    'NOT_CONNECTED', 'CAPTURE_NOT_CONFIRMED', 'EXPIRED',
+    'SONY_WIFI_TIMING_TARGET_MISSED', 'SONY_WIFI_RELEASE_TIMESTAMP_MISSING',
+})
+
 
 @dataclass(frozen=True)
 class SonyCaptureGroup:
@@ -182,6 +191,18 @@ class SonyQualificationExecutor:
         self._active = None
         self._prepared = None
         self._failed = False
+        self._reference = None
+
+    def _invalidate_session(self, exc):
+        self._active = self._prepared = None
+        if (self.operational_dry_run and isinstance(exc, SonyBridgeError)
+                and (exc.code in _RECOVERABLE_SESSION_ERRORS
+                     or exc.code.startswith('INITIALIZATION_FAILED_'))):
+            # Any initialization stage can fail during a link interruption.
+            # A persistent setting mismatch remains non-admitted on every retry.
+            self.log(f"SONY_SESSION_RECOVERY_REQUIRED reason={exc.code}; no replay")
+        else:
+            self._failed = True  # strict qualification / unknown failure
 
     def initialize(self, aperture=None, iso=None, image_format='RAW', white_balance='Daylight'):
         if self._failed:
@@ -193,22 +214,49 @@ class SonyQualificationExecutor:
         check = load_reference_check(profile, self.mac, self.directory, include_evidence=True)
         if check.get('status') != 'PASS' or not check.get('initialization_settings'):
             raise SonyBridgeError('SONY_WIFI_REFERENCE_VALIDATION_REQUIRED')
-        plan = self.supervisor.characterization_plan(self.focus_mode)
-        if plan.get('initialization_settings') != check['initialization_settings']:
+        reference = (timing_model(profile), check['initialization_settings'])
+        if self._reference is not None and reference != self._reference:
+            self._failed = True
             raise SonyBridgeError('REFERENCE_INITIALIZATION_CHANGED')
-        self._active = (timing_model(profile), plan['capabilities'], plan['identity'])
-        self._iso, self._aperture = 100, 0
+        # The supervisor owns reconnect and uncertain-capture reconciliation.
+        # characterization_plan requires fresh READY, idle, unblocked health
+        # and verifies the native session before and after initialization.
+        recovering = self._reference is not None
         try:
-            self.apply_phase_settings(aperture=aperture, iso=iso or '100')
-        except Exception:
-            self._active = None
+            plan = self.supervisor.characterization_plan(self.focus_mode)
+            if plan.get('initialization_settings') != reference[1]:
+                raise SonyBridgeError('REFERENCE_INITIALIZATION_CHANGED')
+            self._active = (reference[0], plan['capabilities'], plan['identity'])
+            self._iso, self._aperture = 100, 0
+            self._apply_settings(aperture, iso or '100')
+        except Exception as exc:
+            self._invalidate_session(exc)
             raise
+        self._reference = reference
+        if recovering and self.operational_dry_run:
+            self.log("SONY_SESSION_RECOVERED verified initialization; next slot only")
         return {'model': self.model, 'qualification': 'REFERENCE_PASS', 'production_ready': False,
                 'timed_qualification': self.timed}
 
     def apply_phase_settings(self, aperture=None, iso=None):
         if self._active is None or self._failed:
             raise SonyBridgeError('SONY_WIFI_INITIALIZATION_REQUIRED')
+        if self.operational_dry_run:
+            # Cached observation is non-blocking; execution still performs
+            # authoritative SDK readback before any physical release.
+            view = self.supervisor.snapshot()
+            _, _, identity = self._active
+            session = view.get('session') or {}
+            if (view.get('state') != 'READY' or view.get('information_stale', True)
+                    or view.get('mac_address') != self.mac
+                    or view.get('connection_epoch') != identity['connection_epoch']
+                    or any(session.get(k) != identity[k] for k in ('generation', 'faults', 'captures'))):
+                exc = SonyBridgeError('STALE_PREPARATION')
+                self._invalidate_session(exc)
+                raise exc
+        return self._apply_settings(aperture, iso)
+
+    def _apply_settings(self, aperture, iso):
         _, capabilities, _ = self._active
         new_iso = _iso(iso) if iso is not None else getattr(self, '_iso', 100)
         new_aperture = _aperture_code(aperture, capabilities) if aperture is not None else getattr(self, '_aperture', 0)
@@ -311,6 +359,6 @@ class SonyQualificationExecutor:
                     self.log(f"SONY_PHOTO_BUDGET_OVERRUN frames={group.count} "
                              f"PHOTO={outcome['photo_ms']:.1f}/{group.photo_ms}ms confirmed=true")
             return CaptureResult(frames, prepared.planned_count, 'SDK callbacks and card idle confirmed')
-        except Exception:
-            self._failed = True  # explicit new qualification owner required
+        except Exception as exc:
+            self._invalidate_session(exc)
             raise

@@ -278,3 +278,51 @@ def test_sony_future_targets_reserve_set_and_keep_partial_grid():
     assert len(captures) == 3
     assert all((target - started).total_seconds() >= 1.099 for started, target in captures)
     assert all((b[1] - a[1]).total_seconds() == 60 for a, b in zip(captures, captures[1:]))
+
+
+@pytest.mark.parametrize("stage", ["settings", "photo"])
+def test_sony_continuous_retry_delay_is_not_consumed_by_set_lead(stage):
+    schedule = build_phase_schedule(_timeline(), _photo())
+    totality = schedule.windows[2]
+    clock = _Clock(totality.start)
+    attempts = []
+    def fail(*_):
+        attempts.append(clock.now())
+        raise RuntimeError("offline")
+    PhaseRuntime(
+        schedule, now=clock.now, wait_until=clock.wait_until,
+        enter_phase=lambda _: None,
+        reconcile_phase=fail if stage == "settings" else lambda _: None,
+        capture=fail, log_error=lambda _: None,
+        capture_lead_s=lambda *_: 1.6, reserve_future_target=True,
+        stopped=lambda: len(attempts) >= 3,
+    ).run()
+    assert len(attempts) == 3
+    assert all((b-a).total_seconds() >= 1 for a,b in zip(attempts, attempts[1:]))
+
+
+def test_sony_periodic_recovery_skips_expired_target_without_shifting_grid():
+    schedule = build_phase_schedule(_timeline(), _photo())
+    window = schedule.windows[0]
+    clock = _Clock(window.start)
+    attempts, captures, logs = [], [], []
+    def reconcile(_):
+        attempts.append(clock.now())
+        if len(attempts) == 1:
+            raise RuntimeError("offline")
+        if len(attempts) == 2:
+            clock.current += timedelta(seconds=4)
+    def capture(window, started, target):
+        captures.append((started, target))
+    PhaseRuntime(
+        schedule, now=clock.now, wait_until=clock.wait_until,
+        enter_phase=lambda _: None, reconcile_phase=reconcile,
+        capture=lambda *_: None, capture_with_target=capture,
+        log_error=logs.append, log_timing=logs.append,
+        capture_lead_s=lambda *_: 1.6, reserve_future_target=True,
+        stopped=lambda: len(captures) >= 2,
+    ).run()
+    assert len(attempts) == 4
+    assert all((target-schedule.tmax).total_seconds() % 60 == 0 for _, target in captures)
+    assert all(started < target for started, target in captures)
+    assert any("SONY_SLOT_MISSED_DURING_SETTINGS" in line for line in logs)

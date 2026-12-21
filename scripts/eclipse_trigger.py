@@ -907,10 +907,15 @@ def main() -> int:
                 camera_initialized = True
                 heartbeat.pulse("phase.ready")
                 return
-            changed = camera.apply_phase_settings(
-                aperture=aperture,
-                iso=iso,
-            )
+            try:
+                changed = camera.apply_phase_settings(
+                    aperture=aperture,
+                    iso=iso,
+                )
+            except Exception:
+                if sony_scheduled:
+                    camera_initialized = False
+                raise
             if changed:
                 log(
                     "TRIGGER_CONFIG "
@@ -923,6 +928,7 @@ def main() -> int:
             started: datetime,
             target: datetime | None = None,
         ) -> bool:
+            nonlocal camera_initialized
             # `started` is the actual preparation admission time.
             # `target` is the requested physical PHOTO slot.
             photo_instant = target if target is not None else started
@@ -975,6 +981,8 @@ def main() -> int:
                 )
                 result = camera.trigger_prepared(prepared, deadline=deadline)
             except Exception:
+                if sony_scheduled:
+                    camera_initialized = False
                 heartbeat.pulse("capture.error")
                 raise
             heartbeat.pulse("capture.end")
