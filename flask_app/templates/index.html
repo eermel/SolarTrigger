@@ -1372,12 +1372,12 @@
                   id="btn-start"
                   onclick="startTrigger()">▶ START</button>
           <button class="btn trigger-action-button"
-                  id="btn-totality-only"
+                  id="btn-totality-only" type="button"
                   onclick="startTotalityOnly()"
                   style="background:rgba(245,166,35,.2);border:1px solid rgba(245,166,35,.5);color:var(--accent);font-size:11px"
-                  title="Immediate photo override: replaces the current phase with the Photo Setup totality cycle; global timing audio continues until STOP">⚠ Override for Totality Sequence</button>
+                  title="Emergency Totality: fixed emergency capture sequence, independent of selected files; timing audio continues if already running">⚠ Override for Totality Sequence</button>
           <button class="btn btn-danger trigger-action-button"
-                  id="btn-stop"
+                  id="btn-stop" type="button"
                   onclick="stopTrigger()">■ STOP</button>
         </div>
 
@@ -1467,6 +1467,15 @@
   </div><!-- /pages -->
 
 </div><!-- /app -->
+
+<dialog id="trigger-command-confirm" class="trigger-confirm-dialog" aria-labelledby="trigger-confirm-title" aria-describedby="trigger-confirm-message">
+  <h2 id="trigger-confirm-title"></h2>
+  <p id="trigger-confirm-message"></p>
+  <form method="dialog" class="trigger-confirm-actions">
+    <button class="btn btn-secondary" value="cancel" autofocus>Cancel</button>
+    <button class="btn btn-accent" id="trigger-confirm-accept" value="confirm">Confirm</button>
+  </form>
+</dialog>
 
 <script src="/static/js/solartrigger.js"></script>
 <script src="/static/js/gps_smartphone.js"></script>

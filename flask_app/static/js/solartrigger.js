@@ -4216,6 +4216,7 @@ const PHASE_LABELS = {
   partial:      'PARTIAL',
   diamond_ring: '💎 DIAMOND RING',
   totality:     '🌑 TOTALITY',
+  totality_override: '🌑 EMERGENCY TOTALITY',
   partial_end:  'PARTIAL END',
 };
 
@@ -4249,7 +4250,7 @@ function updatePhase(phase) {
 
   if (badge) { badge.className   = `phase-badge phase-${phase}`; badge.textContent = PHASE_LABELS[phase] || phase.toUpperCase(); }
   if (label) { label.textContent = PHASE_LABELS[phase] || phase; }
-  if (ring)  { ring.classList.toggle('active', phase === 'totality' || phase === 'diamond_ring'); }
+  if (ring)  { ring.classList.toggle('active', phase === 'totality' || phase === 'totality_override' || phase === 'diamond_ring'); }
   if (dot)   { dot.className = phase !== 'idle' ? 'dot on' : 'dot off'; }
 
   const btnStart      = document.getElementById('btn-start');
@@ -4268,20 +4269,15 @@ function updatePhase(phase) {
   // STOP / Totality override remain targeted at the selected RIG only.
   const selectedRigState =
     state.triggerRigs[String(selectedTriggerRigId)] || {};
-  const selectedRigRunning =
-    selectedRigState.running === true ||
-    (
-      selectedRigState.phase &&
-      selectedRigState.phase !== 'idle'
-    );
-
   if (btnStop) {
     const stopPending = Boolean(
       window._triggerStopPendingRigs &&
       window._triggerStopPendingRigs.has(selectedTriggerRigId)
     );
     const selectedRigStopping = selectedRigState.phase === 'stopping';
-    btnStop.disabled = !selectedRigRunning || stopPending;
+    // STOP is an idempotent backend command; stale browser state must never
+    // prevent an operator from requesting a graceful stop.
+    btnStop.disabled = !selectedTriggerRigId || stopPending;
     btnStop.textContent = stopPending
       ? (selectedRigStopping ? '⏳ Force stopping…' : '⏳ Stopping…')
       : (selectedRigStopping ? '■ FORCE STOP' : '■ STOP');
@@ -4289,7 +4285,7 @@ function updatePhase(phase) {
 
   if (btnTot) {
     btnTot.style.opacity = '1';
-    btnTot.disabled = false;
+    btnTot.disabled = !selectedTriggerRigId || Boolean(window._triggerTotalityPending);
   }
 }
 
@@ -5439,8 +5435,51 @@ async function startDebug() {
 }
 
 
+async function refreshTriggerStatus() {
+  try {
+    const response = await fetch('/api/status');
+    if (!response.ok) return;
+    const data = await response.json();
+    if (data.trigger?.rigs) {
+      state.triggerRigs = data.trigger.rigs;
+      updateSelectedTriggerPhase();
+    }
+  } catch (error) {
+    console.warn('Unable to refresh Trigger status:', error);
+  }
+}
+
+
+function confirmTriggerCommand(title, message, acceptLabel, danger = false) {
+  const dialog = document.getElementById('trigger-command-confirm');
+  if (!dialog || typeof dialog.showModal !== 'function') {
+    flash('Trigger confirmation is unavailable. Reload the portal.', 'red');
+    return Promise.resolve(false);
+  }
+  if (dialog.open) return Promise.resolve(false);
+  document.getElementById('trigger-confirm-title').textContent = title;
+  document.getElementById('trigger-confirm-message').textContent = message;
+  const accept = document.getElementById('trigger-confirm-accept');
+  accept.textContent = acceptLabel;
+  accept.className = 'btn ' + (danger ? 'btn-danger' : 'btn-accent');
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    const onClose = () => resolve(dialog.returnValue === 'confirm');
+    dialog.addEventListener('close', onClose, {once: true});
+    try {
+      dialog.showModal();
+    } catch (error) {
+      dialog.removeEventListener('close', onClose);
+      flash('Unable to open trigger confirmation: ' + error.message, 'red');
+      resolve(false);
+    }
+  });
+}
+
+
 async function stopTrigger() {
   const rigId = selectedTriggerRigId;
+  if (!rigId) return;
   const rigKey = String(rigId);
   const rigState = state.triggerRigs[rigKey] || {};
   const force = rigState.phase === 'stopping';
@@ -5454,17 +5493,15 @@ async function stopTrigger() {
     return;
   }
 
-  const confirmed = force
-    ? confirm(
-        '⚠️ FORCE STOP this RIG now?\n\n' +
-        'This sends SIGKILL immediately and can interrupt the atomic PHOTO currently in progress.\n' +
+  const confirmed = await confirmTriggerCommand(
+    force ? `Force STOP — RIG ${rigId}` : `STOP — RIG ${rigId}`,
+    force
+      ? 'This sends SIGKILL immediately and can interrupt the atomic PHOTO currently in progress.\n' +
         'Use only when you explicitly want to abort the current camera operation.'
-      )
-    : confirm(
-        '■ Request graceful STOP?\n\n' +
-        'Any atomic PHOTO already in progress is allowed to finish safely.\n' +
-        'If it does not finish, the STOP button will become FORCE STOP.'
-      );
+      : 'Any atomic PHOTO already in progress is allowed to finish safely.\n' +
+        'If it does not finish, the STOP button will become FORCE STOP.',
+    force ? 'FORCE STOP' : 'STOP', true
+  );
   if (!confirmed) return;
 
   pending.add(rigId);
@@ -5531,22 +5568,27 @@ async function stopTrigger() {
     pending.delete(rigId);
     updateSelectedTriggerPhase();
     syncDebugActionState();
+    await refreshTriggerStatus();
   }
 }
 
 async function startTotalityOnly() {
-  if (!confirm(
-    '🌑 START EMERGENCY TOTALITY SEQUENCE NOW?\n' +
-    'Works even when the normal trigger is not running.\n' +
-    'If active, the current PHOTO sequence is replaced immediately.\n' +
-    'Press STOP to stop this RIG.'
+  const rigId = selectedTriggerRigId;
+  if (!rigId || window._triggerTotalityPending) return;
+  if (!await confirmTriggerCommand(
+    `Emergency Totality — RIG ${rigId}`,
+    'Start the emergency capture sequence now, without selected files.\n' +
+    'If active, the current PHOTO sequence is replaced. Press STOP to stop this RIG.',
+    'START TOTALITY'
   )) return;
 
+  window._triggerTotalityPending = true;
+  updateSelectedTriggerPhase();
   try {
     const r = await fetch('/api/trigger/totality_only', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({rig_id: selectedTriggerRigId})
+      body: JSON.stringify({rig_id: rigId})
     });
 
     const d = await r.json();
@@ -5563,12 +5605,20 @@ async function startTotalityOnly() {
           : '🌑 Emergency Totality sequence started immediately',
         'orange'
       );
-      document.getElementById('btn-totality-only').style.opacity = '0.5';
+      // Render acknowledged backend activity even if a Socket.IO event was missed.
+      state.triggerRigs[String(rigId)] = {
+        ...state.triggerRigs[String(rigId)], running: true, phase: 'totality_override'
+      };
+      updateSelectedTriggerPhase();
     } else {
       flash(d.error || 'Totality override failed', 'red');
     }
   } catch(e) {
     flash('Network error', 'red');
+  } finally {
+    window._triggerTotalityPending = false;
+    updateSelectedTriggerPhase();
+    await refreshTriggerStatus();
   }
 }
 
@@ -7305,6 +7355,7 @@ function showTab(n) {
     });
   }
   if (n === 8) {
+    void refreshTriggerStatus();
     loadTriggerConfigList();
     loadEclipseFileList();
   }

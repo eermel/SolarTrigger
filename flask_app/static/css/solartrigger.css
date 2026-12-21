@@ -1327,3 +1327,20 @@ header {
 .cam-rig-battery.sony-setting-stale-row {
   color: var(--text-dim) !important;
 }
+
+/* Operator confirmation, rendered in the portal independently of browser prompts. */
+.trigger-confirm-dialog {
+  color: var(--text);
+  background: var(--bg3);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 20px;
+  width: min(440px, calc(100vw - 32px));
+  margin: auto;
+  box-shadow: 0 16px 48px rgba(0,0,0,.65);
+}
+.trigger-confirm-dialog::backdrop { background: rgba(0,0,0,.7); }
+.trigger-confirm-dialog h2 { font-size: 17px; color: var(--accent); margin-bottom: 12px; }
+.trigger-confirm-dialog p { line-height: 1.5; white-space: pre-line; font-size: 14px; }
+.trigger-confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 20px; }
+.trigger-confirm-actions .btn { min-height: 42px; }
