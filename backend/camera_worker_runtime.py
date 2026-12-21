@@ -144,6 +144,12 @@ class CameraWorkerRuntime:
                 model = record['model']
                 profile = characterization_summary(mac, model, self._sony_profile_directory)
                 reference = (profile or {}).get('reference_check')
+                from backend.sony_wifi_qualification import load_production
+                try:
+                    identity = self._sony_registry_factory().qualification_identity(mac)
+                    operational = load_production(mac, model, identity, self._sony_profile_directory)['status'] == 'PASS'
+                except (SonyRegistryError, OSError, AttributeError):
+                    operational = False
                 worker = self._sony_bound_owner_locked(mac)
                 # Unbound cameras have no session until the operator explicitly
                 # requests characterization. Unknown availability is not READY.
@@ -171,6 +177,7 @@ class CameraWorkerRuntime:
                     'present': True if state == 'READY' else None,
                     'available': available, 'state': state, 'unavailable_reason': reason,
                     'characterized': profile is not None, 'pilotable': False,
+                    'operational': operational,
                     'reference_check': reference,
                     'reference_action': ('recharacterize' if (reference or {}).get('status') == 'RECHARACTERIZE_REQUIRED'
                                          else 'validate-reference' if profile is not None else 'start'),
@@ -206,7 +213,17 @@ class CameraWorkerRuntime:
             self._sony_characterization_owner = owner
             return owner, entry, worker
 
-    def release_sony_characterization(self, owner):
+    def sony_characterization_identity(self, owner, mac):
+        with self._lock:
+            if self._sony_characterization_owner is not owner:
+                raise RuntimeError('Invalid characterization reservation')
+            identity = self._sony_registry_factory().qualification_identity(mac)
+            if not identity:
+                raise RuntimeError('CAMERA_IDENTITY_MISMATCH')
+            return identity
+
+    def quiesce_sony_characterization(self, owner):
+        """Stop a standalone worker without relinquishing the admission reservation."""
         with self._lock:
             if self._sony_characterization_owner is not owner:
                 raise RuntimeError('Invalid characterization reservation')
@@ -217,6 +234,10 @@ class CameraWorkerRuntime:
                     self._sony_characterization_cleanup_failed = True
                     raise RuntimeError('SONY_CHARACTERIZATION_RELEASE_FAILED')
                 self._sony_characterization_worker = None
+
+    def release_sony_characterization(self, owner):
+        with self._lock:
+            self.quiesce_sony_characterization(owner)
             self._sony_characterization_owner = None
             self._sony_characterization_cleanup_failed = False
 

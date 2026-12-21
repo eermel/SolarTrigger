@@ -1,7 +1,10 @@
 """Runtime-owned Sony characterization using the existing job/UI contract.
 
-This produces measured candidates only. It never grants production admission.
+One reservation covers model measurements, physical validation and strict timed IPC validation.
 """
+from pathlib import Path
+import tempfile
+import re
 import threading
 import time
 import uuid
@@ -9,7 +12,13 @@ import uuid
 from backend.camera_characterization import CharacterizationJob, Cancelled
 from backend.sony_sdk_client import SonyBridgeError
 from backend.sony_wifi_profile import (make_candidate, save_candidate, DIRECTORY, cell_frames,
-    load_candidate, validation_plan, reference_check, invalidate_reference_check, reference_digest)
+    load_candidate, validation_plan, reference_check, invalidate_reference_check, reference_digest,
+    validation_path, _atomic_json, exposure_seconds, shutter_code, BRACKET_DRIVE)
+from backend.sony_wifi_qualification import (
+    TIMED_STEPS, invalidate_production, publish_characterization_admission, reference_binding,
+)
+from backend.sony_phase_qualification import run_qualification
+from backend.trigger_runtime import RuntimeClock
 
 
 class SonyCharacterizationJob(CharacterizationJob):
@@ -57,92 +66,196 @@ class SonyCharacterizationJob(CharacterizationJob):
             time.sleep(.25)
         raise SonyBridgeError('CAMERA_NOT_READY')
 
+    def _samples(self, worker, cells, repeats, identity, generation, *, label):
+        count = sum(cell_frames(cell) for cell in cells) * repeats
+        observations = []
+        confirmed = 0
+        for _ in range(repeats):
+            for cell in cells:
+                self.check()
+                measured = worker.sony_characterization_sample(cell, identity, generation=generation)
+                identity = measured['identity']
+                observations.append(measured['sample'])
+                confirmed += cell_frames(cell)
+                self.log(f'{label}: confirmed {confirmed}/{count} RAW ({cell_frames(cell)} last operation)')
+        return observations, identity
+
+    def _timed_validation(self, worker, focus_mode, directory, generation):
+        clock = RuntimeClock()
+        clock.configure()
+        try:
+            if worker.begin_sony_characterization_validation(focus_mode, str(directory), generation=generation) is not True:
+                raise RuntimeError('TIMED_VALIDATION_ADMISSION_FAILED')
+            report = run_qualification(worker, clock, steps=TIMED_STEPS, timed=True,
+                                       owned_worker=True, check=self.check, log=self.log)
+            report['timings'] = worker.sony_characterization_timings(generation=generation)
+            return report
+        finally:
+            # Even a failed or cancelled IPC test must disarm the private executor.
+            if worker.end_sony_dry_run() is not True:
+                raise RuntimeError('TIMED_VALIDATION_CLEANUP_FAILED')
+
     def _measure(self, owner, entry, worker, validate_reference=False):
         result = {'status': 'FAILED', 'files': [], 'schema_version': 1}
+        mac, model = entry['mac_address'], entry['model']
+        focus_mode = entry.get('focus_mode', 'operator')
+        published = False
         try:
             self.check()
+            registration = self.runtime.sony_characterization_identity(owner, mac)
             if entry.get('standalone'):
                 self._await_standalone_ready(entry, worker)
             self.check()
             generation = worker.generation
-            plan = (worker.sony_characterization_plan(entry['focus_mode']) if 'focus_mode' in entry
-                    else worker.sony_characterization_plan())
+            plan = worker.sony_characterization_plan(focus_mode)
             settings = plan.get('initialization_settings')
-            if settings is not None:
-                self.log('Verified eclipse settings: ' + ', '.join(f'{k}={v}' for k,v in sorted(settings.items())))
+            if not settings:
+                raise RuntimeError('INITIALIZATION_EVIDENCE_REQUIRED')
+            self.log('Verified eclipse settings: ' + ', '.join(f'{k}={v}' for k,v in sorted(settings.items())))
             if worker.generation != generation:
                 raise RuntimeError('WORKER_GENERATION_CHANGED')
+            # The existing strict validation exercises BRK3 and BRK9 up to 8 s.
+            # Do not consume hundreds of RAW if the SDK cannot execute it.
+            capabilities = plan['capabilities']
+            shutter = capabilities.get('ShutterSpeed', {})
+            drive = capabilities.get('DriveMode', {})
+            live_speeds = set()
+            for code in shutter.get('choices', []):
+                try:
+                    live_speeds.add(exposure_seconds(code))
+                except ValueError:
+                    pass
+            required_speeds = {exposure_seconds(shutter_code(speed))
+                               for _, _, speeds in TIMED_STEPS for speed in speeds}
+            if (not required_speeds <= live_speeds or
+                    not {BRACKET_DRIVE[3], BRACKET_DRIVE[9]} <= set(drive.get('choices', []))
+                    or not drive.get('writable')):
+                raise RuntimeError('TIMED_VALIDATION_CAPABILITIES_UNAVAILABLE')
             profile = None
+            previous_digest = None
             if validate_reference:
-                profile = load_candidate(entry['mac_address'], entry['model'], self.directory)
+                profile = load_candidate(mac, model, self.directory)
+                previous_digest = reference_digest(profile)
                 if profile.get('initialization_settings') is not None and profile['initialization_settings'] != settings:
                     raise RuntimeError('REFERENCE_INITIALIZATION_CHANGED')
-                cells = [cell for cell, _ in validation_plan(profile, plan['cells'], live_capabilities=plan.get('capabilities'))]
-                repeats = 1
-                self.log('Checking model timing law on this physical camera')
-                if profile.get('initialization_settings') is None:
-                    self.log('Legacy reference: validating with current verified eclipse settings')
+                validation_cells = [cell for cell, _ in validation_plan(
+                    profile, plan['cells'], live_capabilities=plan.get('capabilities'))]
+                base_count = 0
+                check_count = sum(map(cell_frames, validation_cells))
+                self.log('Checking shared model timing law on this physical camera')
             else:
                 cells, repeats = plan['cells'], plan['repeats']
-            count = sum(cell_frames(cell) for cell in cells) * repeats
-            singles = sum(cell_frames(cell) == 1 for cell in cells) * repeats
-            bracket_count = len(cells)*repeats - singles
-            self.log(f'Single photos: {singles}; native 1-EV bracket operations: {bracket_count} ({count-singles} photos)')
-            self.log(f"{entry['model']} Wi-Fi: {count} RAW captures, ISO 100, fixed aperture")
-            if not self.ask(f'{count} real RAW captures will be recorded on the card. '
+                base_count = sum(map(cell_frames, cells)) * repeats
+                sizes = {cell_frames(cell) for cell in cells}
+                # Same sample selection as validation_plan; no additional measurement grid.
+                check_count = 6 + sum(n * (2 if n in (3, 9) else 1) for n in sizes - {1})
+            timed_count = sum(len(speeds) for _, _, speeds in TIMED_STEPS)
+            count = base_count + check_count + timed_count
+            self.log(f'{model} Wi-Fi: {base_count} model + {check_count} camera check + {timed_count} timed RAW = {count} captures')
+            if not self.ask(f'{count} real RAW captures will be recorded on the card '
+                            f'({base_count} model, {check_count} reference check, {timed_count} timed validation). '
                             'Set the desired fixed aperture; settings will change. Start?', kind='start'):
                 raise Cancelled('Operator declined')
+            self.check()
+            # A failed new attempt cannot leave a previous admission active.
+            invalidate_production(mac, self.directory)
             if validate_reference:
-                invalidate_reference_check(profile, entry['mac_address'], self.directory)
+                invalidate_reference_check(profile, mac, self.directory)
             identity = plan['identity']
-            observations = []
-            confirmed = 0
-            for _ in range(repeats):
-                for cell in cells:
-                    self.check()
-                    measured = worker.sony_characterization_sample(cell, identity, generation=generation)
-                    identity = measured['identity']
-                    observations.append(measured['sample'])
-                    confirmed += cell_frames(cell)
-                    self.log(f'Confirmed {confirmed}/{count} captures ({cell_frames(cell)} in last operation)')
             if not validate_reference:
-                profile = make_candidate(entry['mac_address'], entry['model'], observations)
+                observations, identity = self._samples(worker, cells, repeats, identity, generation, label='Model')
+                profile = make_candidate(mac, model, observations)
                 profile['advertised_capabilities'] = plan['capabilities']
-                if settings is not None:
-                    profile['initialization_settings'] = settings
-            with self.condition:
-                self.check()  # cancellation and candidate publication are serialized
-                if worker.generation != generation:
-                    raise RuntimeError('WORKER_GENERATION_CHANGED')
-                if validate_reference:
-                    current = load_candidate(entry['mac_address'], entry['model'], self.directory)
-                    if reference_digest(current) != reference_digest(profile):
-                        raise RuntimeError('REFERENCE_CHANGED')
-                    check = reference_check(profile, entry['mac_address'], observations, self.directory,
-                                            live_cells=plan['cells'], live_capabilities=plan.get('capabilities'),
-                                            initialization_settings=settings)
-                    result = {**check, 'status': 'REFERENCE_' + check['status'],
-                              'qualification': 'CANDIDATE', 'files': []}
-                    self.log('Reference check: ' + check['status'] + '; production qualification is still required')
-                else:
-                    path = save_candidate(profile, self.directory)
-                    result = {'status': 'CANDIDATE', 'qualification': 'CANDIDATE',
-                              'schema_version': profile['schema_version'], 'captures': count,
-                              'files': [str(path.relative_to(self.directory))], 'production_ready': False}
-                    self.log('Shared model candidate published; production qualification is still required')
+                profile['initialization_settings'] = settings
+                validation_cells = [cell for cell, _ in validation_plan(
+                    profile, plan['cells'], live_capabilities=plan.get('capabilities'))]
+                if sum(map(cell_frames, validation_cells)) != check_count:
+                    raise RuntimeError('VALIDATION_CAPTURE_COUNT_CHANGED')
+                if entry.get('characterized') is False:
+                    # First model only: keep completed measurements even if a
+                    # later hardware validation fails. No admission is granted.
+                    with self.condition:
+                        self.check()
+                        if worker.generation != generation:
+                            raise RuntimeError('WORKER_GENERATION_CHANGED')
+                        save_candidate(profile, self.directory)
+                        self.log('Model timing reference saved; camera validation pending')
+            self.check()
+            # Stage a full replacement outside the shared profile store. Other
+            # cameras keep their existing reference until every test succeeds.
+            Path(self.directory).mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix='.characterization-', dir=self.directory) as staged:
+                saved = Path(staged)
+                save_candidate(profile, saved)
+                observations, identity = self._samples(worker, validation_cells, 1, identity, generation, label='Reference')
+                check = reference_check(profile, mac, observations, saved, live_cells=plan['cells'],
+                                        live_capabilities=plan.get('capabilities'), initialization_settings=settings)
+                self.log('Physical camera reference check: ' + check['status'])
+                if check['status'] != 'PASS':
+                    for row in check['checks']:
+                        if not row['passed']:
+                            sample = row['sample']
+                            self.log(f"Reference budget exceeded: frames={sample.get('frames', 1)} "
+                                     f"SET={sample['prepare_ms']:.1f}/{row['prepare_budget_ms']}ms "
+                                     f"PHOTO={sample['photo_ms']:.1f}/{row['photo_budget_ms']}ms")
+                    if validate_reference or entry.get('characterized') is False:
+                        _atomic_json(validation_path(mac, self.directory), check)
+                    raise RuntimeError('REFERENCE_VALIDATION_FAILED')
+                self.check()
+                self.log('Timed end-to-end validation: 17 RAW; no automatic retry')
+                report = self._timed_validation(worker, focus_mode, saved, generation)
+                # Validate the exact report before replacing a shared reference.
+                binding = reference_binding(mac, model, saved)
+                publish_characterization_admission(mac, model, registration, binding, report, directory=saved)
+                with self.condition:
+                    self.check()
+                    if worker.generation != generation:
+                        raise RuntimeError('WORKER_GENERATION_CHANGED')
+                    # Standalone owner must stop successfully before any durable
+                    # admission; a bound worker is kept alive, with its lease revoked.
+                    self.runtime.quiesce_sony_characterization(owner)
+                    if self.runtime.sony_characterization_identity(owner, mac) != registration:
+                        raise RuntimeError('CAMERA_IDENTITY_MISMATCH')
+                    if validate_reference:
+                        current = load_candidate(mac, model, self.directory)
+                        if reference_digest(current) != previous_digest:
+                            raise RuntimeError('REFERENCE_CHANGED')
+                        files = []
+                    else:
+                        path = save_candidate(profile, self.directory)
+                        files = [str(path.relative_to(self.directory))]
+                    _atomic_json(validation_path(mac, self.directory), check)
+                    proof = publish_characterization_admission(mac, model, registration, binding, report,
+                                                               directory=self.directory)
+                    published = True
+                    result = {'status': 'OPERATIONAL', 'schema_version': 1, 'files': files,
+                              'captures': count, 'model_captures': base_count,
+                              'reference_captures': check_count, 'timed_captures': timed_count,
+                              'validated_at_utc': proof['qualified_at_utc']}
+                    self.log('Characterization and validation complete: camera operational')
         except Cancelled:
             result['status'] = 'CANCELLED'
-            self.log('Characterization cancelled; model reference retained')
+            self.log('Characterization cancelled; shared model reference retained')
         except Exception as exc:
-            result['error'] = getattr(exc, 'code', None) or (str(exc) if str(exc) in ('REFERENCE_CAPABILITIES_CHANGED', 'FULL_ECLIPSE_REFERENCE_REQUIRED', 'REFERENCE_CHANGED', 'REFERENCE_INITIALIZATION_CHANGED') else type(exc).__name__)
-            self.log('Characterization failed; no automatic retry: ' + result['error'])
+            code = getattr(exc, 'code', None) or str(exc)
+            # Fixed codes only (no SDK credentials or arbitrary filesystem paths).
+            result['error'] = code if re.fullmatch(r'[A-Z][A-Z0-9_]{0,80}', code) else type(exc).__name__
+            from backend.sony_phase_qualification import QualificationError
+            if isinstance(exc, QualificationError):
+                result['error'] = exc.code
+                result['stage'] = exc.details.get('stage')
+            self.log('Characterization failed; no automatic retry: ' + result['error']
+                     + (' (' + result['stage'] + ')' if result.get('stage') else ''))
         finally:
-            # Never release the reservation while a sample is still running.
             try:
                 self.runtime.release_sony_characterization(owner)
             except RuntimeError:
-                # Do not advertise ownership as released on a failed stop.
-                self.log('Standalone camera release failed; runtime remains blocked')
+                if published:
+                    try:
+                        invalidate_production(mac, self.directory)
+                    except OSError:
+                        self.log('Could not invalidate admission on disk; runtime remains blocked')
+                self.log('Camera release failed; runtime remains blocked')
                 result = {**result, 'status': 'FAILED', 'error': 'SONY_CHARACTERIZATION_RELEASE_FAILED'}
             with self.condition:
                 self.result = result

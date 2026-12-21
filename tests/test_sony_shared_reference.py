@@ -79,7 +79,7 @@ def test_ambiguous_legacy_references_not_silently_selected(tmp_path):
         load_candidate(A, MODEL, tmp_path)
 
 
-def test_runtime_reference_job_publishes_only_device_check(tmp_path):
+def test_runtime_reference_job_validates_physical_camera_and_reuses_model(tmp_path):
     import time
     from backend.sony_characterization_job import SonyCharacterizationJob
 
@@ -90,8 +90,9 @@ def test_runtime_reference_job_publishes_only_device_check(tmp_path):
     class Worker:
         generation = 1
 
-        def sony_characterization_plan(self):
-            return {**plan, 'identity': {'captures': 0}}
+        def sony_characterization_plan(self, focus_mode):
+            assert focus_mode == 'operator'
+            return {**plan, 'identity': {'captures': 0}, 'initialization_settings': {'FocusMode': 1}}
 
         def sony_characterization_sample(self, cell, identity, *, generation):
             assert generation == self.generation
@@ -106,12 +107,22 @@ def test_runtime_reference_job_publishes_only_device_check(tmp_path):
             self.owner = object()
             return self.owner, {'model': MODEL, 'mac_address': B}, Worker()
 
+        def sony_characterization_identity(self, owner, mac):
+            assert self.owner is owner and mac == B
+            return 'pinned'
+
+        def quiesce_sony_characterization(self, owner):
+            assert self.owner is owner
+
         def release_sony_characterization(self, owner):
             assert self.owner is owner
             self.owner = None
 
     runtime = Runtime()
     job = SonyCharacterizationJob(runtime, directory=tmp_path)
+    from tests.test_sony_wifi_production import report
+    from backend.sony_wifi_qualification import load_production
+    job._timed_validation = lambda *args: report()
     try:
         job.start('sony:' + B, validate_reference=True)
         for _ in range(300):
@@ -122,8 +133,10 @@ def test_runtime_reference_job_publishes_only_device_check(tmp_path):
         job.respond(job.snapshot()['question']['id'], True)
         job._thread.join(5)
         assert not job.running
-        assert job.snapshot()['result']['status'] == 'REFERENCE_PASS'
-        assert job.snapshot()['result']['captures'] == 42
+        assert job.snapshot()['result']['status'] == 'OPERATIONAL', job.snapshot()
+        assert job.snapshot()['result']['captures'] == 59
+        assert load_production(B, MODEL, 'pinned', tmp_path)['status'] == 'PASS'
+        assert load_production(A, MODEL, 'pinned', tmp_path)['status'] != 'PASS'
         assert runtime.owner is None
         assert path.read_bytes() == before
         assert load_reference_check(profile, B, tmp_path)['status'] == 'PASS'

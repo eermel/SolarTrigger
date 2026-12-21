@@ -194,6 +194,17 @@ class SonyQualificationExecutor:
         self._reference = None
         self.production_evidence = None
         self.production_check = None
+        self._timing_lines = []
+
+    def timing_evidence(self):
+        from backend.sony_wifi_qualification import timing_evidence_from_logs
+        return timing_evidence_from_logs(self._timing_lines)
+
+    def _timing_log(self, message):
+        # Only the strict timed validation needs to collect a bounded report.
+        if self.timed and not self.operational_dry_run:
+            self._timing_lines.append(message)
+        self.log(message)
 
     def _invalidate_session(self, exc):
         self._active = self._prepared = None
@@ -369,11 +380,11 @@ class SonyQualificationExecutor:
                 identity = outcome['identity']
                 self._active = (model, capabilities, identity)
                 frames += group.count
-                self.log(f"SONY_QUALIFICATION_GROUP frames={group.count} "
+                self._timing_log(f"SONY_QUALIFICATION_GROUP frames={group.count} "
                          f"SET={outcome['prepare_ms']:.1f}/{group.set_ms}ms "
                          f"PHOTO={outcome['photo_ms']:.1f}/{group.photo_ms}ms")
                 if timed and index == 0:
-                    self.log(f"SONY_TIMING frames={group.count} "
+                    self._timing_log(f"SONY_TIMING frames={group.count} "
                              f"release_error_ms={outcome['release_error_ms']:+.3f} "
                              f"sdk_call_ms={outcome['result']['command_ms']:.3f} "
                              f"first_callback_ms={outcome['result']['first_ms']:.3f}")

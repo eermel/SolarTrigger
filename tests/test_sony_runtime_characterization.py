@@ -55,14 +55,16 @@ class FakeWorker:
         return self.info
     def sony_characterization_plan(self, focus_mode=None):
         assert focus_mode == 'operator'
-        return {'cells': [(65536+125,100,0)], 'repeats':3, 'identity':{'captures':0}, 'capabilities':{}}
+        from tests.test_sony_shared_reference import fixture
+        _, plan = fixture()
+        return {**plan, 'identity': {'captures': 0}, 'initialization_settings': {'FocusMode': 1}}
     def sony_characterization_sample(self, cell, identity, *, generation):
         assert generation == self.generation
         self.entered.set()
         assert self.release.wait(5)
-        return {'identity': {'captures': identity['captures']+1}, 'sample':{
-            'shutter':cell[0], 'iso':cell[1], 'aperture':cell[2], 'prepare_ms':20,
-            'photo_ms':30, 'ready_ms':25, 'first_ms':10, 'last_ms':10, 'command_ms':5, 'events_ms':[10]}}
+        from tests.test_sony_shared_reference import measurement
+        from backend.sony_wifi_profile import cell_frames
+        return {'identity': {'captures': identity['captures']+cell_frames(cell)}, 'sample': measurement(cell)}
 
 
 class Registry:
@@ -71,6 +73,9 @@ class Registry:
             'device_id':'sony:'+MAC, 'backend':'sony_sdk', 'transport':'wifi',
             'mac_address':MAC, 'model':'TEST', 'name':'Camera', 'auto_connect':True,
         }]
+
+    def qualification_identity(self, mac):
+        return 'pinned' if self.get(mac) else None
 
     def list(self):
         return list(self.records)
@@ -126,16 +131,45 @@ def test_runtime_reservation_cancel_keeps_old_candidate(tmp_path):
     assert target.read_bytes() == previous_bytes
 
 
-def test_confirmed_samples_publish_candidate_only(tmp_path):
+def test_confirmed_samples_publish_operational_after_timed_validation(tmp_path):
+    from backend.sony_wifi_qualification import load_production
+    from tests.test_sony_wifi_production import report
     runtime, worker, job = setup_job(tmp_path)
     worker.release.set()
+    def timed(selected, focus, directory, generation):
+        assert selected is worker and focus == 'operator' and generation == 1
+        assert runtime.sony_characterization_running()
+        assert load_production(MAC, 'TEST', 'pinned', tmp_path)['status'] != 'PASS'
+        return report()
+    job._timed_validation = timed
     job.start('sony:'+MAC)
     job.respond(wait_question(job), True)
     job._thread.join(5)
-    assert job.snapshot()['result']['status']=='CANDIDATE'
-    assert job.snapshot()['result']['production_ready'] is False
-    candidate = load_candidate(MAC, 'TEST', tmp_path)
-    assert len(candidate['observations'])==3
+    result = job.snapshot()['result']
+    assert result['status']=='OPERATIONAL', result
+    assert (result['model_captures'], result['reference_captures'], result['timed_captures']) == (171, 42, 17)
+    assert load_production(MAC, 'TEST', 'pinned', tmp_path)['status'] == 'PASS'
+    assert not runtime.sony_characterization_running()
+
+
+def test_failed_timed_validation_keeps_old_model_and_never_admits(tmp_path):
+    from tests.test_sony_shared_reference import fixture
+    from backend.sony_wifi_qualification import load_production
+    runtime, worker, job = setup_job(tmp_path)
+    previous, _ = fixture()
+    previous = dict(previous, model='TEST')
+    target = save_candidate(previous, tmp_path)
+    original = target.read_bytes()
+    worker.release.set()
+    def fail(*args):
+        raise SonyBridgeError('SONY_WIFI_TIMING_BUDGET_EXCEEDED')
+    job._timed_validation = fail
+    job.start('sony:'+MAC, replace_existing=True)
+    job.respond(wait_question(job), True)
+    job._thread.join(5)
+    assert job.snapshot()['result']['status'] == 'FAILED'
+    assert target.read_bytes() == original
+    assert load_production(MAC, 'TEST', 'pinned', tmp_path)['status'] != 'PASS'
     assert not runtime.sony_characterization_running()
 
 
@@ -375,3 +409,52 @@ def test_model_reference_available_without_rig_or_connection(tmp_path):
     assert candidate['reference_check']['status'] == 'RECHARACTERIZE_REQUIRED'
     with pytest.raises(ValueError):
         runtime.reserve_sony_characterization('sony:'+MAC, replace_existing=False)
+
+
+def test_timed_validation_cancellation_disarms_private_worker(tmp_path, monkeypatch):
+    from backend.camera_characterization import Cancelled
+    import backend.sony_characterization_job as mod
+    runtime, worker, job = setup_job(tmp_path)
+    events = []
+    worker.begin_sony_characterization_validation = lambda *a, **k: events.append('arm') or True
+    worker.end_sony_dry_run = lambda: events.append('disarm') or True
+    def cancel(*args, **kwargs):
+        assert kwargs['owned_worker'] is True and kwargs['timed'] is True
+        events.append('timed')
+        raise Cancelled('operator cancelled')
+    monkeypatch.setattr(mod, 'run_qualification', cancel)
+    with pytest.raises(Cancelled):
+        job._timed_validation(worker, 'operator', tmp_path, 1)
+    assert events == ['arm', 'timed', 'disarm']
+
+
+def test_missing_timed_capability_never_asks_to_capture(tmp_path):
+    runtime, worker, job = setup_job(tmp_path)
+    original = worker.sony_characterization_plan
+    def plan(mode):
+        value = original(mode)
+        value['capabilities']['DriveMode']['choices'] = [1]
+        return value
+    worker.sony_characterization_plan = plan
+    job.start('sony:'+MAC)
+    job._thread.join(5)
+    assert job.snapshot()['result']['error'] == 'TIMED_VALIDATION_CAPABILITIES_UNAVAILABLE'
+    assert not worker.entered.is_set()
+    assert job.snapshot()['question'] is None
+    assert not runtime.sony_characterization_running()
+
+
+def test_new_model_measurements_remain_reusable_if_timed_validation_fails(tmp_path):
+    from backend.sony_wifi_qualification import load_production
+    runtime, worker, job = setup_job(tmp_path)
+    worker.release.set()
+    def fail(*args):
+        raise SonyBridgeError('SONY_WIFI_TIMING_BUDGET_EXCEEDED')
+    job._timed_validation = fail
+    job.start('sony:'+MAC)
+    job.respond(wait_question(job), True)
+    job._thread.join(5)
+    assert job.snapshot()['result']['status'] == 'FAILED'
+    assert load_candidate(MAC, 'TEST', tmp_path)['model'] == 'TEST'
+    assert load_production(MAC, 'TEST', 'pinned', tmp_path)['status'] != 'PASS'
+    assert runtime.sony_characterization_candidates()[0]['reference_action'] == 'validate-reference'

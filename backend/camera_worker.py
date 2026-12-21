@@ -196,6 +196,12 @@ class CameraWorker:
     def clear_runtime_recovery_state(self):
         return self._call("clear_runtime_recovery_state")
 
+    def begin_sony_characterization_validation(self, focus_mode, directory):
+        return self._call("begin_sony_characterization_validation", focus_mode, directory)
+
+    def sony_characterization_timings(self):
+        return self._call("sony_characterization_timings")
+
     def begin_sony_production(self, focus_mode, directory):
         return self._call("begin_sony_production", focus_mode, directory)
 

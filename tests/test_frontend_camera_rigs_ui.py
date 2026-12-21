@@ -122,3 +122,8 @@ for(const [sync, expected] of [
   assert.equal(element.textContent, expected);
 }
 """], check=True, capture_output=True, text=True, timeout=10)
+
+
+def test_sony_camera_has_no_separate_production_status():
+    assert 'sony-camera-production' not in INDEX_HTML
+    assert "if (entry.operational) option.textContent += ' · Operational'" in INDEX_HTML

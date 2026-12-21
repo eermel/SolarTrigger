@@ -788,7 +788,8 @@ class RuntimeController:
             kwargs = payload.get("kwargs") or {}
             if not isinstance(args, list) or not isinstance(kwargs, dict):
                 raise ValueError("invalid camera worker arguments")
-            if method in {'test_photo_fast', 'sync_datetime', 'preflight'}:
+            if (method in {'test_photo_fast', 'sync_datetime', 'preflight'}
+                    or (method == 'probe_info' and self.camera_runtime.is_sony_wifi_rig(payload.get("rig_id")))):
                 return self.camera_runtime.run_portal_camera_mutation(lambda: getattr(worker, method)(*args, **kwargs))
             return getattr(worker, method)(*args, **kwargs)
 

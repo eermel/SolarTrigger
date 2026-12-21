@@ -1,6 +1,6 @@
 """Durable per-camera production admission; distinct from model characterization.
 
-Only the offline native timed qualification tool publishes this evidence.
+The runtime characterization and offline timed qualification share the same evidence checks.
 The reference and its physical-device validation are independently recalculated
 on every load. No UI flag grants admission.
 """
@@ -110,6 +110,20 @@ def publish_production(mac, model, identity, binding, report, *,
     mac = normalize_mac(mac)
     if dry_run_confirmed is not True or not identity:
         raise ValueError('Physical identity and operator dry-run confirmation required')
+    return _publish_admission(mac, model, identity, binding, report,
+                              directory=directory, operator_confirmed_full_dry_run=True)
+
+
+def publish_characterization_admission(mac, model, identity, binding, report, *, directory=DIRECTORY):
+    """Internal runtime publisher after integrated measured IPC validation, not a C1-C4 attestation."""
+    return _publish_admission(mac, model, identity, binding, report,
+                              directory=directory, validation_method='integrated_timed_ipc')
+
+
+def _publish_admission(mac, model, identity, binding, report, *, directory, **method):
+    mac = normalize_mac(mac)
+    if not identity:
+        raise ValueError('Physical identity required')
     _validate_report(report)
     if reference_binding(mac, model, directory) != binding:
         raise ValueError('Reference changed during qualification')
@@ -117,7 +131,7 @@ def publish_production(mac, model, identity, binding, report, *,
                   status='PASS', mac_address=mac, model=model, transport='wifi',
                   identity_digest=identity, **binding,
                   qualified_at_utc=datetime.now(timezone.utc).isoformat(),
-                  operator_confirmed_full_dry_run=True, timed_report=report)
+                  **method, timed_report=report)
     _atomic_json(qualification_path(mac, directory), record)
     return record
 
@@ -134,8 +148,10 @@ def load_production(mac, model, identity, directory=DIRECTORY):
             return {'status': 'INCOMPLETE'}
         if any(record.get(k) != v for k, v in dict(schema_version=1,
                 execution_contract=EXECUTION_CONTRACT, status='PASS', mac_address=mac,
-                model=model, transport='wifi', identity_digest=identity,
-                operator_confirmed_full_dry_run=True).items()):
+                model=model, transport='wifi', identity_digest=identity).items()):
+            return {'status': 'STALE'}
+        if not (record.get('operator_confirmed_full_dry_run') is True
+                or record.get('validation_method') == 'integrated_timed_ipc'):
             return {'status': 'STALE'}
         binding = reference_binding(mac, model, directory)
         if any(record.get(k) != v for k, v in binding.items()):

@@ -165,6 +165,21 @@ class SonyWorkerService:
         except (SonyRegistryError, OSError, AttributeError):
             return {"status": "INVALID"}
 
+    def begin_sony_characterization_validation(self, focus_mode, directory):
+        """Private characterization reservation, strict timed executor; no production lease."""
+        if self._qualification is not None or not self.read_info()["diagnostic_ready"]:
+            raise SonyBridgeError('CAMERA_NOT_READY')
+        from backend.sony_wifi_execution import SonyQualificationExecutor
+        from backend.sony_wifi_qualification import reference_binding
+        reference_binding(self.mac, self.model, directory)
+        self._qualification = SonyQualificationExecutor(
+            self.supervisor, self.mac, self.model, directory=directory,
+            focus_mode=focus_mode, clock=self._clock, log_fn=self._log, timed=True)
+        return True
+
+    def sony_characterization_timings(self):
+        return self._qualification_call('timing_evidence')
+
     def begin_sony_production(self, focus_mode, directory):
         """Internal Trigger lease only; verify evidence independently in owner."""
         self._qualification = None

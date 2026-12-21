@@ -342,9 +342,11 @@ def test_runtime_timestamp_survives_worker_busy(registry):
         runtime.shutdown()
 
 
-def test_autonomous_characterization_real_process_and_mock_bridge(registry, tmp_path):
+def test_autonomous_characterization_real_process_and_mock_bridge(registry, tmp_path, monkeypatch):
     from backend.sony_characterization_job import SonyCharacterizationJob
     from backend.sony_wifi_profile import load_candidate
+    monkeypatch.setenv('SOLARTRIGGER_MOCK_ECLIPSE_GRID', '1')
+    monkeypatch.setenv('TEST_SONY_PROFILES', str(tmp_path / 'profiles'))
     profile = register(registry, MACS[0])
     runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None,
                                   sony_registry_factory=lambda: registry,
@@ -358,13 +360,33 @@ def test_autonomous_characterization_real_process_and_mock_bridge(registry, tmp_
         job.start(locator)
         until(lambda: job.snapshot()['question'] is not None)
         job.respond(job.snapshot()['question']['id'], True)
-        until(lambda: not job.running, timeout=60)
-        assert job.snapshot()['result']['status'] == 'CANDIDATE', job.snapshot()
+        until(lambda: not job.running, timeout=150)
+        assert job.snapshot()['result']['status'] == 'OPERATIONAL', job.snapshot()
         candidate = load_candidate(MACS[0], profile['model'], tmp_path / 'profiles')
         assert len(candidate['observations']) >= 3
-        assert worker.read_info()['production_ready'] is False
-        assert worker.read_info()['sony']['session']['captures'] == sum(s.get('frames', 1) for s in candidate['observations'])
+        assert worker.read_info()['production_ready'] is True
+        assert worker.read_info()['sony']['session']['captures'] == job.snapshot()['result']['captures']
+        with pytest.raises(SonyBridgeError, match='PROFILE_REQUIRED'):
+            worker.init_settings()  # no lease leaked after the integrated job
         assert candidate['timing_contract']['supported_bracket_frames'] == [3, 5, 7, 9]
+        # A second physical camera of the same model can become operational
+        # without a RIG and without repeating the 171 model measurements.
+        from backend.sony_wifi_qualification import load_production
+        second = register(registry, MACS[1])
+        assert second['model'] == profile['model']
+        job.start('sony:' + MACS[1], validate_reference=True)
+        until(lambda: job.snapshot()['question'] is not None, timeout=20)
+        job.respond(job.snapshot()['question']['id'], True)
+        until(lambda: not job.running, timeout=120)
+        result = job.snapshot()['result']
+        assert result['status'] == 'OPERATIONAL', job.snapshot()
+        assert result['captures'] == 59 and result['model_captures'] == 0
+        assert load_candidate(MACS[1], second['model'], tmp_path / 'profiles') == candidate
+        assert load_production(MACS[1], second['model'], registry.qualification_identity(MACS[1]),
+                               tmp_path / 'profiles')['status'] == 'PASS'
+        assert worker.read_info()['production_ready'] is True
+        assert runtime.get_for_rig(2) is None
+        assert not runtime.sony_characterization_running()
     finally:
         job.shutdown()
         runtime.shutdown()
@@ -392,8 +414,9 @@ def test_autonomous_worker_optics_monitor_persists_reference(registry):
         runtime.shutdown()
 
 
-def test_unbound_registry_camera_uses_real_temporary_worker(registry, tmp_path):
+def test_unbound_registry_camera_uses_real_temporary_worker(registry, tmp_path, monkeypatch):
     from backend.sony_characterization_job import SonyCharacterizationJob
+    monkeypatch.setenv('SOLARTRIGGER_MOCK_ECLIPSE_GRID', '1')
     register(registry, MACS[0])
     runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None,
                                   sony_registry_factory=lambda: registry,

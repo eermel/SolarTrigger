@@ -1694,7 +1694,6 @@ function renderSonyCameraStatus(rigId, info, unavailableLabel = null) {
   text('.sony-camera-status', matching ? `${view.state}${view.error ? ' · ' + view.error : ''}${!fresh && last ? ' · stale' : ''}` : ((unavailableLabel || 'Status unavailable') + (last ? ' · stale' : '')));
   text('.sony-camera-ip', displayedView?.ip_address || 'Unknown');
   text('.sony-camera-power', displayedView?.power?.external_power || 'Unknown');
-  text('.sony-camera-production', fresh ? (info.production_ready ? 'Ready' : (info.production_block_reason === 'SONY_WIFI_QUALIFICATION_REQUIRED' ? 'Qualification required' : info.production_block_reason || 'Not qualified')) : 'Unknown');
   const observed = typeof displayedView?.observed_at_utc === 'string' ? Date.parse(displayedView.observed_at_utc) : NaN;
   const lastRead = column.querySelector('.cam-rig-last-read');
   if (lastRead) {
@@ -2658,7 +2657,8 @@ function renderCameraCharacterizationStatus(status) {
       option.disabled = entry.available === false;
       const label = entry.display_label || entry.model || option.value;
       option.textContent = entry.characterized ? label : `NEW · ${label}`;
-      if (entry.reference_check) option.textContent += ` · Reference: ${entry.reference_check.status}`;
+      if (entry.operational) option.textContent += ' · Operational';
+      else if (entry.reference_check) option.textContent += ' · Validation required';
       if (entry.state === 'CONNECT_ON_START') option.textContent += ' · Connect on start';
       else if (option.disabled && entry.state) {
         option.textContent += ` · ${entry.state}`;

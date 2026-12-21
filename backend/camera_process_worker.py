@@ -858,6 +858,16 @@ class ProcessCameraWorker:
                 _timeout_s=0.5,
             )
 
+    def begin_sony_characterization_validation(self, focus_mode, directory, *, generation):
+        with self._lock:
+            self._runtime_init_settings = None
+            return self._remote_call("begin_sony_characterization_validation", focus_mode, directory,
+                                     _expected_generation=generation)
+
+    def sony_characterization_timings(self, *, generation):
+        with self._lock:
+            return self._remote_call("sony_characterization_timings", _expected_generation=generation)
+
     def begin_sony_production(self, focus_mode, directory):
         with self._lock:
             self._runtime_init_settings = None

@@ -688,64 +688,63 @@ readback. This is informational only, is not persistent across worker
 restarts, and is not proof of GPS coordinates in EXIF or of current clock
 accuracy. The record is returned during explicit Camera actions.
 
-## Production admission — per physical Sony Wi-Fi camera
+## Operational admission — automatic in System / Camera Characterization
 
-This section supersedes earlier historical statements that all production
-and Emergency Totality leases are blocked. The candidate and the physical
-reference validation remain distinct from the final production admission.
-Only an explicit offline timed native qualification can publish admission,
-after the operator confirms a satisfactory complete autonomous C1–C4
-hardware dry-run (including recovery and independent card inspection).
-A pasted terminal report is not sufficient. Existing valid reference
-measurements and reference validation are reused; the final campaign needs
-17 RAW exposures, no new characterization.
+This section supersedes earlier historical statements about separate production
+qualification. A Sony Wi-Fi camera is selected by registration, independently
+of RIG assignment. In the **System** tab, choose **Characterize & Validate**
+for a new model or **Validate reference** for an existing shared model. The
+runtime owns a single exclusive reservation across all stages, asks for consent
+to the exact RAW count, and never needs to stop the portal or runtime.
 
-Stop portal and runtime (both idle, no characterization), then run as the
-runtime user, with the camera powered, connected and in the chosen physical
-focus mode:
+For an A7 V with the full supported grid:
 
-```bash
-sudo ~/solartrigger/venv/bin/python -u -m tools.sony_wifi_qualify YOUR_MAC \
-  --timed --publish-production --confirm-dry-run --yes
-```
+| Stage | New model | Existing reference |
+| --- | ---: | ---: |
+| Model timing measurements | 171 | 0 |
+| Independent physical check | 42 | 42 |
+| Strict timed IPC validation | 17 | 17 |
+| Total RAW | 230 | 59 |
 
-The operator flag is an attestation, not an automated proof of a historical
-full timeline. The timed campaign verifies the single/BRK3 transitions,
-BRK9 to 8 s, all 17 SDK callbacks/card-idle confirmations, release within
-500 ms and refusal of the too-short deadline. The report is published only
-after successful worker and IPC cleanup. A failed/interrupted publication
-attempt leaves an incomplete record, not a previous PASS.
+The physical check uses the existing sparse timing-law sample plan; the
+chronometric test is the same native single/BRK3/BRK9 (up to 8 s) sequence,
+500 ms release tolerance and too-short-deadline no-release test as the offline
+qualification. Current automatic admission requires those advertised modes
+and speeds; missing capabilities are reported before the capture confirmation.
+All frames must be confirmed by SDK callbacks and card idle. No physical
+shutter replay, automatic retries or IHM orchestration are introduced.
 
-The record lives in
+The private phase IPC test reuses the already reserved worker, not a second
+SDK connection, and disarms it before publishing admission. Cancellation
+is cooperative at atomic capture boundaries. A completely measured new model
+reference is retained for a later explicit physical validation if the latter
+fails; replacing an existing shared reference is staged until all tests pass.
+Failure or cancellation after authorizing a new attempt invalidates the target
+camera's previous admission. Other cameras continue to use an existing model
+until successfully replaced; a replacement invalidates proofs tied to its old
+digest. Standalone workers are stopped before publication.
+
+The durable record remains in
 `var/generated/camera_profiles/sony_wifi/production/<MAC-without-colons>.json`.
-It binds to the pinned physical registration (hashed fingerprint, not
-exported in public status), exact model reference digest, physical reference
-validation digest and execution contract version. Model sharing does not
-share production authorization. Re-characterizing or revalidating invalidates
-old admission; changing the physical registration fingerprint also invalidates
-it. Increment EXECUTION_CONTRACT when the verified execution/initialization
-contract changes. No manual edit to the file is a supported qualification.
+It binds to the pinned physical registration, exact model reference digest,
+physical reference validation digest and execution contract version. Model
+sharing does not share camera admission. Existing valid offline proofs remain
+compatible; the new integrated proof records its actual validation method
+without claiming a completed C1–C4 hardware dry-run. No manual edit to the
+record is a supported admission path.
 
-Restart the runtime and portal. A fresh Camera / Read Info shows Production:
-Ready only if the proof is current and the native session is READY.
-`sony.status` exposes the public `production_qualification` summary.
-Offline/recovering/ambiguous sessions are never ready even when the proof
-survives. Portal START preflight checks qualification and live ISO/aperture
-capabilities without capturing or arming a lease. Only the internal Trigger
-real/totality start path grants a scoped production lease; generic camera IPC
-and individual portal worker calls cannot grant it. Initialization rechecks
-the exact proof and verified reference settings. Production uses the same
-operational SET margin, deadline checks, verified skip, resume and no-replay
-policy tested in the autonomous dry-run. No new scheduler or native bridge
-is required. Lease revocation removes in-memory authorization; worker
-restart does not silently rearm. The normal Trigger recovery path must
-obtain a new valid production lease.
+The System selector reports **Operational** after all stages pass. The Camera
+tab no longer displays a separate Production row. The internal status and
+lease guards remain: disconnected, recovering and ambiguous sessions are not
+admitted, and real Trigger/Totality preflight rechecks proof and live capabilities.
+The diagnostic and private timed-validation methods cannot be armed through
+the generic portal worker RPC allowlist.
 
-Qualification is not a measurement of actual sensor exposure-start time or
-proof of Wi-Fi reliability in Egypt. Repeat the final normal system dry-run
-with the intended optics, media, power, and Wi-Fi range, and inspect RAW
-counts and phase boundaries before travel. No forced shutter replay and no
-manual deletion of the native pending marker are authorized.
+The explicit offline tool remains available for development regression tests;
+it is no longer a prerequisite to operating the camera. A normal full C1–C4
+dry-run with actual optics, card, power and Wi-Fi range remains recommended
+before the eclipse. The 17-RAW timing validation is not a measurement of
+physical sensor exposure start or a proof of radio reliability.
 
 Emergency Totality uses an explicit unscheduled intent. Its epoch timestamp is
 only IPC metadata, never a Sony release target. Native SET/readback and one-shot

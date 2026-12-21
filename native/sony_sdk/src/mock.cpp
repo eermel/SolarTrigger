@@ -12,6 +12,12 @@ class Mock final: public Camera {
  void stop_worker(){ {std::lock_guard<std::mutex> l(m);stop=true;}if(worker.joinable())worker.join(); }
 public:
  explicit Mock(Device dev):d(std::move(dev)){s.connected=true;s.generation=1;add("ExposureProgramMode",2,true,{1,2});add("WhiteBalance",1,true,{1,2});add("DriveMode",1,true,{1,0x4030a,0x4030b,0x4031c,0x4030c});add("FocusMode",1,true,{1,2});add("FileType",2,true,{1,2,3});add("StillImageStoreDestination",2,true,{1,2,3});add("ShutterType",2,true,{2,3});add("TimeShiftShooting",2,true,{1,2});add("RAW_FileCompressionType",1,true,{1,2,5});add("AFWithShutter",2,true,{1,2});add("PreAF",2,true,{1,2});add("IsoSensitivity",100,true,{100,200,400});add("ShutterSpeed",65536+125,true,{65536+4000,65536+2000,65536+1000,65536+500,65536+250,65536+125,65536+60,65536+30,65536+15,65536+4,655370});add("FNumber",560,true,{400,560,800});add("S1",1);add("S2",1);add("RecordingMedia",1);add("MediaSLOT1_WritingState",1);add("MediaSLOT1_ContentsInfoListUpdateTime",1);add("MediaSLOT1_RemainingNumber",5000);add("BatteryRemain",90);add("BatteryLevel",5);add("LongExposureNR",1,true,{1,2});add("BracketOrder",1,true,{1,2});
+ // Full eclipse range for integrated validation tests; no physical exposure delay.
+ if(std::getenv("SOLARTRIGGER_MOCK_ECLIPSE_GRID")){
+   auto& speeds=p.at("ShutterSpeed").choices;
+   for(U64 code:{65536+8000,65536+8,65536+2,65536+1,2*65536+1,4*65536+1,8*65536+1})
+     speeds.push_back(code);
+ }
  if(!std::getenv("SOLARTRIGGER_MOCK_NO_MEDIA_STATUS")){
    add("MediaSLOT1_Status",0);
    p.at("MediaSLOT1_Status").text=std::getenv("SOLARTRIGGER_MOCK_NO_CARD")?"absent":"present";

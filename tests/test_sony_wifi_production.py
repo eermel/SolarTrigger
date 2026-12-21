@@ -135,3 +135,20 @@ def test_worker_timing_log_projection():
     ])
     assert data['budgets'][0]['photo_budget_ms'] == 2157
     assert data['releases'][0]['release_error_ms'] == 46.818
+
+
+def test_integrated_admission_is_not_a_fabricated_full_dryrun_attestation(tmp_path):
+    from backend.sony_wifi_qualification import publish_characterization_admission
+    reference(tmp_path)
+    binding = reference_binding(A, MODEL, tmp_path)
+    value = publish_characterization_admission(A, MODEL, 'pinned', binding, report(), directory=tmp_path)
+    assert value['validation_method'] == 'integrated_timed_ipc'
+    assert 'operator_confirmed_full_dry_run' not in value
+    assert load_production(A, MODEL, 'pinned', tmp_path)['status'] == 'PASS'
+    assert load_production(B, MODEL, 'pinned', tmp_path)['status'] != 'PASS'
+    invalid = report()
+    invalid['timings']['releases'][0]['release_error_ms'] = 501
+    invalidate_production(A, tmp_path)
+    with pytest.raises(ValueError):
+        publish_characterization_admission(A, MODEL, 'pinned', binding, invalid, directory=tmp_path)
+    assert load_production(A, MODEL, 'pinned', tmp_path)['status'] == 'INCOMPLETE'

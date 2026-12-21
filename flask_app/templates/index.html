@@ -137,7 +137,7 @@
             <button class="btn" id="camera-reference-recharacterize" onclick="startCameraCharacterizationAction(true)" hidden>Re-characterize reference</button>
             <button class="btn" id="camera-characterization-cancel" onclick="cancelCameraQualification()" disabled>Cancel</button>
           </div>
-          <p style="font-size:12px">USB: A successful characterization automatically starts end-to-end validation. RAW files remain on the card. Sony Wi-Fi: select any registered camera, with or without a RIG. A shared model reference can be checked on each camera without repeating full characterization; production qualification remains separate.</p>
+          <p style="font-size:12px">USB: A successful characterization automatically starts end-to-end validation. RAW files remain on the card. Sony Wi-Fi: select any registered camera, with or without a RIG. An existing model reference is reused. Each physical camera is automatically validated, including timed captures, before it is operational.</p>
           <div id="camera-characterization-question" hidden>
             <p id="camera-characterization-prompt"></p>
             <button class="btn btn-primary" onclick="answerCameraCharacterization(true)">YES — PHOTOS TAKEN</button>
@@ -983,10 +983,6 @@
                 <span class="cam-rig-meta-label">Power source:</span>
                 <span class="cam-rig-meta-value sony-camera-power">—</span>
               </div>
-              <div class="cam-rig-meta-row sony-camera-meta" hidden>
-                <span class="cam-rig-meta-label">Production:</span>
-                <span class="cam-rig-meta-value sony-camera-production">—</span>
-              </div>
               <div class="cam-rig-meta-row">
                 <span class="cam-rig-meta-label">Last GPS time sync:</span>
                 <span class="cam-rig-meta-value cam-rig-time-sync">Not verified this session</span>
@@ -1049,10 +1045,6 @@
               <div class="cam-rig-meta-row sony-camera-meta" hidden>
                 <span class="cam-rig-meta-label">Power source:</span>
                 <span class="cam-rig-meta-value sony-camera-power">—</span>
-              </div>
-              <div class="cam-rig-meta-row sony-camera-meta" hidden>
-                <span class="cam-rig-meta-label">Production:</span>
-                <span class="cam-rig-meta-value sony-camera-production">—</span>
               </div>
               <div class="cam-rig-meta-row">
                 <span class="cam-rig-meta-label">Last GPS time sync:</span>
@@ -1117,10 +1109,6 @@
                 <span class="cam-rig-meta-label">Power source:</span>
                 <span class="cam-rig-meta-value sony-camera-power">—</span>
               </div>
-              <div class="cam-rig-meta-row sony-camera-meta" hidden>
-                <span class="cam-rig-meta-label">Production:</span>
-                <span class="cam-rig-meta-value sony-camera-production">—</span>
-              </div>
               <div class="cam-rig-meta-row">
                 <span class="cam-rig-meta-label">Last GPS time sync:</span>
                 <span class="cam-rig-meta-value cam-rig-time-sync">Not verified this session</span>
@@ -1183,10 +1171,6 @@
               <div class="cam-rig-meta-row sony-camera-meta" hidden>
                 <span class="cam-rig-meta-label">Power source:</span>
                 <span class="cam-rig-meta-value sony-camera-power">—</span>
-              </div>
-              <div class="cam-rig-meta-row sony-camera-meta" hidden>
-                <span class="cam-rig-meta-label">Production:</span>
-                <span class="cam-rig-meta-value sony-camera-production">—</span>
               </div>
               <div class="cam-rig-meta-row">
                 <span class="cam-rig-meta-label">Last GPS time sync:</span>
