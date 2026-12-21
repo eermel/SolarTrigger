@@ -44,7 +44,7 @@ def test_configuration_rigs_hide_inactive_exposure_opt_columns():
 
 def test_camera_hides_inactive_rigs():
     assert (
-        "cameraRigColumn.hidden = !triggerEnabled;"
+        "cameraRigColumn.hidden = !triggerEnabled || selectedCameraRigId !== defaultRig.rig_id;"
         in HTML
     )
 

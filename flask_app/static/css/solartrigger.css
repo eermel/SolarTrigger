@@ -1011,9 +1011,9 @@ header {
 }
 
 .cam-rig-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 8px 18px;
   font-family: var(--mono);
   font-size: 11px;
   margin-bottom: 12px;
@@ -1035,10 +1035,16 @@ header {
   overflow-wrap: anywhere;
 }
 
+.cam-rig-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
 .cam-rig-button {
-  height: calc(var(--btn-h) * 1.5);
-  min-height: calc(var(--btn-h) * 1.5);
-  padding: 0 10px;
+  height: auto;
+  min-height: var(--btn-h);
+  padding: 6px 10px;
   font-size: 11px;
 }
 
@@ -1258,9 +1264,35 @@ header {
 .sony-camera-meta[hidden] { display: none !important; }
 .cam-rig-battery { color: var(--text-dim); }
 .sony-camera-settings { border-top: 1px solid var(--border); padding-top: 10px; }
-.sony-camera-settings-list { display: flex; flex-direction: column; gap: 7px; }
-.sony-setting-row { min-width: 0; overflow-wrap: anywhere; }
-.sony-setting-row .cam-rig-meta-label { margin-bottom: 2px; }
+.sony-settings-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: left;
+}
+.sony-settings-table th, .sony-settings-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  vertical-align: middle;
+}
+.sony-settings-table thead th { color: var(--text-dim); font-size: 11px; }
+.sony-settings-table thead th:first-child { width: 30%; }
+.sony-settings-table thead th:last-child { width: 22%; }
+.sony-setting-row .cam-rig-meta-label { display: table-cell; margin: 0; }
+#page-3 { max-width: 1040px; }
+.camera-rig-selector { flex-wrap: wrap; }
+.camera-rig-selector .btn { flex: 1 1 105px; }
+.cam-rig-maintenance-result { grid-column: 1 / -1; }
+@media (max-width: 480px) {
+  .cam-rig-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sony-settings-table { font-size: 11px; }
+  .sony-settings-table th, .sony-settings-table td { padding: 6px 4px; }
+  .sony-settings-table thead th { font-size: 10px; }
+  .cam-rig-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .sony-setting-value { color: var(--blue); }
 .sony-setting-target { color: var(--orange); }
 .sony-setting-icon { margin-right: 5px; font-weight: 700; }

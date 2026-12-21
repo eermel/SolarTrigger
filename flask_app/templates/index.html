@@ -936,7 +936,13 @@
     <div class="page" id="page-3" data-device-section="camera">
 
       <section class="camera-rigs-section">
-        <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px">
+        <div class="controls-rig-selector camera-rig-selector" role="group" aria-label="Camera RIG">
+          <button class="btn btn-primary" type="button" id="camera-rig-1" aria-controls="cam-rig-column-1" aria-pressed="false" onclick="selectCameraRig(1)" disabled hidden>RIG 1</button>
+          <button class="btn btn-primary" type="button" id="camera-rig-2" aria-controls="cam-rig-column-2" aria-pressed="false" onclick="selectCameraRig(2)" disabled hidden>RIG 2</button>
+          <button class="btn btn-primary" type="button" id="camera-rig-3" aria-controls="cam-rig-column-3" aria-pressed="false" onclick="selectCameraRig(3)" disabled hidden>RIG 3</button>
+          <button class="btn btn-primary" type="button" id="camera-rig-4" aria-controls="cam-rig-column-4" aria-pressed="false" onclick="selectCameraRig(4)" disabled hidden>RIG 4</button>
+        </div>
+        <div class="camera-rig-panels">
           <div class="card cam-rig-column" id="cam-rig-column-1" data-rig-id="1">
             <div class="card-title cam-rig-title">RIG 1</div>
             <div class="cam-rig-meta">
@@ -996,24 +1002,26 @@
                 <span class="cam-rig-meta-label">Production:</span>
                 <span class="cam-rig-meta-value sony-camera-production">—</span>
               </div>
-              <div class="sony-camera-meta sony-camera-settings" hidden>
-                <div class="cam-rig-meta-label">Camera settings (eclipse defaults)</div>
-                <div class="sony-camera-settings-list">Not reported</div>
-              </div>
               <div class="cam-rig-meta-row">
                 <span class="cam-rig-meta-label">Last update:</span>
                 <span class="cam-rig-meta-value cam-rig-last-read">—</span>
               </div>
             </div>
-<div style="display:flex;flex-direction:column;gap:8px">
+            <div class="sony-camera-meta sony-camera-settings" hidden>
+              <table class="sony-settings-table" aria-label="Camera eclipse settings">
+                <thead><tr><th scope="col">Parameter</th><th scope="col">Current</th><th scope="col">Eclipse default</th><th scope="col">Status</th></tr></thead>
+                <tbody class="sony-camera-settings-list"><tr><td colspan="4">Not reported</td></tr></tbody>
+              </table>
+            </div>
+            <div class="cam-rig-actions">
               <button class="btn btn-primary btn-full cam-rig-button" type="button" onclick="readRigCameraInfo(1, this)">Read Info.</button>
               <button class="btn btn-secondary btn-full cam-rig-button" type="button" onclick="testRigCameraPhoto(1, this)">Photo test</button>
               <button class="btn btn-secondary btn-full cam-rig-button sony-camera-meta sony-apply-settings" hidden type="button" onclick="runRigCameraMaintenance(1, 'apply', this)">Apply Eclipse Settings</button>
-              <button class="btn btn-secondary btn-full cam-rig-button cam-rig-sync" type="button" onclick="runRigCameraMaintenance(1, 'sync', this)">Synchronize time &amp; GPS</button>
+              <button class="btn btn-secondary btn-full cam-rig-button cam-rig-sync" type="button" onclick="runRigCameraMaintenance(1, 'sync', this)">Synchronize time</button>
               <div class="cam-rig-maintenance-result" role="status" aria-live="polite"></div>
             </div>
           </div>
-          <div class="card cam-rig-column" id="cam-rig-column-2" data-rig-id="2">
+          <div class="card cam-rig-column" id="cam-rig-column-2" data-rig-id="2" hidden>
             <div class="card-title cam-rig-title">RIG 2</div>
             <div class="cam-rig-meta">
               <div class="cam-rig-meta-row">
@@ -1072,24 +1080,26 @@
                 <span class="cam-rig-meta-label">Production:</span>
                 <span class="cam-rig-meta-value sony-camera-production">—</span>
               </div>
-              <div class="sony-camera-meta sony-camera-settings" hidden>
-                <div class="cam-rig-meta-label">Camera settings (eclipse defaults)</div>
-                <div class="sony-camera-settings-list">Not reported</div>
-              </div>
               <div class="cam-rig-meta-row">
                 <span class="cam-rig-meta-label">Last update:</span>
                 <span class="cam-rig-meta-value cam-rig-last-read">—</span>
               </div>
             </div>
-<div style="display:flex;flex-direction:column;gap:8px">
+            <div class="sony-camera-meta sony-camera-settings" hidden>
+              <table class="sony-settings-table" aria-label="Camera eclipse settings">
+                <thead><tr><th scope="col">Parameter</th><th scope="col">Current</th><th scope="col">Eclipse default</th><th scope="col">Status</th></tr></thead>
+                <tbody class="sony-camera-settings-list"><tr><td colspan="4">Not reported</td></tr></tbody>
+              </table>
+            </div>
+            <div class="cam-rig-actions">
               <button class="btn btn-primary btn-full cam-rig-button" type="button" onclick="readRigCameraInfo(2, this)">Read Info.</button>
               <button class="btn btn-secondary btn-full cam-rig-button" type="button" onclick="testRigCameraPhoto(2, this)">Photo test</button>
               <button class="btn btn-secondary btn-full cam-rig-button sony-camera-meta sony-apply-settings" hidden type="button" onclick="runRigCameraMaintenance(2, 'apply', this)">Apply Eclipse Settings</button>
-              <button class="btn btn-secondary btn-full cam-rig-button cam-rig-sync" type="button" onclick="runRigCameraMaintenance(2, 'sync', this)">Synchronize time &amp; GPS</button>
+              <button class="btn btn-secondary btn-full cam-rig-button cam-rig-sync" type="button" onclick="runRigCameraMaintenance(2, 'sync', this)">Synchronize time</button>
               <div class="cam-rig-maintenance-result" role="status" aria-live="polite"></div>
             </div>
           </div>
-          <div class="card cam-rig-column" id="cam-rig-column-3" data-rig-id="3">
+          <div class="card cam-rig-column" id="cam-rig-column-3" data-rig-id="3" hidden>
             <div class="card-title cam-rig-title">RIG 3</div>
             <div class="cam-rig-meta">
               <div class="cam-rig-meta-row">
@@ -1148,24 +1158,26 @@
                 <span class="cam-rig-meta-label">Production:</span>
                 <span class="cam-rig-meta-value sony-camera-production">—</span>
               </div>
-              <div class="sony-camera-meta sony-camera-settings" hidden>
-                <div class="cam-rig-meta-label">Camera settings (eclipse defaults)</div>
-                <div class="sony-camera-settings-list">Not reported</div>
-              </div>
               <div class="cam-rig-meta-row">
                 <span class="cam-rig-meta-label">Last update:</span>
                 <span class="cam-rig-meta-value cam-rig-last-read">—</span>
               </div>
             </div>
-<div style="display:flex;flex-direction:column;gap:8px">
+            <div class="sony-camera-meta sony-camera-settings" hidden>
+              <table class="sony-settings-table" aria-label="Camera eclipse settings">
+                <thead><tr><th scope="col">Parameter</th><th scope="col">Current</th><th scope="col">Eclipse default</th><th scope="col">Status</th></tr></thead>
+                <tbody class="sony-camera-settings-list"><tr><td colspan="4">Not reported</td></tr></tbody>
+              </table>
+            </div>
+            <div class="cam-rig-actions">
               <button class="btn btn-primary btn-full cam-rig-button" type="button" onclick="readRigCameraInfo(3, this)">Read Info.</button>
               <button class="btn btn-secondary btn-full cam-rig-button" type="button" onclick="testRigCameraPhoto(3, this)">Photo test</button>
               <button class="btn btn-secondary btn-full cam-rig-button sony-camera-meta sony-apply-settings" hidden type="button" onclick="runRigCameraMaintenance(3, 'apply', this)">Apply Eclipse Settings</button>
-              <button class="btn btn-secondary btn-full cam-rig-button cam-rig-sync" type="button" onclick="runRigCameraMaintenance(3, 'sync', this)">Synchronize time &amp; GPS</button>
+              <button class="btn btn-secondary btn-full cam-rig-button cam-rig-sync" type="button" onclick="runRigCameraMaintenance(3, 'sync', this)">Synchronize time</button>
               <div class="cam-rig-maintenance-result" role="status" aria-live="polite"></div>
             </div>
           </div>
-          <div class="card cam-rig-column" id="cam-rig-column-4" data-rig-id="4">
+          <div class="card cam-rig-column" id="cam-rig-column-4" data-rig-id="4" hidden>
             <div class="card-title cam-rig-title">RIG 4</div>
             <div class="cam-rig-meta">
               <div class="cam-rig-meta-row">
@@ -1224,20 +1236,22 @@
                 <span class="cam-rig-meta-label">Production:</span>
                 <span class="cam-rig-meta-value sony-camera-production">—</span>
               </div>
-              <div class="sony-camera-meta sony-camera-settings" hidden>
-                <div class="cam-rig-meta-label">Camera settings (eclipse defaults)</div>
-                <div class="sony-camera-settings-list">Not reported</div>
-              </div>
               <div class="cam-rig-meta-row">
                 <span class="cam-rig-meta-label">Last update:</span>
                 <span class="cam-rig-meta-value cam-rig-last-read">—</span>
               </div>
             </div>
-<div style="display:flex;flex-direction:column;gap:8px">
+            <div class="sony-camera-meta sony-camera-settings" hidden>
+              <table class="sony-settings-table" aria-label="Camera eclipse settings">
+                <thead><tr><th scope="col">Parameter</th><th scope="col">Current</th><th scope="col">Eclipse default</th><th scope="col">Status</th></tr></thead>
+                <tbody class="sony-camera-settings-list"><tr><td colspan="4">Not reported</td></tr></tbody>
+              </table>
+            </div>
+            <div class="cam-rig-actions">
               <button class="btn btn-primary btn-full cam-rig-button" type="button" onclick="readRigCameraInfo(4, this)">Read Info.</button>
               <button class="btn btn-secondary btn-full cam-rig-button" type="button" onclick="testRigCameraPhoto(4, this)">Photo test</button>
               <button class="btn btn-secondary btn-full cam-rig-button sony-camera-meta sony-apply-settings" hidden type="button" onclick="runRigCameraMaintenance(4, 'apply', this)">Apply Eclipse Settings</button>
-              <button class="btn btn-secondary btn-full cam-rig-button cam-rig-sync" type="button" onclick="runRigCameraMaintenance(4, 'sync', this)">Synchronize time &amp; GPS</button>
+              <button class="btn btn-secondary btn-full cam-rig-button cam-rig-sync" type="button" onclick="runRigCameraMaintenance(4, 'sync', this)">Synchronize time</button>
               <div class="cam-rig-maintenance-result" role="status" aria-live="polite"></div>
             </div>
           </div>

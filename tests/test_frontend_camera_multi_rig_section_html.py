@@ -86,7 +86,7 @@ def test_camera_page_contains_four_complete_rig_columns():
             "Read Info.",
             "Photo test",
             "Apply Eclipse Settings",
-            "Synchronize time & GPS",
+            "Synchronize time",
         ]
         assert {
             "cam-rig-name",
@@ -94,6 +94,8 @@ def test_camera_page_contains_four_complete_rig_columns():
             "cam-rig-model",
             "cam-rig-battery",
             "cam-rig-last-read",
+            "sony-settings-table",
+            "cam-rig-actions",
         } <= column["classes"]
         text = " ".join(column["text"])
         assert f"RIG {rig_id}" in text
@@ -102,3 +104,16 @@ def test_camera_page_contains_four_complete_rig_columns():
         assert "Model:" in text
         assert "Battery:" in text
         assert "Last update:" in text
+
+
+def test_camera_page_has_rig_selector_and_table_headers():
+    page = INDEX.split('id="page-3"', 1)[1].split('<!-- /page-3', 1)[0]
+    for rig_id in range(1, 5):
+        assert f'id="camera-rig-{rig_id}"' in page
+        assert f'aria-controls="cam-rig-column-{rig_id}"' in page
+        assert f'onclick="selectCameraRig({rig_id})"' in page
+    assert page.count('scope="col">Parameter') == 4
+    assert page.count('scope="col">Current') == 4
+    assert page.count('scope="col">Eclipse default') == 4
+    assert page.count('scope="col">Status') == 4
+    assert 'grid-template-columns:repeat(4' not in page

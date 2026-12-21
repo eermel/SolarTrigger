@@ -516,6 +516,8 @@ let selectedRigId = 1;
 
 let selectedTriggerRigId = 1;
 
+let selectedCameraRigId = 1;
+
 
 function rigIsOperationallyActive(rig) {
   if (!rig) return false;
@@ -1505,8 +1507,19 @@ function renderSonyEclipseSettings(column, rows) {
   const list = column.querySelector('.sony-camera-settings-list');
   if (!list) return;
   list.replaceChildren();
-  if (!Array.isArray(rows)) {
-    list.textContent = 'Not reported / stale';
+  // These values are deliberately absent from the maintenance view: they
+  // vary during exposure execution, including the single/bracket drive mode.
+  const variableSettings = new Set(['IsoSensitivity', 'FNumber', 'ShutterSpeed', 'DriveMode']);
+  const settings = Array.isArray(rows)
+    ? rows.filter(setting => setting.status !== 'phase' && !variableSettings.has(setting.name))
+    : [];
+  if (!settings.length) {
+    const row = document.createElement('tr');
+    const cell = document.createElement('td');
+    cell.colSpan = 4;
+    cell.textContent = 'Not reported / stale';
+    row.append(cell);
+    list.append(row);
     return;
   }
   const icons = {
@@ -1514,33 +1527,35 @@ function renderSonyEclipseSettings(column, rows) {
     manual: ['⚠', 'Set manually on camera'],
     adjustable: ['⚠', 'Apply eclipse settings'],
     unknown: ['?', 'Not reported / cannot verify'],
-    phase: ['–', 'Configured by phase'],
   };
-  for (const setting of rows) {
-    const row = document.createElement('div');
+  for (const setting of settings) {
+    const row = document.createElement('tr');
     row.className = 'sony-setting-row';
-    const label = document.createElement('span');
+    const label = document.createElement('th');
+    label.scope = 'row';
     label.className = 'cam-rig-meta-label';
     label.textContent = setting.label;
-    const value = document.createElement('span');
+    const value = document.createElement('td');
     value.className = 'sony-setting-value';
     value.textContent = setting.actual;
-    const target = document.createElement('span');
+    const target = document.createElement('td');
     target.className = 'sony-setting-target';
-    target.textContent = ' (' + setting.target + ')';
+    target.textContent = setting.target;
+    const status = document.createElement('td');
     const mark = document.createElement('span');
     mark.className = 'sony-setting-icon sony-setting-' + (Object.hasOwn(icons, setting.status) ? setting.status : 'unknown');
     const icon = icons[setting.status] || icons.unknown;
     mark.textContent = icon[0];
     mark.title = icon[1];
     mark.setAttribute('aria-label', icon[1]);
-    row.append(label, mark, value, target);
+    status.append(mark);
     if (setting.status === 'manual') {
       const hint = document.createElement('span');
       hint.className = 'sony-setting-manual-hint';
       hint.textContent = 'Set manually on camera';
-      row.append(hint);
+      status.append(hint);
     }
+    row.append(label, value, target, status);
     list.append(row);
   }
 }
@@ -1597,7 +1612,7 @@ function renderSonyCameraStatus(rigId, info) {
   const sync = column.querySelector('.cam-rig-sync');
   if (apply) apply.disabled = !ready || column.dataset.maintenancePending === 'true';
   if (sync) {
-    sync.textContent = sony ? 'Synchronize time & GPS' : 'Synchronize camera time';
+    sync.textContent = 'Synchronize time';
     sync.disabled = (sony && !ready) || column.dataset.maintenancePending === 'true';
   }
   if (sony) renderSonyEclipseSettings(column, matching && !view.information_stale ? info.eclipse_settings : null);
@@ -1609,7 +1624,7 @@ function renderSonyCameraStatus(rigId, info) {
   text('.sony-camera-status', matching ? `${view.state}${view.error ? ' · ' + view.error : ''}` : 'Status unavailable');
   text('.sony-camera-ip', matching ? view.ip_address || 'Unknown' : 'Unknown');
   text('.sony-camera-power', matching ? view.power?.external_power || 'Unknown' : 'Unknown');
-  text('.sony-camera-production', matching ? (info.production_ready ? 'Ready' : info.production_block_reason || 'Not qualified') : 'Unknown');
+  text('.sony-camera-production', matching ? (info.production_ready ? 'Ready' : (info.production_block_reason === 'SONY_WIFI_QUALIFICATION_REQUIRED' ? 'Qualification required' : info.production_block_reason || 'Not qualified')) : 'Unknown');
   const observed = matching && typeof view.observed_at_utc === 'string' ? Date.parse(view.observed_at_utc) : NaN;
   const lastRead = column.querySelector('.cam-rig-last-read');
   if (lastRead) {
@@ -2093,6 +2108,38 @@ async function selectRigDevice(rigId, category, select) {
   }
 }
 
+function renderCameraRigSelection() {
+  const availableRigs = rigDevicesState.rigs.filter(rigIsOperationallyActive);
+  if (!availableRigs.some(rig => Number(rig.rig_id) === selectedCameraRigId)) {
+    selectedCameraRigId = firstOperationalRigId();
+  }
+  for (const defaultRig of DEFAULT_RIGS) {
+    const rigId = defaultRig.rig_id;
+    const rig = availableRigs.find(candidate => Number(candidate.rig_id) === rigId);
+    const available = Boolean(rig);
+    const selected = available && selectedCameraRigId === rigId;
+    const button = document.getElementById(`camera-rig-${rigId}`);
+    const panel = document.getElementById(`cam-rig-column-${rigId}`);
+    if (button) {
+      button.hidden = !available;
+      button.disabled = !available;
+      const defaultName = `RIG ${rigId}`;
+      const name = typeof rig?.name === 'string' ? rig.name.trim() : '';
+      button.textContent = name && name !== defaultName ? `${defaultName} — ${name}` : defaultName;
+      button.classList.toggle('active', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    }
+    if (panel) panel.hidden = !selected;
+  }
+}
+
+function selectCameraRig(rigId) {
+  const numericRigId = Number(rigId);
+  if (!rigDevicesState.rigs.some(rig => Number(rig.rig_id) === numericRigId && rigIsOperationallyActive(rig))) return;
+  selectedCameraRigId = numericRigId;
+  renderCameraRigSelection();
+}
+
 function updateRigs(rigs) {
   const updatedRigs = Array.isArray(rigs) ? rigs : DEFAULT_RIGS;
   const cachedById = new Map(rigDevicesState.rigs.map(rig => [Number(rig.rig_id), rig]));
@@ -2142,7 +2189,7 @@ function updateRigs(rigs) {
        * Camera is an operational screen:
        * inactive RIGs must not be displayed.
        */
-      cameraRigColumn.hidden = !triggerEnabled;
+      cameraRigColumn.hidden = !triggerEnabled || selectedCameraRigId !== defaultRig.rig_id;
 
       const defaultName = `RIG ${defaultRig.rig_id}`;
 
@@ -2170,6 +2217,7 @@ function updateRigs(rigs) {
     }
     if (toggle) toggle.checked = rig.enabled === true;
   });
+  renderCameraRigSelection();
   renderControlsRigSelection();
   renderTriggerRigSelection();
 }

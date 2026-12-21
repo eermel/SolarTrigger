@@ -199,11 +199,17 @@ const list=element();
 const column={querySelector:()=>list};
 const document={createElement:()=>element()};
 ''' + source + r'''
-renderSonyEclipseSettings(column,[{label:'Exposure mode',actual:'SDK value 2',target:'M (manual)',status:'manual'}]);
+renderSonyEclipseSettings(column,[
+  {name:'ExposureProgramMode',label:'Exposure mode',actual:'SDK value 2',target:'M (manual)',status:'manual'},
+  ...['IsoSensitivity','FNumber','ShutterSpeed','DriveMode'].map(name=>({name,label:name,actual:'1',target:'1',status:'compliant'})),
+  {name:'FuturePhaseSetting',label:'Future phase setting',actual:'1',target:'Per phase',status:'phase'}
+]);
 assert.equal(list.children.length,1);
-assert.deepEqual(list.children[0].children.map(x=>x.textContent),['Exposure mode','⚠','SDK value 2',' (M (manual))','Set manually on camera']);
+assert.deepEqual(list.children[0].children.slice(0,3).map(x=>x.textContent),['Exposure mode','SDK value 2','M (manual)']);
+assert.deepEqual(list.children[0].children[3].children.map(x=>x.textContent),['⚠','Set manually on camera']);
 renderSonyEclipseSettings(column,null);
-assert.equal(list.children.length,0);
-assert.equal(list.textContent,'Not reported / stale');
+assert.equal(list.children.length,1);
+assert.equal(list.children[0].children[0].textContent,'Not reported / stale');
+assert.equal(list.children[0].children[0].colSpan,4);
 '''
     subprocess.run([node, '-e', script], check=True, capture_output=True, text=True, timeout=10)
