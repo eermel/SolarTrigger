@@ -155,7 +155,7 @@ def test_status_uses_runtime_timestamp_and_never_stale_other_camera():
     node = shutil.which('node')
     if not node:
         pytest.skip('Node.js unavailable')
-    source = 'function renderSonyCameraStatus' + JS.split('function renderSonyCameraStatus', 1)[1].split('async function pollSonyCameraStatus', 1)[0]
+    source = 'function renderSonyCameraStatus' + JS.split('function renderSonyCameraStatus', 1)[1].split('async function refreshSonyDeviceStatus', 1)[0]
     script = r'''
 const assert = require('node:assert/strict');
 const fields = {};

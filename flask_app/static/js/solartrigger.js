@@ -1243,8 +1243,6 @@ function renderRigDevices(payload, inventoryOverride) {
     });
   });
   updateRigs(rigs);
-  rigs.forEach(rig => renderSonyCameraStatus(rig.rig_id, null));
-  pollSonyCameraStatus();
   // Device bindings are loaded asynchronously after the Controls widgets have
   // already initialized.  Notify them now so they resolve the newly persisted
   // RIG binding and fetch the RIG-specific status endpoint immediately.
@@ -1274,7 +1272,7 @@ async function loadRigDevices(inventoryOverride) {
 let sonyDiscovered = [];
 let sonySelectedMac = null;
 let sonyRegistrationBusy = false;
-let sonyStatusPollBusy = false;
+let sonyDeviceRefreshBusy = false;
 const rigOpticsPending = new Set();
 const rigFocusPending = new Set();
 
@@ -1567,7 +1565,8 @@ function renderSonyEclipseSettings(column, rows, stale = false) {
 
 async function runRigCameraMaintenance(rigId, action, button) {
   const column = document.getElementById(`cam-rig-column-${rigId}`);
-  if (!column || column.dataset.maintenancePending === 'true') return;
+  if (!column || button?.disabled || column.dataset.maintenancePending === 'true' ||
+      column.dataset.readPending === 'true' || column.querySelector('[onclick^="testRigCameraPhoto"]')?.dataset.photoPending === 'true') return;
   const message = column.querySelector('.cam-rig-maintenance-result');
   column.dataset.maintenancePending = 'true';
   const controls = [...column.querySelectorAll('button.cam-rig-button')];
@@ -1588,12 +1587,15 @@ async function runRigCameraMaintenance(rigId, action, button) {
     // Leave Sony diagnostic/mutation buttons disabled until fresh telemetry.
     const sony = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera?.backend === 'sony_sdk';
     controls.forEach(b => { if (!sony || b.matches('[onclick^="readRigCameraInfo"]')) b.disabled = false; });
-    await readRigCameraInfo(rigId, column.querySelector('[onclick^="readRigCameraInfo"]'));
-    await pollSonyCameraStatus();
+    if (sony) {
+      renderSonyCameraStatus(rigId, null, 'Read Info required');
+    } else {
+      await readRigCameraInfo(rigId, column.querySelector('[onclick^="readRigCameraInfo"]'));
+    }
   }
 }
 
-function renderSonyCameraStatus(rigId, info) {
+function renderSonyCameraStatus(rigId, info, unavailableLabel = null) {
   const column = document.getElementById(`cam-rig-column-${rigId}`);
   if (!column) return;
   const rig = rigDevicesState.rigs.find(candidate => Number(candidate.rig_id) === Number(rigId));
@@ -1652,7 +1654,7 @@ function renderSonyCameraStatus(rigId, info) {
     const element = column.querySelector(selector);
     if (element) element.textContent = value;
   };
-  text('.sony-camera-status', matching ? `${view.state}${view.error ? ' · ' + view.error : ''}${!fresh && last ? ' · stale' : ''}` : (last ? 'Status unavailable · stale' : 'Status unavailable'));
+  text('.sony-camera-status', matching ? `${view.state}${view.error ? ' · ' + view.error : ''}${!fresh && last ? ' · stale' : ''}` : ((unavailableLabel || 'Status unavailable') + (last ? ' · stale' : '')));
   text('.sony-camera-ip', displayedView?.ip_address || 'Unknown');
   text('.sony-camera-power', displayedView?.power?.external_power || 'Unknown');
   text('.sony-camera-production', fresh ? (info.production_ready ? 'Ready' : (info.production_block_reason === 'SONY_WIFI_QUALIFICATION_REQUIRED' ? 'Qualification required' : info.production_block_reason || 'Not qualified')) : 'Unknown');
@@ -1757,7 +1759,7 @@ async function persistRigFocalMode(rigId, select) {
   } finally {
     select.disabled = false;
     rigOpticsPending.delete(Number(rigId));
-    pollSonyCameraStatus();
+    refreshSonyDeviceStatus();
   }
 }
 
@@ -1776,27 +1778,27 @@ function renderRigFocusStatus(rig, item) {
   option.textContent = available ? 'Lens autofocus' : 'Lens autofocus — unavailable';
 }
 
-async function pollSonyCameraStatus() {
-  if (sonyStatusPollBusy || ![0, 6].includes(state.currentPage)) return;
+// Operator-triggered device inventory/optics refresh. This is intentionally
+// separate from Camera Read Info and is never called by a timer or navigation.
+async function refreshSonyDeviceStatus() {
+  if (sonyDeviceRefreshBusy) return;
   if (!rigDevicesState.rigs.some(rig => rig.devices?.camera?.backend === 'sony_sdk')) return;
-  sonyStatusPollBusy = true;
+  sonyDeviceRefreshBusy = true;
   try {
     const response = await sonyRequest('status');
     const statuses = new Map((response.cameras || []).map(item => [Number(item.rig_id), item]));
     for (const rig of rigDevicesState.rigs) {
       const item = statuses.get(Number(rig.rig_id));
-      renderSonyCameraStatus(rig.rig_id, item?.info);
       renderRigOpticsStatus(rig, item);
       renderRigFocusStatus(rig, item);
     }
   } catch (_error) {
     for (const rig of rigDevicesState.rigs) {
-      renderSonyCameraStatus(rig.rig_id, null);
       renderRigOpticsStatus(rig, null);
       renderRigFocusStatus(rig, null);
     }
   } finally {
-    sonyStatusPollBusy = false;
+    sonyDeviceRefreshBusy = false;
   }
 }
 
@@ -1908,8 +1910,16 @@ function renderRigCameraStorage(column, storageInfo) {
 
 async function readRigCameraInfo(rigId, button) {
   const column = document.getElementById(`cam-rig-column-${rigId}`);
-  if (!column) return;
+  if (!column || column.dataset.readPending === 'true' || column.dataset.maintenancePending === 'true' ||
+      column.querySelector('[onclick^="testRigCameraPhoto"]')?.dataset.photoPending === 'true') return;
 
+  const binding = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera;
+  const sony = binding?.backend === 'sony_sdk';
+  let sonyInfo = null;
+  column.dataset.readPending = 'true';
+  if (sony) {
+    column.querySelectorAll('button.cam-rig-button').forEach(control => { control.disabled = true; });
+  }
   const lastRead = column.querySelector('.cam-rig-last-read');
 
   if (button) button.disabled = true;
@@ -1933,6 +1943,13 @@ async function readRigCameraInfo(rigId, button) {
       throw new Error(data.error || `HTTP error ${response.status}`);
     }
 
+    if (sony) {
+      const currentBinding = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera;
+      if (currentBinding?.backend !== 'sony_sdk' || currentBinding.mac_address !== binding.mac_address ||
+          data.sony?.mac_address !== binding.mac_address) throw new Error('Camera binding changed or response identity mismatch');
+      sonyInfo = data;
+    }
+
     const vendor = column.querySelector('.cam-rig-vendor');
     if (vendor) {
       const vendorValue =
@@ -1950,7 +1967,6 @@ async function readRigCameraInfo(rigId, button) {
     const battery = column.querySelector('.cam-rig-battery');
     renderRigCameraBattery(battery, data.battery);
     renderRigCameraStorage(column, data.storage_info);
-    if (data.sony) renderSonyCameraStatus(rigId, data);
 
     if (lastRead && !data.sony) {
       lastRead.textContent = data.observed_at_utc || '—';
@@ -1960,6 +1976,8 @@ async function readRigCameraInfo(rigId, button) {
   } catch (error) {
     flash(`RIG ${rigId} camera: ${error.message}`, 'red');
   } finally {
+    delete column.dataset.readPending;
+    if (sony) renderSonyCameraStatus(rigId, sonyInfo);
     if (button) button.disabled = false;
   }
 }
@@ -1967,12 +1985,15 @@ async function readRigCameraInfo(rigId, button) {
 
 async function testRigCameraPhoto(rigId, button) {
   const column = document.getElementById(`cam-rig-column-${rigId}`);
-  if (!column) return;
+  if (!column || column.dataset.readPending === 'true' || column.dataset.maintenancePending === 'true') return;
 
   if (button) {
     if (button.disabled || button.dataset.photoPending === 'true') return;
     button.dataset.photoPending = 'true';
     button.disabled = true;
+    if (button.dataset.sonyDiagnostic === 'true') {
+      column.querySelectorAll('button.cam-rig-button').forEach(control => { control.disabled = true; });
+    }
   }
 
   try {
@@ -2003,7 +2024,11 @@ async function testRigCameraPhoto(rigId, button) {
     if (button) {
       delete button.dataset.photoPending;
       button.disabled = button.dataset.sonyDiagnostic === 'true';
-      if (button.disabled) pollSonyCameraStatus();
+      if (button.disabled) {
+        renderSonyCameraStatus(rigId, null, 'Read Info required');
+        const read = column.querySelector('[onclick^="readRigCameraInfo"]');
+        if (read) read.disabled = false;
+      }
     }
   }
 }
@@ -2097,7 +2122,7 @@ async function persistRigFocalLength(rigId, input) {
   } finally {
     input.disabled = false;
     rigOpticsPending.delete(Number(rigId));
-    pollSonyCameraStatus();
+    refreshSonyDeviceStatus();
   }
 }
 
@@ -2127,7 +2152,7 @@ async function selectRigDevice(rigId, category, select) {
     await loadRigDevices();
   } finally {
     rigFocusPending.delete(Number(rigId));
-    pollSonyCameraStatus();
+    refreshSonyDeviceStatus();
   }
 }
 
@@ -2223,9 +2248,10 @@ function updateRigs(rigs) {
       if (nameElement) nameElement.textContent = rigName;
 
       const camera = rig.devices && rig.devices.camera;
-      if (cameraRigColumn.sonyLastObservation && (camera?.backend !== 'sony_sdk' ||
-          cameraRigColumn.sonyLastObservation.mac !== camera.mac_address)) {
-        renderSonyCameraStatus(defaultRig.rig_id, null);
+      const cameraMac = camera?.backend === 'sony_sdk' ? camera.mac_address : null;
+      if (cameraRigColumn.sonyBindingMac !== cameraMac) {
+        cameraRigColumn.sonyBindingMac = cameraMac;
+        renderSonyCameraStatus(defaultRig.rig_id, null, 'Read Info required');
       }
 
       const vendorElement = cameraRigColumn.querySelector('.cam-rig-vendor');
@@ -2381,6 +2407,7 @@ async function refreshRigDevices(silent = false, fullLegacyDetect = true) {
       throw new Error(inventory.error || `HTTP error ${inventoryResponse.status}`);
     }
     await loadRigDevices(inventory);
+    if (!silent) await refreshSonyDeviceStatus();
 
     if (fullLegacyDetect) {
       const devicesResponse = await fetch('/api/devices/detect', {method: 'POST'});
@@ -7246,7 +7273,6 @@ function showTab(n) {
   document.querySelectorAll('#pages > .page').forEach(p => p.classList.toggle('active', p.id === pageIds[n]));
   state.currentPage = n;
   if (n === 9) { loadSonyRegistered(); void pollCameraCharacterization(); }
-  if (n === 0 || n === 6) pollSonyCameraStatus();
   if (n === 3) {
     loadCameraConfigList();
     // Forcer ISO 100 par défaut (Chromium ignore selected sur éléments cachés)
@@ -7337,7 +7363,6 @@ setInterval(() => {
   const countdownCircumstances = state.triggerCircumstances || state.eclipse;
   if (countdownCircumstances) updateCountdowns(countdownCircumstances);
 }, 1000);
-setInterval(pollSonyCameraStatus, 5000);
 setInterval(() => { if (state.currentPage === 9) void pollCameraCharacterization(); }, 5000);
 // Camera toutes les 10s
 // Camera status is refreshed by Socket.IO status_update.  Keep the explicit
