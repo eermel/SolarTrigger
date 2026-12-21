@@ -569,3 +569,23 @@ available. Unplugging does not rewrite the saved source or invalidate an
 already acquired synchronization. The alias is checked on read-only status
 requests and included in USB hotplug polling. Legacy serial_nmea selections
 are displayed as GPS USB; the driver remains available to internal callers.
+
+#### USB GPS hot-plug system migration
+
+The GlobalSat USB receiver (067b:23a3) must register via Debian's
+`gpsdctl@ttyUSBn.service`, not merely request `gpsd.service`. The latter
+can already be running with an empty device list after a boot without GPS.
+Use an empty static `DEVICES` configuration to prevent the same receiver
+from being opened both through /dev/gps0 and its real tty. The udev alias
+remains the hardware-presence indicator for Devices. The packaged service
+binds to the tty lifetime and removes the receiver on unplug.
+
+Fresh installs apply this configuration automatically. On an existing Pi,
+with no Trigger sequence or GPS sync active, run
+`sudo bash install/install_gps_hotplug.sh` from the deployed checkout.
+The helper preserves the previous GPS config/rule in files ending in
+`.solartrigger-before-hotplug`, restarts registration once for a receiver
+already connected, and checks that gpsd lists the device (no fix required).
+No portal or camera service restart is needed. Verify by starting the Pi
+without GPS, plugging it in, syncing via Devices, unplugging and replugging,
+and syncing again. The operator may still prefer connecting GPS before boot.

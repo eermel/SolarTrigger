@@ -266,6 +266,7 @@ def build_fresh_install(
         "install/solartrigger-release-update",
         "install/solartrigger-system-update",
         "install/install_zwo_eaf_hid.sh",
+        "install/install_gps_hotplug.sh",
         "backend/runtime_daemon.py",
         "scripts/eclipse_trigger.py",
         "flask_app/app.py",

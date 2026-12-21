@@ -147,6 +147,7 @@ required=(
     "$SRC/data"
     "$SRC/install/install_standalone_runtime_service.sh"
     "$SRC/install/install_zwo_eaf_hid.sh"
+    "$SRC/install/install_gps_hotplug.sh"
     "$SRC/install/install_maintenance_helpers.sh"
     "$SRC/install/solartrigger-system-update"
     "$SRC/install/solartrigger-release-update"
@@ -317,6 +318,9 @@ rsync "${RSYNC_OPTS[@]}" \
     "$SRC/install/install_zwo_eaf_hid.sh" \
     "$DST_HOST:$DST/install/install_zwo_eaf_hid.sh"
 rsync "${RSYNC_OPTS[@]}" \
+    "$SRC/install/install_gps_hotplug.sh" \
+    "$DST_HOST:$DST/install/install_gps_hotplug.sh"
+rsync "${RSYNC_OPTS[@]}" \
     "$SRC/install/install_maintenance_helpers.sh" \
     "$DST_HOST:$DST/install/install_maintenance_helpers.sh"
 rsync "${RSYNC_OPTS[@]}" \
@@ -368,6 +372,9 @@ echo "System helpers are copied but NEVER executed automatically."
 echo
 echo "Existing Pi: install/repair the persistent ZWO EAF HID hot-plug rule with:"
 echo "  $ACTIVE_DST/install/install_zwo_eaf_hid.sh   # run explicitly as root"
+echo
+echo "Existing Pi: install/repair the USB GPS hot-plug rule with:"
+echo "  $ACTIVE_DST/install/install_gps_hotplug.sh   # run as root while idle"
 echo
 echo "Standalone runtime/INDI systemd migration is ONLY for installations that"
 echo "have not already been migrated; do not rerun it as a normal deploy step."

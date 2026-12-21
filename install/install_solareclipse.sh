@@ -1214,20 +1214,6 @@ sleep 2 && systemctl reload nginx && success "Nginx reloaded → portal active."
 # ════════════════════════════════════════════════════════════
 step "STEP 6 — Configure GPS (GlobalSat BU-353N5)"
 
-# Configuration gpsd — socket activation (démarré à la demande, pas au boot)
-cat > /etc/default/gpsd <<EOF
-START_DAEMON="true"
-GPSD_OPTIONS="-n"
-DEVICES="/dev/gps0"
-USBAUTO="true"
-GPSD_SOCKET="/var/run/gpsd.sock"
-EOF
-
-# gpsd reste socket-active et est aussi lance automatiquement par udev si le GPS est present.
-systemctl disable gpsd 2>/dev/null || true
-systemctl enable gpsd.socket 2>/dev/null || true
-systemctl start gpsd.socket || warning "gpsd.socket did not start."
-
 # Configuration chrony — anti-doublon
 grep -q "refclock SHM 0" /etc/chrony/chrony.conf || cat >> /etc/chrony/chrony.conf <<EOF
 
@@ -1238,17 +1224,8 @@ EOF
 systemctl restart chronyd || warning "chronyd did not restart."
 systemctl enable chronyd 2>/dev/null || true
 
-# Règle udev BU-353N5 — VID:067b PID:23a3 (Prolific PL2303)
-# Crée /dev/gps0 au branchement, utilisé par gps_sync.py
-cat > /etc/udev/rules.d/99-gps-bu353n5.rules <<'EOF'
-# GPS SolarEclipse identifie sur ce Raspberry Pi (Prolific/ATEN 067b:23a3)
-ACTION=="add", SUBSYSTEM=="tty", ATTRS{idVendor}=="067b", ATTRS{idProduct}=="23a3", \
-    SYMLINK+="gps0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gpsd.service"
-EOF
-udevadm control --reload-rules
-# Rejoue les evenements tty : si le GPS est deja present au boot/installation,
-# /dev/gps0 est cree et gpsd.service est demande immediatement.
-udevadm trigger --subsystem-match=tty 2>/dev/null || true
+# System-owned GPS hot-plug; also usable as a standalone migration helper.
+bash "$SCRIPT_DIR/install_gps_hotplug.sh"
 
 success "GPS (gpsd socket + chrony + udev) configured."
 info "GPS time sync → web portal GPS tab, or: sudo $VENV_DIR/bin/python3 $SCRIPTS_DIR/gps_sync.py"
