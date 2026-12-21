@@ -509,3 +509,35 @@ requires all five groups, deadline refusal and unchanged worker/session
 identity. A single campaign is not statistical qualification or a C1-C4
 run; production remains blocked. Absolute GPS/UTC alignment and actual
 sensor exposure timing require independent validation.
+
+### Autonomous C1–C4 dry-run (no production enablement)
+
+After the timed phase adapter qualification, test the actual autonomous Trigger
+using the registered physical camera and its PASS reference. The runtime alone
+arms a Sony executor for an explicit dry-run RIG lease, then removes that
+authorization on revocation. Real and Emergency Totality admission are still
+blocked. USB leases remain unchanged. The worker does not restore a Sony run
+after a process restart or automatically retry an uncertain release.
+
+On a tabletop, with GPS synchronized and no active Trigger, use the selected
+Photo Setup and Exposure Optimization filenames:
+
+```bash
+sudo ~/solartrigger/venv/bin/python -u -m tools.sony_wifi_dryrun \
+  --rig 1 --photo photo_default.json --exposure-opt YOUR_FILE.json --yes
+```
+
+The tool generates normal DEBUG circumstances and launches the common phase
+scheduler in dry-run mode (actual RAW captures, no mount motion). It does not
+replace the model reference or publish production qualification. The existing
+web DEBUG / real launch remains locked for Sony. The scheduler reserves the
+characterized SET lead plus 100 ms local dispatch reservation. For Sony
+continuous phases a future target is chosen after each group; for periodic
+phases unavailable slots are skipped to preserve cadence instead of being
+deliberately fired late. First native group release is checked against the
+target (500 ms maximum late), derived from the scheduler monotonic deadline
+so a pre-existing worker UTC anchor cannot shift PHOTO after GPS correction; following groups of the same logical capture
+carry the phase deadline, not the original target. The measured timestamp is
+the SDK release, not a sensor exposure-start measurement. Inspect confirmed
+RAW counts, all phase transitions, release error, and no release beyond the
+budgeted phase boundary before considering production admission.

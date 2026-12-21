@@ -41,6 +41,7 @@ class SonyWorkerService:
         self.supervisor = supervisor_factory(self.registry, self.mac)
         self.supervisor.start()
         self._qualification = None
+        self._clock, self._log = clock, log_fn
         if qualification:
             from backend.sony_wifi_execution import SonyQualificationExecutor
             from backend.sony_wifi_profile import DIRECTORY
@@ -134,6 +135,27 @@ class SonyWorkerService:
 
     def sony_characterization_sample(self, cell, identity):
         return self.supervisor.characterization_sample(cell, identity)
+
+    def begin_sony_dry_run(self, focus_mode, directory):
+        """Arm only an internally granted Trigger dry-run lease; no capture."""
+        from backend.sony_wifi_execution import SonyQualificationExecutor
+        from backend.sony_wifi_profile import load_candidate, load_reference_check
+        self._qualification = None
+        if not self.read_info()["diagnostic_ready"]:
+            raise SonyBridgeError("CAMERA_NOT_READY")
+        profile = load_candidate(self.mac, self.model, directory)
+        check = load_reference_check(profile, self.mac, directory, include_evidence=True)
+        if check.get("status") != "PASS" or not check.get("initialization_settings"):
+            raise SonyBridgeError("SONY_WIFI_REFERENCE_VALIDATION_REQUIRED")
+        self._qualification = SonyQualificationExecutor(
+            self.supervisor, self.mac, self.model, directory=directory,
+            focus_mode=focus_mode, clock=self._clock, log_fn=self._log,
+            timed=True, single_group_only=False)
+        return True
+
+    def end_sony_dry_run(self):
+        self._qualification = None
+        return True
 
     def _unqualified(self, *args, **kwargs):
         raise SonyBridgeError("SONY_WIFI_PROFILE_REQUIRED")

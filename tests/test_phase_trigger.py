@@ -249,3 +249,32 @@ def test_continuous_immediate_failure_retries_no_faster_than_one_second():
         totality.start,
         totality.start + timedelta(seconds=1),
     ]
+
+
+def test_sony_future_targets_reserve_set_and_keep_partial_grid():
+    schedule = build_phase_schedule(_timeline(), _photo())
+    current = schedule.tstart
+    captures = []
+
+    def now():
+        return current
+
+    def wait_until(value):
+        nonlocal current
+        current = max(current, value)
+
+    def capture(window, started, target):
+        nonlocal current
+        captures.append((started, target))
+        current = target + timedelta(seconds=2)
+        return True
+
+    PhaseRuntime(schedule, now=now, wait_until=wait_until,
+                 enter_phase=lambda _: None, reconcile_phase=lambda _: None,
+                 capture=lambda *_: None, capture_with_target=capture,
+                 capture_lead_s=lambda *_: 1.1, reserve_future_target=True,
+                 log_error=lambda msg: (_ for _ in ()).throw(AssertionError(msg)),
+                 stopped=lambda: len(captures) >= 3).run()
+    assert len(captures) == 3
+    assert all((target - started).total_seconds() >= 1.099 for started, target in captures)
+    assert all((b[1] - a[1]).total_seconds() == 60 for a, b in zip(captures, captures[1:]))

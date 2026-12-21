@@ -422,7 +422,7 @@ def _mock_qualification_main(*args):
                          timed_qualification=os.environ.get('TEST_SONY_TIMED') == '1')
 
 
-@pytest.mark.parametrize("timed", [False, True])
+@pytest.mark.parametrize("timed", [False, True, "dryrun"])
 def test_phase_adapter_through_ipc_and_native_mock(registry, tmp_path, monkeypatch, timed):
     from backend.sony_wifi_profile import (make_candidate, save_candidate, reference_check,
         validation_plan, bracket_views, shutter_code)
@@ -465,6 +465,43 @@ def test_phase_adapter_through_ipc_and_native_mock(registry, tmp_path, monkeypat
     clock = RuntimeClock()
     clock.configure()
     logs = []
+    if timed == "dryrun":
+        from datetime import timedelta, timezone
+        from contextlib import closing
+        from scripts.camera_ipc_client import CameraIpcClient
+        from scripts.fanout_camera_adapter import FanoutCameraAdapter
+        from services.camera_service import CaptureIntent
+        runtime = CameraWorkerRuntime(clock=clock, worker_factory=_worker_factory,
+                                      sony_registry_factory=lambda: registry,
+                                      sony_profile_directory=directory, log_fn=logs.append)
+        cfg = config([record])
+        try:
+            runtime.reconcile(cfg)
+            worker = runtime.get_for_rig(1)
+            until(lambda: ready(worker))
+            with pytest.raises(RuntimeError, match="SONY_WIFI_PROFILE_REQUIRED"):
+                runtime.open_ipc_session((1,))
+            lease = runtime.open_ipc_session((1,), sony_dry_run=True)
+            try:
+                client = CameraIpcClient(lease.socket_path, lease.session_id, clock=clock)
+                with closing(FanoutCameraAdapter(client)) as adapter:
+                    adapter.initialize(aperture="f/8", iso="100")
+                    target = (clock.now() + timedelta(seconds=3)).replace(tzinfo=timezone.utc)
+                    deadline = target + timedelta(seconds=30)
+                    prepared = adapter.prepare_capture(CaptureIntent(
+                        None, None, None, ["1/1000", "1/500", "1/250"], "partial",
+                        target, deadline, "truncate", origin="sony-dryrun"))
+                    assert adapter.trigger_prepared(prepared, deadline=deadline).frames == 3
+                assert worker.sony_status()["sony"]["session"]["captures"] == 3
+            finally:
+                runtime.close_ipc_session(lease.session_id)
+            with pytest.raises(SonyBridgeError, match="SONY_WIFI_PROFILE_REQUIRED"):
+                worker.init_settings()
+            with pytest.raises(RuntimeError, match="SONY_WIFI_PROFILE_REQUIRED"):
+                runtime.open_ipc_session((1,))
+        finally:
+            runtime.shutdown()
+        return
     worker = ProcessCameraWorker(1, clock=clock, call_timeout_s=150,
                                  process_target=_mock_qualification_main, log_fn=logs.append)
     worker.configure_camera(record)

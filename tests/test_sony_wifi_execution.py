@@ -115,3 +115,38 @@ def test_qualification_readiness_never_accepts_restarted_worker():
     with pytest.raises(QualificationError, match='WORKER_GENERATION_CHANGED'):
         _await_ready(worker, 1, log=lambda _: None)
     assert _await_ready(worker, 2, log=lambda _: None) is ready
+
+
+def test_operational_dryrun_multiple_native_groups_only_first_is_timed():
+    calls = []
+    def execute(group, identity, **kwargs):
+        calls.append(kwargs)
+        return dict(identity=identity, prepare_ms=10, photo_ms=20,
+                    release_error_ms=25, result={'command_ms': .02, 'first_ms': 100},
+                    over_budget=False)
+    executor = SonyQualificationExecutor(SimpleNamespace(execute_qualified_group=execute),
+                                         'mac', 'test', timed=True, single_group_only=False)
+    executor._active = (MODEL, capabilities(), {})
+    executor._iso, executor._aperture = 100, 0
+    prepared = executor.prepare_capture(intent(['1/250', '1/500']))
+    assert executor.trigger_prepared(prepared).frames == 2
+    assert calls[0]['timing_tolerance_ms'] == 500
+    assert calls[0]['target_monotonic'] is not None
+    assert 'timing_tolerance_ms' not in calls[1]
+    assert calls[1]['target_monotonic'] is None
+
+
+def test_photo_target_uses_scheduler_monotonic_anchor_not_persistent_worker_clock():
+    calls = []
+    def execute(group, identity, **kwargs):
+        calls.append(kwargs)
+        return None
+    clock = SimpleNamespace(remaining=lambda _: -1500)
+    executor = SonyQualificationExecutor(SimpleNamespace(execute_qualified_group=execute),
+                                         'mac', 'test', timed=True, clock=clock)
+    executor._active = (MODEL, capabilities(), {})
+    executor._iso, executor._aperture = 100, 0
+    request = intent(['1/500'])
+    prepared = executor.prepare_capture(request)
+    executor.trigger_prepared(prepared, deadline=request.deadline, monotonic_deadline=5000.0)
+    assert calls[0]['target_monotonic'] == 4960.0

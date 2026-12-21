@@ -187,6 +187,12 @@ def _camera_prepare_lead_s(rig_snapshot: dict) -> float:
     devices = rig_snapshot.get("devices")
     camera = devices.get("camera") if isinstance(devices, dict) else None
     backend = camera.get("backend") if isinstance(camera, dict) else None
+    if backend == "sony_sdk":
+        from backend.sony_wifi_profile import load_candidate, timing_model
+        from backend.sony_worker_binding import sony_binding_mac
+        model = timing_model(load_candidate(sony_binding_mac(camera), camera["model"]))
+        # A small local dispatch reservation is separate from the measured SET.
+        return max(model["prepare_lead_ms"], model["set_overhead_ms"]) / 1000.0 + 0.1
     if not isinstance(backend, str) or not backend.startswith("profile-"):
         return 0.0
 
@@ -754,6 +760,8 @@ def main() -> int:
     rig_snapshot = next((deepcopy(item) for item in rig_config.get("rigs", ())
                          if isinstance(item, dict) and item.get("rig_id") == rig_id),
                         {"rig_id": rig_id, "photo": {}})
+    from backend.sony_worker_binding import is_sony_sdk
+    sony_scheduled = not args.simulate and is_sony_sdk((rig_snapshot.get("devices") or {}).get("camera"))
     rig_snapshot.setdefault("photo", {}).update(rig_exposure.get("photo") or {})
     atmos_enabled = exposure_opt.get(
         "atmospheric_attenuation_enabled",
@@ -823,7 +831,8 @@ def main() -> int:
                         f"operation={exc.operation}: {exc.message}"
                     )
                     time.sleep(ping_delays_s[attempt - 1])
-            camera = FanoutCameraAdapter(client, log_fn=log)
+            camera = FanoutCameraAdapter(client, log_fn=log,
+                                         **({"initialize_timeout_s": 140.0} if sony_scheduled else {}))
 
         def phase_config(window: PhaseWindow) -> dict:
             if window.name == "totality_override":
@@ -862,7 +871,7 @@ def main() -> int:
 
         def initialize_phase(window: PhaseWindow) -> None:
             nonlocal camera_initialized
-            heartbeat.pulse("phase.setup.begin")
+            heartbeat.pulse("phase.setup.begin", **({"timeout_s": 150.0} if sony_scheduled else {}))
             config = phase_config(window)
             aperture = config.get("aperture", "f/8")
             iso = str(config.get("iso", "100"))
@@ -884,7 +893,7 @@ def main() -> int:
 
         def reconcile_phase(window: PhaseWindow) -> None:
             nonlocal camera_initialized
-            heartbeat.pulse("phase.setup.begin")
+            heartbeat.pulse("phase.setup.begin", **({"timeout_s": 150.0} if sony_scheduled else {}))
             config = phase_config(window)
             aperture = config.get("aperture", "f/8")
             iso = str(config.get("iso", "100"))
@@ -1087,6 +1096,8 @@ def main() -> int:
                         lambda _window, _target: camera_prepare_lead_s
                     ),
                     next_capture_log=log_next_capture,
+                    reserve_future_target=sony_scheduled,
+                    log_timing=log,
                 ).run()
                 heartbeat.pulse("runtime.end")
             except EmergencyTotalityRequested:

@@ -1257,8 +1257,12 @@ class TriggerService:
                 if self.camera_runtime is not None:
                     try:
                         self.camera_runtime.reconcile(config)
+                        sony_dry_run = (
+                            dry_run is True and mode == "dryrun" and not _recovery
+                            and getattr(self.camera_runtime, "is_sony_wifi_rig", lambda _: False)(rig_id)
+                        )
                         ipc_session = self.camera_runtime.open_ipc_session(
-                            (rig_id,)
+                            (rig_id,), **({"sony_dry_run": True} if sony_dry_run else {})
                         )
                     except Exception as exc:
                         self._starting_by_rig[rig_id] = False
@@ -2027,6 +2031,12 @@ class TriggerService:
 
         signal_error = None
         with self._lock:
+            if self.camera_runtime is not None and getattr(
+                self.camera_runtime, "is_sony_wifi_rig", lambda _: False
+            )(rig_id):
+                # An experimental dry-run lease must never turn into Emergency
+                # Totality, even if a photo process is already running.
+                return False
             proc = self._procs[rig_id]
             if proc is None or proc.poll() is not None:
                 return False

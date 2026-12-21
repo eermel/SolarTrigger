@@ -37,7 +37,7 @@ class CameraWorker:
         self._call_timeout_s = max(0.001, float(call_timeout_s))
         self._camera_entry: dict | None = None
         self._service_factory = service_factory or (
-            lambda: SonyWorkerService(self._camera_entry)
+            lambda: SonyWorkerService(self._camera_entry, clock=clock, log_fn=log_fn)
             if is_sony_sdk(self._camera_entry)
             else CameraService(log_fn=log_fn, clock=clock, camera_identity=self._camera_entry)
         )
@@ -174,6 +174,8 @@ class CameraWorker:
             kwargs,
             self._call_timeout_s,
         )
+        if method_name == "init_settings" and is_sony_sdk(self._camera_entry):
+            timeout_s = max(timeout_s, 125.0)
         return self._wait_future(
             future,
             method_name,
@@ -193,6 +195,12 @@ class CameraWorker:
 
     def clear_runtime_recovery_state(self):
         return self._call("clear_runtime_recovery_state")
+
+    def begin_sony_dry_run(self, focus_mode, directory):
+        return self._call("begin_sony_dry_run", focus_mode, directory)
+
+    def end_sony_dry_run(self):
+        return self._call("end_sony_dry_run")
 
     def init_settings(
         self,

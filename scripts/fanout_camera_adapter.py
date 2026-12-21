@@ -31,8 +31,10 @@ class FanoutCameraAdapter:
         atmos_intent_transformer: (
             Callable[[int, Any], tuple[Any, bool]] | None
         ) = None,
+        initialize_timeout_s: float | None = None,
     ) -> None:
         self._ipc = ipc_client
+        self._initialize_timeout_s = initialize_timeout_s
         self._log = log_fn
         self._atmos_enabled_by_rig = atmos_enabled_by_rig or {}
         self._atmos_intent_transformer = atmos_intent_transformer
@@ -59,6 +61,7 @@ class FanoutCameraAdapter:
             iso=iso,
             image_format=image_format,
             white_balance=white_balance,
+            **({"timeout_s": self._initialize_timeout_s} if self._initialize_timeout_s is not None else {}),
         )
         self._collect("initialize", futures)
 

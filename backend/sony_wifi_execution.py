@@ -2,6 +2,7 @@
 
 This module implements the existing CaptureIntent/PreparedCapture contract.
 It is not a new scheduler and does not grant a normal Trigger IPC lease.
+The autonomous runtime can arm it for an explicit supervised dry-run.
 """
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -166,11 +167,12 @@ class SonyQualificationExecutor:
     One immutable model reference and one supervised SDK session are pinned
     at initialization. No automatic replay, no fallback to USB.
     """
-    def __init__(self, supervisor, mac, model, *, directory=DIRECTORY, focus_mode='operator', clock=None, log_fn=print, timed=False):
+    def __init__(self, supervisor, mac, model, *, directory=DIRECTORY, focus_mode='operator', clock=None, log_fn=print, timed=False, single_group_only=True):
         self.supervisor, self.mac, self.model = supervisor, mac, model
         self.directory, self.focus_mode, self.clock = directory, focus_mode, clock
         self.log = log_fn
         self.timed = timed
+        self.single_group_only = single_group_only
         self._active = None
         self._prepared = None
         self._failed = False
@@ -222,7 +224,7 @@ class SonyQualificationExecutor:
             exposures_s=[v for g in groups for v in g.views_s],
             planned_count=sum(g.count for g in groups), plugin_name='sony_sdk',
             prepare_lead_s=groups[0].set_ms/1000, target_time=intent.target_time)
-        if self.timed and len(groups) != 1:
+        if self.timed and self.single_group_only and len(groups) != 1:
             raise SonyBridgeError('TIMED_QUALIFICATION_REQUIRES_ONE_NATIVE_GROUP')
         self._prepared = prepared
         return prepared
@@ -246,7 +248,22 @@ class SonyQualificationExecutor:
         self._prepared = None  # consume before every attempt
         if monotonic_deadline is None and deadline is not None:
             monotonic_deadline = time.monotonic() + self._remaining(deadline)
-        target = time.monotonic() + self._remaining(prepared.target_time) if prepared.target_time else None
+        target = None
+        if prepared.target_time is not None:
+            if deadline is not None and monotonic_deadline is not None:
+                # The scheduler's existing IPC deadline is already anchored in
+                # monotonic time. Derive PHOTO from that same anchor; the
+                # persistent camera worker may predate a GPS clock correction.
+                def utc_naive(value):
+                    return (value.astimezone(timezone.utc).replace(tzinfo=None)
+                            if value.tzinfo is not None else value)
+                target = monotonic_deadline - (
+                    utc_naive(deadline) - utc_naive(prepared.target_time)).total_seconds()
+            else:
+                target = time.monotonic() + self._remaining(prepared.target_time)
+        if self.timed and target is None:
+            self._failed = True
+            raise SonyBridgeError('MISSING_TIMING_TARGET')
         model, capabilities, identity = self._active
         frames = 0
         try:
@@ -255,7 +272,7 @@ class SonyQualificationExecutor:
                 outcome = self.supervisor.execute_qualified_group(
                     group, identity, target_monotonic=target if index == 0 else None,
                     deadline_monotonic=monotonic_deadline,
-                    **({"timing_tolerance_ms": 500} if self.timed else {}))
+                    **({"timing_tolerance_ms": 500} if self.timed and index == 0 else {}))
                 if outcome is None:
                     return CaptureResult(frames, prepared.planned_count, 'deadline')
                 identity = outcome['identity']
@@ -264,7 +281,7 @@ class SonyQualificationExecutor:
                 self.log(f"SONY_QUALIFICATION_GROUP frames={group.count} "
                          f"SET={outcome['prepare_ms']:.1f}/{group.set_ms}ms "
                          f"PHOTO={outcome['photo_ms']:.1f}/{group.photo_ms}ms")
-                if self.timed:
+                if self.timed and index == 0:
                     self.log(f"SONY_TIMING frames={group.count} "
                              f"release_error_ms={outcome['release_error_ms']:+.3f} "
                              f"sdk_call_ms={outcome['result']['command_ms']:.3f} "

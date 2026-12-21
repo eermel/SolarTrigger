@@ -229,6 +229,8 @@ class PhaseRuntime:
             [PhaseWindow, datetime, datetime], bool | None
         ] | None = None,
         next_capture_log: Callable[[PhaseWindow, datetime], None] | None = None,
+        reserve_future_target: bool = False,
+        log_timing: Callable[[str], None] = lambda _message: None,
     ) -> None:
         self.schedule = schedule
         self.now = now
@@ -242,11 +244,14 @@ class PhaseRuntime:
         self.override_phase = override_phase
         self.capture_lead_s = capture_lead_s or (lambda _window, _target: 0.0)
         self.next_capture_log = next_capture_log
+        self.reserve_future_target = reserve_future_target
+        self.log_timing = log_timing
 
     def run(self) -> None:
         active: PhaseWindow | None = None
         next_capture: datetime | None = None
         announced_next_capture: datetime | None = None
+        reserved_target = None
 
         while not self.stopped():
             current = self.now()
@@ -262,6 +267,7 @@ class PhaseRuntime:
                 active = window
                 next_capture = self._first_capture(window, current)
                 announced_next_capture = None
+                reserved_target = None
                 try:
                     self.enter_phase(window)
                 except Exception as exc:  # settings failure must not stop photos
@@ -271,6 +277,21 @@ class PhaseRuntime:
                     )
 
             assert next_capture is not None
+            if self.reserve_future_target and reserved_target != next_capture:
+                # The physical release is scheduled in the future, after SET.
+                # Preserve the periodic grid, skipping unavailable slots rather
+                # than deliberately firing late. Continuous phases have no grid.
+                current = self.now()
+                lead = max(0.0, float(self.capture_lead_s(window, next_capture)))
+                earliest = current + timedelta(seconds=lead)
+                if next_capture < earliest:
+                    if window.interval_s > 0:
+                        missed = ceil((earliest - next_capture).total_seconds() / window.interval_s)
+                        next_capture += timedelta(seconds=missed * window.interval_s)
+                        self.log_timing(f"SONY_SLOTS_SKIPPED phase={window.name} count={missed} next_target={next_capture.isoformat()}")
+                    else:
+                        next_capture = earliest
+                reserved_target = next_capture
             if next_capture >= window.end:
                 self.wait_until(window.end)
                 continue

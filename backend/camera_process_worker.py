@@ -858,6 +858,22 @@ class ProcessCameraWorker:
                 _timeout_s=0.5,
             )
 
+    def begin_sony_dry_run(self, focus_mode, directory):
+        with self._lock:
+            self._runtime_init_settings = None
+            return self._remote_call("begin_sony_dry_run", focus_mode, directory)
+
+    def end_sony_dry_run(self):
+        with self._lock:
+            self._runtime_init_settings = None
+            if self._process is None or not self._process.is_alive() or self._conn is None:
+                return True  # authorization died with the worker
+            try:
+                return self._remote_call("end_sony_dry_run", _expected_generation=self._generation)
+            except Exception:
+                self._kill_current_locked()
+                raise
+
     def init_settings(
         self,
         aperture=None,
@@ -877,11 +893,12 @@ class ProcessCameraWorker:
             previous = self._runtime_init_settings
             self._runtime_init_settings = None
             try:
-                result = self._remote_call("init_settings", **settings)
+                result = self._remote_call("init_settings", **settings, **(
+                    {"_timeout_s": 130.0} if is_sony_sdk(self._camera_entry) else {}))
             except Exception:
                 self._runtime_init_settings = previous
                 raise
-            self._runtime_init_settings = dict(settings)
+            self._runtime_init_settings = None if is_sony_sdk(self._camera_entry) else dict(settings)
             return result
 
     def apply_phase_settings(self, aperture=None, iso=None):
