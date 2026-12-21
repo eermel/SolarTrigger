@@ -214,3 +214,41 @@ def test_disabled_bound_rig_can_be_configured_before_enabling():
     a["enabled"] = False
     assert apply_observations({"rigs": [a]}, {2: (MAC2, lens(), 1)}, now=2) == [(2, None, 400)]
     assert a["enabled"] is False
+
+def test_explicit_sony_auto_selection_uses_fresh_read_and_manual_fallback():
+    from backend.lens_discovery import refresh_sony_optics
+    from backend.runtime_interlock import TriggerActiveError
+    a = rig(optics={"focal_length_mm": 430, "focal_length_mode": "manual",
+                    "focal_length_source": "manual"})
+    config = {"rigs": [a, rig(2, MAC2)]}
+    before_other = deepcopy(config["rigs"][1])
+    before_devices = deepcopy(a["devices"])
+    observations = [info(observed=lens(317000)),
+                    info(observed={"detected": False, "focal_length_mm": None}),
+                    info(stale=True)]
+    calls = []
+    worker = SimpleNamespace(probe_info=lambda: (calls.append("probe"), observations.pop(0))[1])
+    def read(rig_id, mac, callback, **kwargs):
+        assert rig_id == 1 and mac == MAC
+        return callback(worker)
+    runtime = SimpleNamespace(run_sony_optics_read=read,
+                              persist_optics_update=lambda c, persist: persist())
+    kwargs = dict(load_config=lambda: config, save_config=lambda c: calls.append("save"))
+    with pytest.raises(TriggerActiveError):
+        refresh_sony_optics(runtime, 1, MAC, trigger_busy=lambda: True, **kwargs)
+    assert calls == []
+    result = refresh_sony_optics(runtime, 1, MAC, trigger_busy=lambda: False, **kwargs)
+    assert result["optics"]["focal_length_mm"] == 317
+    assert a["optics"] == {"focal_length_mm": 317, "focal_length_mode": "auto",
+                           "focal_length_source": "auto"}
+    a["optics"].update(focal_length_mm=430, focal_length_mode="manual", focal_length_source="manual")
+    result = refresh_sony_optics(runtime, 1, MAC, trigger_busy=lambda: False, **kwargs)
+    assert result["optics"]["status"] == "unavailable"
+    assert result["optics"]["mode"] == "manual"
+    assert a["optics"]["focal_length_mm"] == 430
+    before = deepcopy(config)
+    with pytest.raises(RuntimeError, match="Lens information unavailable"):
+        refresh_sony_optics(runtime, 1, MAC, trigger_busy=lambda: False, **kwargs)
+    assert config == before
+    assert calls == ["probe", "save", "probe", "save", "probe"]
+    assert a["devices"] == before_devices and config["rigs"][1] == before_other

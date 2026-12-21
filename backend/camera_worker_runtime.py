@@ -483,7 +483,7 @@ class CameraWorkerRuntime:
                                            trigger_busy=trigger_busy)
 
     def sony_maintenance(self, rig_id, mac, action, *, gps, config_loader, trigger_busy):
-        from backend.sony_camera_maintenance import clock_reference
+        from backend.sony_camera_maintenance import clock_reference, decorate_info
         from backend.rig_config import focus_mode
         from backend.sony_sdk_client import SonyBridgeError, normalize_mac
         mac = normalize_mac(mac)
@@ -498,7 +498,10 @@ class CameraWorkerRuntime:
                 argument = clock_reference(gps())
             else:
                 raise ValueError('Invalid Sony maintenance action')
-            return worker.sony_maintenance(action, argument)
+            result = worker.sony_maintenance(action, argument)
+            if isinstance(result.get("camera_info"), dict):
+                result["camera_info"] = decorate_info(result["camera_info"], rig)
+            return result
         return self._sony_bound_diagnostic(rig_id, mac, perform, trigger_busy=trigger_busy)
 
     def _sony_bound_diagnostic(self, rig_id, mac, callback, *, trigger_busy):
@@ -530,6 +533,10 @@ class CameraWorkerRuntime:
             return callback(worker)
         finally:
             self._lock.release()
+
+    def run_sony_optics_read(self, rig_id, mac, callback, *, trigger_busy):
+        """One explicit SDK read and canonical optics update under owner admission."""
+        return self._sony_bound_diagnostic(rig_id, mac, callback, trigger_busy=trigger_busy)
 
     def run_usb_optics_read(self, callback):
         from backend.generic_worker import BusyDeviceError

@@ -549,9 +549,23 @@ def test_sony_maintenance_uses_runtime_owner_and_never_arms_production(registry)
             runtime.close_ipc_session(lease.session_id)
         with pytest.raises(SonyBridgeError, match='GPS_SYNC_REQUIRED'):
             runtime.sony_maintenance(1, MACS[0], 'sync', **{**opts, 'gps': lambda: {}})
-        assert runtime.sony_maintenance(1, MACS[0], 'apply', **opts)['status'] == 'success'
+        applied = runtime.sony_maintenance(1, MACS[0], 'apply', **opts)
+        assert applied['status'] == 'success'
+        observed = applied['camera_info']
+        assert observed['sony']['mac_address'] == MACS[0]
+        assert observed['sony']['information_stale'] is False
+        assert observed['diagnostic_ready'] is True
+        rows = {r['name']: r for r in observed['eclipse_settings']}
+        assert rows['ShutterType']['actual'] == 'Electronic'
+        assert rows['ShutterType']['status'] == 'compliant'
+        assert rows['FileType']['status'] == 'compliant'
         result = runtime.sony_maintenance(1, MACS[0], 'sync', **opts)
         assert result['datetime_synced'] and result['timezone_synced'] and not result['gps_synced']
+        sync = result['camera_info']['sony']['time_sync']
+        assert sync['status'] == 'verified' and sync['timezone_verified']
+        assert sync['at_utc']
+        assert worker.read_info()['sony']['time_sync'] == sync
+        assert runtime.sony_maintenance(1, MACS[0], 'apply', **opts)['camera_info']['sony']['time_sync'] == sync
         assert worker.read_info()['sony']['session']['captures'] == 0
         assert worker.read_info()['production_ready'] is False
     finally:

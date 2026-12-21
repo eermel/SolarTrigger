@@ -323,6 +323,8 @@ def test_camera_maintenance_targets_match_init_and_clock_no_capture(registry):
         result = owner.maintenance('sync', ref)
         assert result['datetime_synced'] and result['timezone_synced']
         assert result['gps_synced'] is False
+        assert result['observation']['time_sync']['status'] == 'verified'
+        assert owner.snapshot()['time_sync']['timezone_verified'] is True
         assert owner.snapshot()['session']['captures'] == 0
     finally:
         owner.stop()
@@ -339,6 +341,8 @@ def test_camera_maintenance_clock_ack_not_verified(registry, monkeypatch):
         result = owner.maintenance('sync', clock_reference(
             {'synced': True, 'timezone_name': 'UTC', 'utc_offset_minutes': 0}))
         assert result['clock_acknowledged'] is True
+        assert result['observation']['time_sync']['status'] == 'acknowledged'
+        assert not owner.snapshot()['time_sync']['timezone_verified']
         assert result['datetime_synced'] is False and result['timezone_synced'] is False
         assert owner.snapshot()['session']['captures'] == 0
     finally:

@@ -644,8 +644,8 @@ and syncing again. The operator may still prefer connecting GPS before boot.
 ### Camera tab — operator maintenance (no production enablement)
 
 Camera cards show current settings (blue), native eclipse initialization targets
-(orange), and backend-calculated compliance. Phase-dependent ISO, aperture
-and shutter are explicitly marked as such. Missing or stale SDK properties
+(orange), and backend-calculated compliance. Phase-dependent ISO, aperture, shutter and drive mode are omitted from
+the operator settings table. Missing or stale SDK properties
 are not assumed to be compliant. A read-only exposure-mode dial or focus
 mode mismatch requires the operator; no focus position or camera focus mode
 is changed by SolarTrigger. Apply Eclipse Settings uses the same exclusive
@@ -653,7 +653,7 @@ native initialization and readback as sequence startup, without capture.
 The runtime rejects maintenance during Trigger admission, camera IPC ownership
 or characterization and checks the registered physical MAC.
 
-Synchronize time & GPS uses the synchronized real runtime clock and its
+Synchronize time uses the synchronized real runtime clock and its
 IANA timezone, not the simulated eclipse circumstances. The standard UTC
 offset and daylight-saving flag are passed to Sony's advertised timezone
 API, with date/area/daylight readback. On a camera advertising only the older
@@ -666,3 +666,19 @@ been established. The result explicitly identifies this limitation.
 No change to the production qualification lock or automatic initialization
 timing. USB camera time synchronization continues through the existing
 per-RIG endpoint.
+
+Camera information is action-driven. Apply Eclipse Settings returns the verified
+SDK observation with compliance calculated by the runtime. Neither this action
+nor a successful photo test requires another automatic Read Info request.
+Selecting Auto focal length in Devices explicitly reads the bound Sony lens
+and persists the measured focal length in the canonical RIG optics field.
+A confirmed missing/unreported focal length falls back to manual entry; a
+failed or stale camera read preserves the previous configuration.
+
+Last GPS time sync reports the worker's most recent synchronization attempt
+with the synchronized host clock: verified readback, acknowledged but not
+verified, or unverified. It includes the UTC timestamp and whether the
+timezone was verified. USB cameras use their existing characterized clock
+readback. This is informational only, is not persistent across worker
+restarts, and is not proof of GPS coordinates in EXIF or of current clock
+accuracy. The record is returned during explicit Camera actions.

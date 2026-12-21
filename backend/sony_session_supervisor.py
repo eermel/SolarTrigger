@@ -137,7 +137,7 @@ class SonySessionSupervisor:
         self._view = {"mac_address": self.mac, "state": "STOPPED", "connection_epoch": 0,
                       "session": None, "properties_ready": False, "idle": False,
                       "power": None, "ip_address": None, "lens": None, "memory_card": "unknown", "error": None, "last_capture_outcome": None,
-                      "observed_at_utc": None}
+                      "observed_at_utc": None, "time_sync": None}
         self._observed_mono = None
 
     def snapshot(self):
@@ -334,6 +334,13 @@ class SonySessionSupervisor:
             raise SonyBridgeError('STALE_PREPARATION')
         return settings
 
+    def _record_time_sync(self, status, *, timezone_verified=False):
+        with self._view_lock:
+            self._view["time_sync"] = {
+                "status": status, "at_utc": datetime.now(timezone.utc).isoformat(),
+                "timezone_verified": timezone_verified,
+            }
+
     def maintenance(self, action, argument):
         """One exclusively owned settings/time command, never a capture."""
         if self._stop.is_set() or not self._op_lock.acquire(timeout=2):
@@ -347,10 +354,12 @@ class SonySessionSupervisor:
                 raise SonyBridgeError('CAMERA_NOT_READY')
             if action == 'apply':
                 self._initialize_eclipse_locked(argument)
-                return {'status': 'success', 'message': 'Eclipse settings verified'}
+                return {'status': 'success', 'message': 'Eclipse settings verified',
+                        'observation': self.snapshot()}
             if action != 'sync':
                 raise ValueError('Invalid Sony maintenance action')
             from datetime import timedelta
+            self._record_time_sync("unverified")
             before = datetime.now(timezone.utc)
             z = self._client.call('sync_camera_zone', argument['area'], int(argument['daylight']), timeout_s=45)
             after = datetime.now(timezone.utc)
@@ -358,9 +367,11 @@ class SonySessionSupervisor:
                 self._observe()
                 if self._characterization_identity() != identity:
                     raise SonyBridgeError('STALE_PREPARATION')
+                self._record_time_sync('acknowledged')
                 return {'status': 'partial', 'datetime_synced': False, 'clock_acknowledged': True,
                         'timezone_synced': False, 'gps_synced': False, 'gps_status': 'NOT_IMPLEMENTED',
-                        'message': 'Clock write acknowledged; time readback, timezone and GPS not verified'}
+                        'message': 'Clock write acknowledged; time readback, timezone and GPS not verified',
+                        'observation': self.snapshot()}
             try:
                 if z['method'] != 'zone':
                     raise ValueError
@@ -374,11 +385,13 @@ class SonySessionSupervisor:
             self._observe()
             if self._characterization_identity() != identity:
                 raise SonyBridgeError('STALE_PREPARATION')
+            self._record_time_sync('verified', timezone_verified=True)
             return {'status': 'partial', 'datetime_synced': True, 'timezone_synced': True,
                     'gps_synced': False, 'gps_status': 'NOT_IMPLEMENTED',
                     'datetime_applied': z['date'], 'timezone_name': argument['timezone_name'],
                     'utc_offset_minutes': argument['utc_offset_minutes'],
-                    'message': 'Camera time and timezone verified; GPS metadata not written'}
+                    'message': 'Camera time and timezone verified; GPS metadata not written',
+                    'observation': self.snapshot()}
         except SonyBridgeError as exc:
             if exc.code in _TRANSPORT:
                 self._lost_transport(exc.code)

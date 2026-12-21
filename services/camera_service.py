@@ -102,6 +102,7 @@ class CameraService:
         self.camera = None
         self.plugin = None
         self.model = ""
+        self._time_sync = None
         self._last_phase_settings = {}
         self._last_init_settings = None
 
@@ -636,16 +637,29 @@ class CameraService:
             # real media capacity/free-space as a separate structured snapshot.
             "storage": state.get("capture_target"),
             "storage_info": storage_info,
+            **({"time_sync": self._time_sync} if self._time_sync is not None else {}),
         }
 
     def sync_datetime(self, ref):
         if not self.connected:
             self.connect()
 
+        gps_synced = getattr(ref, "gps_synced", False) is True
+        self._time_sync = {
+            "status": "unverified" if gps_synced else "source_unverified",
+            "at_utc": datetime.now(timezone.utc).isoformat(),
+            "timezone_verified": False,
+        }
         result = dict(self.plugin.sync_datetime(ref))
         result.setdefault("status", "partial")
         result["datetime_synced"] = result.get("datetime_synced") is True
         result["timezone_synced"] = result.get("timezone_synced") is True
+        if gps_synced and result["datetime_synced"]:
+            self._time_sync = {
+                "status": "verified",
+                "at_utc": datetime.now(timezone.utc).isoformat(),
+                "timezone_verified": result["timezone_synced"],
+            }
         result.setdefault("datetime_applied", None)
         result.setdefault(
             "timezone_name", getattr(ref, "timezone_name", None) or None

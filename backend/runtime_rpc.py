@@ -182,7 +182,7 @@ class RuntimeClient:
         # same request id: a restarted runtime has lost its in-memory cache.
         replay_safe = (operation != "camera.sony_test_photo" and operation not in {
             'camera.sony_characterization.start', 'camera.sony_characterization.answer',
-            'camera.sony_characterization.cancel'})
+            'camera.sony_characterization.cancel', 'camera.sony_optics_refresh'})
         for attempt in range(2 if replay_safe else 1):
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.settimeout(effective_timeout)
@@ -355,6 +355,10 @@ class RemoteCameraWorkerRuntime:
         if operation not in {"list", "status", "discover", "register", "delete"}:
             raise ValueError("Invalid Sony operation")
         return self._client.call("sony." + operation, payload, timeout=5.0 if operation == "list" else 90.0)
+
+    def sony_optics_refresh(self, rig_id, mac):
+        return self._client.call("camera.sony_optics_refresh",
+                                 {"rig_id": rig_id, "mac_address": mac}, timeout=90.0)
 
     def usb_optics_refresh(self, rig_id):
         return self._client.call("camera.usb_optics_refresh", {"rig_id": rig_id}, timeout=90.0)

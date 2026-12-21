@@ -61,7 +61,7 @@ async function fetch(path, opts){
   calls.push(path);
   assert.ok([readButton,photoButton,applyButton,syncButton].every(b=>b.disabled));
   const info={sony:{mac_address:'AA',state:'READY',information_stale:false},diagnostic_ready:true};
-  const data=path.endsWith('read_info')?info:{status:'success',message:'Done'};
+  const data=path.endsWith('read_info')?info:path.endsWith('test_photo')?{status:'success'}:{status:'success',message:'Done',camera_info:{...info,eclipse_settings:[{name:'ShutterType',status:'compliant'}]}};
   if (failPhoto && path.endsWith('test_photo')) return {ok:false,status:409,json:async()=>({error:'CAMERA_BUSY'})};
   return {ok:true,text:async()=>JSON.stringify(data),json:async()=>data};
 }
@@ -87,13 +87,14 @@ async function fetch(path, opts){
   assert.equal(syncButton.disabled,false);
   await runRigCameraMaintenance(1,'apply',applyButton);
   assert.equal(calls.at(-1),'/api/rigs/1/camera/apply_eclipse_settings');
-  assert.equal(settingsRendered.at(-1).stale,true);
-  assert.equal(rendered.length,1);
+  assert.equal(rendered.at(-1).info.eclipse_settings[0].status,'compliant');
+  assert.equal(settingsRendered.length,0);
+  assert.equal(rendered.length,2);
   assert.equal(applyButton.disabled,false);
   await runRigCameraMaintenance(1,'sync',syncButton);
   assert.deepEqual(calls.slice(-2),['/api/rigs/1/camera/apply_eclipse_settings','/api/rigs/1/camera/sync_time']);
   assert.ok([readButton,photoButton,applyButton,syncButton].every(b=>!b.disabled));
-  assert.equal(rendered.length,1);
+  assert.equal(rendered.length,3);
   // A genuinely failed capture still requires a new operator read.
   failPhoto=true;
   await testRigCameraPhoto(1,photoButton);
@@ -105,4 +106,60 @@ async function fetch(path, opts){
   assert.equal(photoButton.disabled,false);
 })().catch(err=>{console.error(err);process.exitCode=1;});
 '''
+    subprocess.run([node, '-e', script], check=True, capture_output=True, text=True, timeout=10)
+
+def test_auto_focal_selection_is_one_explicit_discovery_with_feedback():
+    node = shutil.which('node')
+    if not node:
+        return
+    source = 'async function persistRigFocalMode' + block('async function persistRigFocalMode', 'function renderRigFocusStatus')
+    script = r"""
+const assert = require('node:assert/strict');
+const calls=[], messages=[], pending = new Set();
+const rigOpticsPending=pending;
+const rigDevicesState={rigs:[{rig_id:1,devices:{camera:{backend:'sony_sdk',mac_address:'AA'}}}]};
+const input={disabled:false}, status={textContent:''};
+const select={value:'auto',dataset:{persistedValue:'manual'},disabled:false};
+const document={getElementById:id=>id.endsWith('lens-status')?status:input};
+let scenario='available';
+function flash(message,color){messages.push({message,color});}
+async function loadRigDevices(){calls.push('load');return true;}
+function renderRigOpticsStatus(rig,item){calls.push('render');select.value=item.optics.mode;input.disabled=item.optics.mode==='auto';}
+function renderRigFocusStatus(){}
+async function refreshSonyDeviceStatus(){calls.push('cached status');}
+async function fetch(path,opts){
+  assert.equal(select.disabled,true);
+  assert.equal(input.disabled,true);
+  assert.equal(status.textContent,'Detecting focal length…');
+  calls.push(path);
+  assert.deepEqual(JSON.parse(opts.body),{mac_address:'AA'});
+  if(scenario==='failed')return {ok:false,json:async()=>({error:'Camera busy'})};
+  const available=scenario==='available';
+  return {ok:true,json:async()=>({mac_address:'AA',rig_id:1,optics:{
+    status:scenario,mode:available?'auto':'manual',source:available?'auto':'manual',
+    focal_length_mm:available?317:430
+  }})};
+}
+""" + source + r"""
+(async()=>{
+  await persistRigFocalMode(1,select);
+  assert.deepEqual(calls,['/api/rigs/1/optics/automatic','load','render']);
+  assert.equal(status.textContent,'Focal length detected: 317 mm');
+  assert.equal(messages.at(-1).color,'green');
+  assert.equal(input.disabled,true);
+  assert.equal(select.disabled,false);
+  scenario='unavailable';select.value='auto';
+  await persistRigFocalMode(1,select);
+  assert.equal(select.value,'manual');
+  assert.equal(input.disabled,false);
+  assert.equal(messages.at(-1).color,'yellow');
+  scenario='failed';select.value='auto';
+  await persistRigFocalMode(1,select);
+  assert.equal(select.value,'manual');
+  assert.equal(input.disabled,false);
+  assert.equal(messages.at(-1).color,'red');
+  assert.equal(pending.size,0);
+  assert.ok(!calls.includes('cached status'));
+})().catch(err=>{console.error(err);process.exitCode=1;});
+"""
     subprocess.run([node, '-e', script], check=True, capture_output=True, text=True, timeout=10)

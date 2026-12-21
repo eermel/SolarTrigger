@@ -714,6 +714,18 @@ class RuntimeController:
             except Exception:
                 raise SonyRegistryError("SONY_OPERATION_FAILED") from None
 
+        if operation == "camera.sony_optics_refresh":
+            from backend.lens_discovery import refresh_sony_optics
+            from backend.sony_registry_operations import _persist_rig_config
+            if set(payload) != {"rig_id", "mac_address"}:
+                raise ValueError("Invalid optics request")
+            return refresh_sony_optics(
+                self.camera_runtime, payload["rig_id"], payload["mac_address"],
+                load_config=load_rig_configuration, save_config=_persist_rig_config,
+                trigger_busy=self.trigger.any_active_or_starting,
+                commit_guard=self.trigger.run_camera_diagnostic,
+            )
+
         if operation == "camera.usb_optics_refresh":
             from backend.lens_discovery import refresh_usb_optics
             from backend.sony_registry_operations import _persist_rig_config

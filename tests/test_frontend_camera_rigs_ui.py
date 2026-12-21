@@ -93,3 +93,30 @@ for(const [info, expected] of [
   assert.equal(element.textContent, expected);
 }
 """], check=True, capture_output=True, text=True, timeout=10)
+
+
+def test_gps_time_sync_is_present_for_every_rig_and_distinguishes_readback():
+    import shutil
+    import subprocess
+    assert INDEX_HTML.count('>Last GPS time sync:</span>') == 4
+    node = shutil.which("node")
+    if not node:
+        return
+    js = (Path(__file__).resolve().parents[1] / "flask_app/static/js/solartrigger.js").read_text()
+    function = "function renderRigCameraTimeSync" + js.split("function renderRigCameraTimeSync", 1)[1].split("async function readRigCameraInfo", 1)[0]
+    subprocess.run([node, "-e", function + r"""
+const assert = require('node:assert/strict');
+const element = {};
+const column = {querySelector:()=>element};
+for(const [sync, expected] of [
+  [null, 'Not verified this session'],
+  [{status:'verified',at_utc:'2026-12-21T19:00:00Z',timezone_verified:true}, 'Verified · 2026-12-21 19:00:00 UTC'],
+  [{status:'verified',timezone_verified:false}, 'Verified · timezone not verified'],
+  [{status:'acknowledged'}, 'Write acknowledged — not verified'],
+  [{status:'unverified'}, 'Not verified'],
+  [{status:'source_unverified'}, 'GPS reference not verified']
+]) {
+  renderRigCameraTimeSync(column, sync);
+  assert.equal(element.textContent, expected);
+}
+"""], check=True, capture_output=True, text=True, timeout=10)

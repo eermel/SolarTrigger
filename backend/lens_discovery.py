@@ -354,3 +354,47 @@ def refresh_usb_optics(runtime, rig_id, *, load_config, save_config, trigger_bus
                 "lens": lens}
     with trigger_idle_section(trigger_busy):
         return commit_guard(lambda: runtime.run_usb_optics_read(discover))
+
+def refresh_sony_optics(runtime, rig_id, mac, *, load_config, save_config, trigger_busy,
+                        commit_guard=lambda fn: fn()):
+    """Explicit Auto selection: read the physical lens and persist one RIG reference."""
+    from copy import deepcopy
+    from backend.runtime_interlock import trigger_idle_section
+    from backend.sony_sdk_client import normalize_mac, SonyBridgeError
+    if type(rig_id) is not int or not 1 <= rig_id <= 4:
+        raise ValueError("Invalid RIG")
+    mac = normalize_mac(mac)
+
+    def matching_rig(config):
+        rig = next((r for r in config.get("rigs", []) if r["rig_id"] == rig_id), None)
+        binding = (rig or {}).get("devices", {}).get("camera")
+        if not is_sony_sdk(binding) or sony_binding_mac(binding) != mac:
+            raise SonyBridgeError("CAMERA_IDENTITY_MISMATCH")
+        return rig
+
+    def discover(worker):
+        initial = matching_rig(load_config())
+        previous = deepcopy(initial.get("optics") or {})
+        info = worker.probe_info()  # fresh SDK read, not cached sony.status
+        lens = fresh_sony_lens(info, mac)
+        if lens is None:
+            raise RuntimeError("Lens information unavailable")
+        config = load_config()
+        rig = matching_rig(config)
+        if (rig.get("optics") or {}) != previous:
+            raise RuntimeError("Optics configuration changed during discovery")
+        optics = rig.setdefault("optics", {})
+        focal = lens.get("focal_length_mm")
+        if _positive(focal):
+            optics.update(focal_length_mm=focal, focal_length_source="auto", focal_length_mode="auto")
+        else:
+            if optics.get("focal_length_source") == "auto":
+                optics["focal_length_mm"] = None
+            optics.update(focal_length_source="manual", focal_length_mode="manual")
+        runtime.persist_optics_update(config, lambda: save_config(config))
+        return {"rig_id": rig_id, "mac_address": mac, "optics": optics_view(rig, info),
+                "focus": focus_view(rig, info)}
+
+    with trigger_idle_section(trigger_busy):
+        return commit_guard(lambda: runtime.run_sony_optics_read(
+            rig_id, mac, discover, trigger_busy=trigger_busy))

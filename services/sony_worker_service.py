@@ -133,7 +133,13 @@ class SonyWorkerService:
     def sony_maintenance(self, action, argument):
         if self._qualification is not None:
             raise SonyBridgeError('CAMERA_NOT_READY')
-        return self.supervisor.maintenance(action, argument)
+        result = self.supervisor.maintenance(action, argument)
+        # Reuse the readback obtained under the supervisor's operation lock.
+        # No additional SDK read can race a later operation.
+        observation = result.pop('observation', None)
+        if observation is not None:
+            result['camera_info'] = self._info_from_view(observation)
+        return result
 
     def sony_characterization_plan(self, focus_mode=None):
         return self.supervisor.characterization_plan(focus_mode)

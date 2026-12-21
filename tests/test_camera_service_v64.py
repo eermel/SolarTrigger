@@ -449,3 +449,15 @@ def test_clear_runtime_recovery_state_invalidates_plugin_run_cache():
     assert service._last_phase_settings == {}
     assert service._last_init_settings is None
     assert plugin.clear_calls == 1
+
+
+def test_gps_clock_sync_remembers_only_confirmed_reference(monkeypatch):
+    svc, _, _ = make_sync_service(monkeypatch, {
+        'status': 'ok', 'datetime_synced': True, 'timezone_synced': False,
+    })
+    svc.sync_datetime(SimpleNamespace(gps_synced=True))
+    assert svc._time_sync['status'] == 'verified'
+    assert svc._time_sync['at_utc']
+    assert not svc._time_sync['timezone_verified']
+    svc.sync_datetime(SimpleNamespace(gps_synced=False))
+    assert svc._time_sync['status'] == 'source_unverified'

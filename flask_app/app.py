@@ -1905,6 +1905,48 @@ def api_rig_devices_post():
     })
 
 
+@app.route("/api/rigs/<int:rig_id>/optics/automatic", methods=["POST"])
+def api_rig_sony_optics_automatic(rig_id):
+    """Select Auto only after an explicit fresh read from the bound Sony."""
+    from backend.lens_discovery import refresh_sony_optics
+    from backend.runtime_interlock import TriggerActiveError
+    from backend.sony_registry_operations import _persist_rig_config, valid_browser_origin
+    from backend.runtime_rpc import RuntimeOutcomeUnknownError, RuntimeRemoteError
+    from backend.sony_sdk_client import normalize_mac
+    if not valid_browser_origin(request.headers.get('Origin'), request.host_url,
+                                remote_addr=request.remote_addr,
+                                forwarded_proto=request.headers.get('X-Forwarded-Proto'),
+                                fetch_site=request.headers.get('Sec-Fetch-Site')):
+        return jsonify(error="Cross-origin request rejected"), 403
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or set(payload) != {"mac_address"}:
+        return jsonify(error="Invalid optics request"), 400
+    try:
+        mac = normalize_mac(payload["mac_address"])
+        runtime = get_camera_worker_runtime(log_fn=log.info)
+        if runtime_client_enabled():
+            result = runtime.sony_optics_refresh(rig_id, mac)
+        else:
+            result = refresh_sony_optics(
+                runtime, rig_id, mac, load_config=load_rig_configuration,
+                save_config=_persist_rig_config, trigger_busy=_trigger_active_or_starting,
+                commit_guard=_trigger_service.run_camera_diagnostic,
+            )
+        return jsonify(result)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except (TriggerActiveError, BusyDeviceError):
+        return jsonify(error="Camera or Trigger is busy"), 409
+    except RuntimeOutcomeUnknownError:
+        return jsonify(error="Discovery outcome unknown; refresh RIG configuration"), 503
+    except RuntimeRemoteError as exc:
+        if exc.error_type in {"TriggerActiveError", "BusyDeviceError", "TriggerValidationError"} or exc.code == "SUPERVISOR_BUSY":
+            return jsonify(error="Camera or Trigger is busy"), 409
+        return jsonify(error="Lens information unavailable; check the camera or use manual focal length"), 503
+    except (RuntimeError, OSError):
+        return jsonify(error="Lens information unavailable; check the camera or use manual focal length"), 503
+
+
 @app.route("/api/rigs/<int:rig_id>/optics/discover", methods=["POST"])
 def api_rig_usb_optics_discover(rig_id):
     """Ask the runtime to perform an explicit, read-only USB optics discovery."""
@@ -3879,6 +3921,7 @@ def api_rig_camera_sync_time(rig_id):
         datetime_local=attempted + timedelta(minutes=utc_offset_minutes),
         timezone_name=gps_state.get("timezone_name"),
         utc_offset_minutes=utc_offset_minutes,
+        gps_synced=(gps_state.get("synced") is True and not gps_state.get("gps_sync_running")),
     )
 
     try:
@@ -3927,6 +3970,7 @@ def api_camera_sync_time():
             datetime_local=attempted + timedelta(minutes=utc_offset_minutes),
             timezone_name=gps_state.get("timezone_name"),
             utc_offset_minutes=utc_offset_minutes,
+            gps_synced=(gps_state.get("synced") is True and not gps_state.get("gps_sync_running")),
         )
         try:
             runtime = get_camera_worker_runtime(log_fn=log.info)

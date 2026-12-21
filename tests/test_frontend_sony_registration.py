@@ -165,12 +165,14 @@ const document={getElementById:()=>column};
 const rigDevicesState={rigs:[{rig_id:1,devices:{camera:{backend:'sony_sdk',mac_address:'02:00:00:00:00:01'}}}]};
 function renderRigCameraBattery(el,value){el.textContent=value;}
 function renderRigCameraStorage(column,info){column.cardStatus=info?.card_status;}
+function renderRigCameraTimeSync(column,info){column.timeStatus=info;}
 ''' + source + r'''
-const observed={mac_address:'02:00:00:00:00:01',state:'READY',information_stale:false,ip_address:'192.0.2.1',observed_at_utc:'2026-12-15T23:13:44.281178+00:00',power:{external_power:'usb'},memory_card:'present'};
+const observed={mac_address:'02:00:00:00:00:01',state:'READY',information_stale:false,ip_address:'192.0.2.1',observed_at_utc:'2026-12-15T23:13:44.281178+00:00',power:{external_power:'usb'},memory_card:'present',time_sync:{status:'verified',timezone_verified:true}};
 renderSonyCameraStatus(1,{sony:observed,battery:45});
 assert.equal(fields['.cam-rig-last-read'].textContent,'2026-12-15 23:13:44 UTC');
 assert.equal(fields['.sony-camera-ip'].textContent,'192.0.2.1');
 assert.equal(column.cardStatus,'present');
+assert.equal(column.timeStatus.status,'verified');
 const settings=[{name:'ShutterType',actual:'Electronic',target:'Electronic',status:'compliant'}];
 renderSonyCameraStatus(1,{sony:observed,diagnostic_ready:true,production_ready:false,battery:45,eclipse_settings:settings});
 const button=fields['[onclick^="testRigCameraPhoto"]'];
@@ -195,6 +197,7 @@ assert.equal(fields['.cam-rig-last-read'].textContent,'2026-12-15 23:13:44 UTC (
 renderSonyCameraStatus(1,{sony:{...observed,mac_address:'02:00:00:00:00:02'},battery:45});
 assert.equal(fields['.cam-rig-last-read'].textContent,'—');
 assert.equal(fields['.sony-camera-ip'].textContent,'Unknown');
+assert.equal(column.timeStatus,undefined);
 assert.deepEqual(column.lastRendered,{rows:undefined,stale:true});
 renderSonyCameraStatus(1,{sony:{...observed,observed_at_utc:null}});
 assert.equal(fields['.cam-rig-last-read'].textContent,'—');
