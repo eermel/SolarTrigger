@@ -38,24 +38,6 @@ html, body {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* ── STARFIELD ── */
-body::before {
-  content: '';
-  position: fixed; inset: 0;
-  background-image:
-    radial-gradient(1px 1px at 20% 30%, rgba(255,255,255,.6), transparent),
-    radial-gradient(1px 1px at 80% 10%, rgba(255,255,255,.4), transparent),
-    radial-gradient(1px 1px at 50% 70%, rgba(255,255,255,.5), transparent),
-    radial-gradient(1px 1px at 10% 80%, rgba(255,255,255,.3), transparent),
-    radial-gradient(1px 1px at 90% 60%, rgba(255,255,255,.4), transparent),
-    radial-gradient(1px 1px at 35% 50%, rgba(255,255,255,.3), transparent),
-    radial-gradient(1px 1px at 65% 90%, rgba(255,255,255,.5), transparent),
-    radial-gradient(2px 2px at 75% 40%, rgba(245,166,35,.5), transparent),
-    radial-gradient(2px 2px at 25% 15%, rgba(74,158,255,.4), transparent);
-  pointer-events: none;
-  z-index: 0;
-}
-
 /* ── LAYOUT ── */
 #app {
   position: fixed; inset: 0;
