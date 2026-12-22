@@ -198,6 +198,15 @@ def test_usb_presence_signature_reads_sysfs_without_hardware_probes(
         ("1-3", "03c3", "1f10", ""),
     )
 
+    (camera / "manufacturer").write_text("Sony\n", encoding="utf-8")
+    (camera / "product").write_text("Camera\n", encoding="utf-8")
+    assert device_inventory.usb_device_details() == [
+        {"path": "1-2", "vendor_id": "054c", "product_id": "0fc6",
+         "serial": "CAMERA-1", "manufacturer": "Sony", "model": "Camera"},
+        {"path": "1-3", "vendor_id": "03c3", "product_id": "1f10",
+         "serial": "", "manufacturer": "", "model": ""},
+    ]
+
 
 def test_cached_inventory_returns_last_refresh_without_probing(monkeypatch):
     _mock_discovery(monkeypatch)

@@ -102,12 +102,13 @@
           <div class="system-camera-group-title">Camera</div>
           <div class="system-camera-group-content">
         <div class="card">
-          <div class="card-title">Device discovery</div>
+          <div class="card-title">USB device discovery</div>
           <button class="btn btn-primary btn-full" id="add-camera-rescan" onclick="refreshRigDevices()">↻ Refresh devices</button>
+          <div id="usb-device-list" aria-live="polite"></div>
         </div>
 
         <div class="card" id="sony-wifi-registration">
-          <div class="card-title">Sony Camera Registration</div>
+          <div class="card-title">WIFI Device Registration - SONY ONLY</div>
           <button type="button" class="btn btn-primary btn-full" id="sony-discover-button" onclick="discoverSonyCameras()">Discover Sony Wi-Fi cameras</button>
           <div id="sony-discovery-results" aria-live="polite"></div>
           <form id="sony-registration-form" hidden autocomplete="off" onsubmit="registerSonyCamera(event)">
@@ -135,8 +136,7 @@
           <div class="characterization-actions">
             <select id="camera-characterization-select" onchange="updateCameraReferenceActions()" class="config-file-select file-select-chevron" aria-label="Camera to characterize" style="flex:1;min-width:0"></select>
             <button class="btn btn-primary" id="camera-characterization-start" onclick="startCameraCharacterization()">Characterize &amp; Validate</button>
-            <button class="btn" id="camera-reference-recharacterize" onclick="startCameraCharacterizationAction(true)" hidden>Re-characterize reference</button>
-            <button class="btn" id="camera-characterization-cancel" onclick="cancelCameraQualification()" disabled>Cancel</button>
+            <select id="camera-reference-action" class="config-file-select file-select-chevron" aria-label="Reference action" onchange="updateCameraReferenceActions()" hidden><option value="validate">Validate reference</option><option value="recharacterize">Re-characterize reference</option></select>
           </div>
           <p style="font-size:12px">USB: A successful characterization automatically starts end-to-end validation. RAW files remain on the card. Sony Wi-Fi: select any registered camera, with or without a RIG. An existing model reference is reused. Each physical camera is automatically validated, including timed captures, before it is operational.</p>
           <div id="camera-characterization-question" hidden>
@@ -162,6 +162,7 @@
           <div class="system-section-content">
         <div class="card system-maintenance-card system-maintenance-card--orange">
           <div class="card-title">Update System</div>
+          <p class="maintenance-note">Connect the Raspberry Pi to the internet via Ethernet to update the system.</p>
 
 
           <button
@@ -178,6 +179,7 @@
 
         <div class="card system-maintenance-card system-maintenance-card--blue">
           <div class="card-title">Update Solar Trigger</div>
+          <p class="maintenance-note">For online updates, connect the Raspberry Pi to the internet via Ethernet. Local release ZIP installation is available offline.</p>
 
           <div id="solartrigger-update-status"></div>
 
@@ -287,9 +289,9 @@
 
         <div class="devices-rigs-row" id="devices-rigs-row">
           <div class="card rig-column" id="rig-column-1" data-rig-id="1"><div class="rig-header"><div class="card-title">RIG 1</div><span class="rig-trigger-required" title="RIG 1 always participates in the trigger" style="font-family:var(--mono);font-size:9px;color:var(--accent)">REQUIRED</span></div><div class="rig-body" id="rig-body-1"></div></div>
-          <div class="card rig-column" id="rig-column-2" data-rig-id="2"><div class="rig-header"><div class="card-title">RIG 2</div><button class="btn rig-config-expand" type="button" aria-expanded="false" aria-controls="rig-body-2" onclick="toggleInactiveRigConfig(this)">Configure</button><div class="focuser-mode-switch rig-mode-switch"><input class="rig-switch" id="rig-switch-2" type="checkbox" role="switch" aria-label="RIG 2 ON/OFF"></div></div><div class="rig-body" id="rig-body-2"></div></div>
-          <div class="card rig-column" id="rig-column-3" data-rig-id="3"><div class="rig-header"><div class="card-title">RIG 3</div><button class="btn rig-config-expand" type="button" aria-expanded="false" aria-controls="rig-body-3" onclick="toggleInactiveRigConfig(this)">Configure</button><div class="focuser-mode-switch rig-mode-switch"><input class="rig-switch" id="rig-switch-3" type="checkbox" role="switch" aria-label="RIG 3 ON/OFF"></div></div><div class="rig-body" id="rig-body-3"></div></div>
-          <div class="card rig-column" id="rig-column-4" data-rig-id="4"><div class="rig-header"><div class="card-title">RIG 4</div><button class="btn rig-config-expand" type="button" aria-expanded="false" aria-controls="rig-body-4" onclick="toggleInactiveRigConfig(this)">Configure</button><div class="focuser-mode-switch rig-mode-switch"><input class="rig-switch" id="rig-switch-4" type="checkbox" role="switch" aria-label="RIG 4 ON/OFF"></div></div><div class="rig-body" id="rig-body-4"></div></div>
+          <div class="card rig-column" id="rig-column-2" data-rig-id="2"><div class="rig-header"><div class="card-title">RIG 2</div><div class="focuser-mode-switch rig-mode-switch"><input class="rig-switch" id="rig-switch-2" type="checkbox" role="switch" aria-label="RIG 2 ON/OFF"></div></div><div class="rig-body" id="rig-body-2"></div></div>
+          <div class="card rig-column" id="rig-column-3" data-rig-id="3"><div class="rig-header"><div class="card-title">RIG 3</div><div class="focuser-mode-switch rig-mode-switch"><input class="rig-switch" id="rig-switch-3" type="checkbox" role="switch" aria-label="RIG 3 ON/OFF"></div></div><div class="rig-body" id="rig-body-3"></div></div>
+          <div class="card rig-column" id="rig-column-4" data-rig-id="4"><div class="rig-header"><div class="card-title">RIG 4</div><div class="focuser-mode-switch rig-mode-switch"><input class="rig-switch" id="rig-switch-4" type="checkbox" role="switch" aria-label="RIG 4 ON/OFF"></div></div><div class="rig-body" id="rig-body-4"></div></div>
         </div>
 
       </section>
@@ -486,14 +488,14 @@
 
       <div class="photo-phase-grid">
       <!-- ── CARD 2 : Phase Partielle ── -->
-      <div class="card">
+      <div class="card photo-phase-card">
         <div class="card-title" style="color:var(--purple)">🌙 PARTIAL PHASE</div>
-        <div class="grid2" style="margin-bottom:8px">
+        <div class="photo-timing-grid">
           <div class="field"><label>INTERVAL (S)</label>
             <input type="number" id="cfg-partial-interval" value="180" step="1" min="1">
           </div>
         </div>
-        <div class="grid2" style="margin-bottom:8px">
+        <div class="photo-exposure-grid">
           <div class="field"><label>ISO</label>
             <select id="cfg-partial-iso" class="file-select-chevron">
               <option selected>100</option><option>200</option><option>400</option><option>800</option>
@@ -505,8 +507,6 @@
               <option>f/2.8</option><option>f/4</option><option>f/5.6</option><option selected>f/8</option>
             </select>
           </div>
-        </div>
-        <div class="grid2">
           <div class="field"><label>Slowest shutter speed</label>
             <select id="cfg-partial-shutter-min" class="file-select-chevron"><option value="8">8s</option><option value="4">4s</option><option value="2">2s</option><option value="1">1s</option><option value="1/2">1/2</option><option value="1/4">1/4</option><option value="1/8">1/8</option><option value="1/15">1/15</option><option value="1/30">1/30</option><option value="1/60">1/60</option><option value="1/125">1/125</option><option value="1/250">1/250</option><option value="1/500" selected>1/500</option><option value="1/1000">1/1000</option><option value="1/2000">1/2000</option><option value="1/4000">1/4000</option><option value="1/8000">1/8000</option></select>
           </div>
@@ -518,17 +518,15 @@
       </div>
 
       <!-- ── CARD 3 : Phase Diamond Ring ── -->
-      <div class="card">
+      <div class="card photo-phase-card">
         <div class="card-title" style="color:var(--accent)">💎 DIAMOND RING <small style="font-size:10px;opacity:.7">(before C2 / after C3)</small></div>
-        <div class="grid2" style="margin-bottom:8px">
+        <div class="photo-timing-grid">
           <div class="field"><label>TOTAL DURATION (S)</label>
             <input type="number" id="cfg-dr-duration" value="40" step="1" min="1">
           </div>
           <div class="field"><label>INTERVAL (S)</label>
             <input type="number" id="cfg-dr-interval" value="4" step="1" min="0">
           </div>
-        </div>
-        <div class="grid2" style="margin-bottom:8px">
           <div class="field"><label>TOTALITY OVERLAP X (S)</label>
             <input type="number" id="cfg-dr-overlap" value="5" step="0.1" min="2">
           </div>
@@ -536,7 +534,7 @@
         <div style="font-size:11px;color:var(--text-dim);margin-bottom:8px">
           Diamond Ring continues until C2 + X and starts at C3 − X. Minimum: 2 s.
         </div>
-        <div class="grid2" style="margin-bottom:8px">
+        <div class="photo-exposure-grid">
           <div class="field"><label>ISO</label>
             <select id="cfg-dr-iso" class="file-select-chevron">
               <option selected>100</option><option>200</option><option>400</option><option>800</option>
@@ -548,8 +546,6 @@
               <option>f/2.8</option><option>f/4</option><option>f/5.6</option><option selected>f/8</option>
             </select>
           </div>
-        </div>
-        <div class="grid2">
           <div class="field"><label>Slowest shutter speed</label>
             <select id="cfg-dr-shutter-min" class="file-select-chevron"><option value="8">8s</option><option value="4">4s</option><option value="2">2s</option><option value="1">1s</option><option value="1/2">1/2</option><option value="1/4">1/4</option><option value="1/8">1/8</option><option value="1/15">1/15</option><option value="1/30">1/30</option><option value="1/60">1/60</option><option value="1/125">1/125</option><option value="1/250">1/250</option><option value="1/500" selected>1/500</option><option value="1/1000">1/1000</option><option value="1/2000">1/2000</option><option value="1/4000">1/4000</option><option value="1/8000">1/8000</option></select>
           </div>
@@ -561,9 +557,9 @@
       </div>
 
       <!-- ── CARD 4 : Phase Totalité ── -->
-      <div class="card">
+      <div class="card photo-phase-card">
         <div class="card-title" style="color:var(--green)">🌑 TOTALITY</div>
-        <div class="grid2" style="margin-bottom:8px">
+        <div class="photo-exposure-grid">
           <div class="field"><label>ISO</label>
             <select id="cfg-tot-iso" class="file-select-chevron">
               <option selected>100</option><option>200</option><option>400</option><option>800</option>
@@ -575,8 +571,6 @@
               <option>f/2.8</option><option>f/4</option><option>f/5.6</option><option selected>f/8</option>
             </select>
           </div>
-        </div>
-        <div class="grid2">
           <div class="field"><label>Slowest shutter speed</label>
             <select id="cfg-tot-shutter-min" class="file-select-chevron"><option value="8">8s</option><option value="4" selected>4s</option><option value="2">2s</option><option value="1">1s</option><option value="1/2">1/2</option><option value="1/4">1/4</option><option value="1/8">1/8</option><option value="1/15">1/15</option><option value="1/30">1/30</option><option value="1/60">1/60</option><option value="1/125">1/125</option><option value="1/250">1/250</option><option value="1/500">1/500</option><option value="1/1000">1/1000</option><option value="1/2000">1/2000</option><option value="1/4000">1/4000</option><option value="1/8000">1/8000</option></select>
           </div>
@@ -1468,6 +1462,19 @@
   </div><!-- /pages -->
 
 </div><!-- /app -->
+
+<dialog id="config-save-dialog" class="trigger-confirm-dialog" aria-labelledby="config-save-title">
+  <h2 id="config-save-title"></h2>
+  <form method="dialog">
+    <div class="field"><label for="config-save-filename">File name</label>
+      <input id="config-save-filename" type="text" required autocomplete="off">
+    </div>
+    <div class="trigger-confirm-actions">
+      <button class="btn btn-secondary" type="button" onclick="this.closest('dialog').close('cancel')">Cancel</button>
+      <button class="btn btn-primary" value="save">Save</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog id="trigger-command-confirm" class="trigger-confirm-dialog" aria-labelledby="trigger-confirm-title" aria-describedby="trigger-confirm-message">
   <h2 id="trigger-confirm-title"></h2>

@@ -141,8 +141,11 @@ def test_all_rig_device_fields_are_rendered_immediately_at_startup():
     assert "refreshRigDevices();" not in init
 
 
-def test_disabled_rig_remains_visible_and_configurable():
-    assert ".rig-column:not(.enabled) .rig-body" not in HTML
+def test_disabled_rig_remains_visible_and_can_be_enabled_with_switch():
+    assert ".rig-column:not(.enabled) .rig-body { display: none; }" in HTML
+    assert "rig-config-expand" not in HTML
+    for rig_id in (2, 3, 4):
+        assert f'id="rig-switch-{rig_id}"' in HTML
     assert "pointer-events: none" not in HTML[
         HTML.index(".rig-column {") :
         HTML.index("/* ── CONTACTS TABLE", HTML.index(".rig-column {"))

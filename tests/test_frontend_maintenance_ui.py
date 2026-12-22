@@ -28,7 +28,7 @@ def test_system_tab_has_camera_update_ui_config_and_log_sections():
     assert source.count('data-system-section=') == 4
 
     camera_section = source[camera:update]
-    assert "Device discovery" in camera_section
+    assert "USB device discovery" in camera_section
     assert '<div class="card-title">Camera characterization</div>' in camera_section
 
     update_section = source[update:ui_config]
@@ -250,10 +250,12 @@ def test_system_update_has_no_network_status_line():
     assert "Ethernet: checking" not in source
 
 
-def test_system_update_has_no_apt_explanatory_text():
+def test_system_update_explains_ethernet_and_offline_release():
     source = frontend_source()
 
-    assert "Physical Ethernet required." not in source
+    assert "Connect the Raspberry Pi to the internet via Ethernet to update the system." in source
+    assert "For online updates, connect the Raspberry Pi to the internet via Ethernet." in source
+    assert "Local release ZIP installation is available offline." in source
 
 
 
@@ -265,7 +267,7 @@ def test_system_camera_group_contains_camera_workflow():
     group_start = source.index('data-system-section="camera"')
     update_start = source.index('data-system-section="update"')
     camera_group = source[group_start:update_start]
-    assert '<div class="card-title">Device discovery</div>' in camera_group
+    assert '<div class="card-title">USB device discovery</div>' in camera_group
     assert '<div class="card-title">Camera characterization</div>' in camera_group
     assert "Characterize &amp; Validate" in camera_group
     assert "Re-characterize Camera" not in camera_group

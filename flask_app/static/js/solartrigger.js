@@ -409,7 +409,7 @@ async function saveExposureOptConfig() {
     ? sel.value.replace(/^expo_/, '').replace(/\.json$/, '')
     : 'exposure_opt';
 
-  const name = prompt('Exposure Optimization file name:', current);
+  const name = await requestConfigFilename('Exposure Optimization file name', current);
   if (!name) return;
 
   let data;
@@ -433,7 +433,7 @@ async function saveExposureOptConfig() {
     let d = await r.json();
 
     if (r.status === 409) {
-      if (!confirm(`${d.filename || name} already exists. Overwrite it?`)) return;
+      if (!await confirmTriggerCommand('Overwrite file', `${d.filename || name} already exists. Overwrite it?`, 'Overwrite', true)) return;
       r = await save(true);
       d = await r.json();
     }
@@ -1367,6 +1367,29 @@ function updateSonyRegisteredQualification(candidates) {
     .filter(entry => entry.backend === 'sony_sdk' && entry.transport === 'wifi' && entry.mac_address)
     .map(entry => [entry.mac_address, entry]));
   renderSonyRegisteredQualification();
+}
+
+async function loadUsbDeviceInventory() {
+  const list = document.getElementById('usb-device-list');
+  if (!list) return;
+  try {
+    const response = await fetch('/api/rigs/devices/usb-inventory');
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    const cards = [];
+    for (const device of data.devices || []) {
+      const line = document.createElement('div');
+      line.className = 'sony-registered-card';
+      line.innerHTML = `<svg class="sony-registered-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V3m-3 3 3-3 3 3M12 14l-5-5V6m5 11 5-5V9"/><circle cx="12" cy="21" r="2"/><circle cx="7" cy="5" r="1"/><rect x="16" y="7" width="2" height="2"/></svg><div class="sony-registered-details"><strong class="sony-registered-name"></strong><span class="sony-registered-mac"></span><span class="sony-registered-state" data-kind="operational">Detected</span></div>`;
+      line.querySelector('.sony-registered-name').textContent = [device.manufacturer, device.model].filter(Boolean).join(' ') || 'USB device';
+      line.querySelector('.sony-registered-mac').textContent = [device.vendor_id + ':' + device.product_id, device.serial, 'Port ' + device.path].filter(Boolean).join(' · ');
+      cards.push(line);
+    }
+    if (cards.length) list.replaceChildren(...cards);
+    else list.textContent = 'No USB devices detected.';
+  } catch (error) {
+    list.textContent = 'USB inventory unavailable: ' + error.message;
+  }
 }
 
 async function loadSonyRegistered(reportError = true) {
@@ -2338,13 +2361,6 @@ function selectCameraRig(rigId) {
   renderCameraRigSelection();
 }
 
-function toggleInactiveRigConfig(button) {
-  const column = button.closest('.rig-column');
-  const open = column.classList.toggle('config-open');
-  button.setAttribute('aria-expanded', String(open));
-  button.textContent = open ? 'Collapse' : 'Configure';
-}
-
 function updateRigs(rigs) {
   const updatedRigs = Array.isArray(rigs) ? rigs : DEFAULT_RIGS;
   const cachedById = new Map(rigDevicesState.rigs.map(rig => [Number(rig.rig_id), rig]));
@@ -2580,6 +2596,7 @@ async function refreshRigDevices() {
     // The inventory POST already requested fresh automatic lens readings in
     // the runtime. Display its status; the browser never changes optics itself.
     await refreshSonyDeviceStatus();
+    await loadUsbDeviceInventory();
     await pollCameraCharacterization();
     await pollCameraValidation();
     const opticsErrors = inventory.sony_optics_refresh?.errors || [];
@@ -2702,16 +2719,23 @@ let cameraQualificationAutoValidationJob = '';
 function updateCameraReferenceActions() {
   const select = document.getElementById('camera-characterization-select');
   const main = document.getElementById('camera-characterization-start');
-  const full = document.getElementById('camera-reference-recharacterize');
-  if (!select || !main || !full) return;
+  const action = document.getElementById('camera-reference-action');
+  if (!select || !main || !action) return;
   const shared = select.selectedOptions[0]?.dataset.referenceAction === 'validate-reference';
-  main.textContent = shared ? 'Validate reference' : select.selectedOptions[0]?.dataset.referenceAction === 'recharacterize' ? 'Re-characterize reference' : 'Characterize & Validate';
-  const busy = cameraCharacterizationRunning || cameraCharacterizationStarting ||
-    Boolean(window.cameraValidationRunning) || cameraValidationStarting;
+  if (action.dataset.locator !== select.value) {
+    action.value = 'validate';
+    action.dataset.locator = select.value;
+  }
+  const running = cameraCharacterizationRunning || Boolean(window.cameraValidationRunning);
+  const starting = cameraCharacterizationStarting || cameraValidationStarting;
+  const busy = running || starting;
+  main.textContent = running ? 'Cancel' : starting ? 'Starting…' : shared
+    ? (action.value === 'recharacterize' ? 'Re-characterize reference' : 'Validate reference')
+    : select.selectedOptions[0]?.dataset.referenceAction === 'recharacterize' ? 'Re-characterize reference' : 'Characterize & Validate';
   select.disabled = busy;
-  main.disabled = busy || !select.selectedOptions[0] || select.selectedOptions[0].disabled;
-  full.hidden = !shared;
-  full.disabled = main.disabled;
+  main.disabled = starting || (!running && (!select.selectedOptions[0] || select.selectedOptions[0].disabled));
+  action.hidden = !shared;
+  action.disabled = busy || main.disabled;
 }
 
 function renderCameraCharacterizationStatus(status) {
@@ -2751,8 +2775,6 @@ function renderCameraCharacterizationStatus(status) {
   document.getElementById('camera-characterization-start').disabled =
     characterizationBusy || validationBusy || !select.selectedOptions[0] || select.selectedOptions[0].disabled;
   updateCameraReferenceActions();
-  document.getElementById('camera-characterization-cancel').disabled =
-    !status.running && !window.cameraValidationRunning;
 
   const characterizationLogs = Array.isArray(status.logs)
     ? status.logs.slice()
@@ -2842,7 +2864,10 @@ async function characterizationRequest(action, payload = {}) {
 }
 
 async function startCameraCharacterization() {
-  return startCameraCharacterizationAction(false);
+  if (cameraCharacterizationStarting || cameraValidationStarting) return;
+  if (cameraCharacterizationRunning || window.cameraValidationRunning) return cancelCameraQualification();
+  const action = document.getElementById('camera-reference-action');
+  return startCameraCharacterizationAction(Boolean(action && !action.hidden && action.value === 'recharacterize'));
 }
 
 async function startCameraCharacterizationAction(fullReference) {
@@ -5610,6 +5635,33 @@ async function refreshTriggerStatus() {
 }
 
 
+function requestConfigFilename(title, initial, append = false) {
+  const dialog = document.getElementById('config-save-dialog');
+  if (!dialog || typeof dialog.showModal !== 'function') {
+    flash('File name dialog unavailable. Reload the portal.', 'red');
+    return Promise.resolve(null);
+  }
+  if (dialog.open) return Promise.resolve(null);
+  const input = document.getElementById('config-save-filename');
+  document.getElementById('config-save-title').textContent = title;
+  input.value = initial || '';
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    const onClose = () => resolve(dialog.returnValue === 'save' ? input.value.trim() : null);
+    dialog.addEventListener('close', onClose, {once: true});
+    try {
+      dialog.showModal();
+      input.focus();
+      if (append) input.setSelectionRange(input.value.length, input.value.length);
+      else input.select();
+    } catch (error) {
+      dialog.removeEventListener('close', onClose);
+      flash('Unable to open file name dialog: ' + error.message, 'red');
+      resolve(null);
+    }
+  });
+}
+
 function confirmTriggerCommand(title, message, acceptLabel, danger = false) {
   const dialog = document.getElementById('trigger-command-confirm');
   if (!dialog || typeof dialog.showModal !== 'function') {
@@ -7091,7 +7143,7 @@ async function saveCameraConfig() {
     ? sel.value.replace(/^photo_/, '').replace(/\.json$/, '')
     : 'photo_setup';
 
-  const name = prompt('Photo Setup file name:', current);
+  const name = await requestConfigFilename('Photo Setup file name', current);
   if (!name) return;
 
   const data = _readCameraConfig();
@@ -7109,7 +7161,7 @@ async function saveCameraConfig() {
     let d = await r.json();
 
     if (r.status === 409) {
-      if (!confirm(`${d.filename || name} already exists. Overwrite it?`)) return;
+      if (!await confirmTriggerCommand('Overwrite file', `${d.filename || name} already exists. Overwrite it?`, 'Overwrite', true)) return;
       r = await save(true);
       d = await r.json();
     }
@@ -7255,10 +7307,7 @@ async function saveEclipseConfig() {
     ? _eclipseSavePrefix
     : '';
 
-  const filename = prompt(
-    'Circumstances file name:',
-    activePrefix
-  );
+  const filename = await requestConfigFilename('Circumstances file name', activePrefix, true);
 
   if (!filename || !filename.trim() || filename.trim() === activePrefix) {
     return;
@@ -7273,7 +7322,7 @@ async function saveEclipseConfig() {
   try {
     let response = await save(false);
     if (response.status === 409) {
-      if (!confirm('File exists. Overwrite?')) return;
+      if (!await confirmTriggerCommand('Overwrite file', `${filename} already exists. Overwrite it?`, 'Overwrite', true)) return;
       response = await save(true);
     }
     const data = await response.json();
@@ -7494,7 +7543,7 @@ function showTab(n) {
   const pageIds = ['devices-panel', 'page-0', 'page-1', 'page-2', 'page-exposure-opt', 'retired-page-5', 'page-3', 'controls-panel', 'page-4', 'add-camera-panel'];
   document.querySelectorAll('#pages > .page').forEach(p => p.classList.toggle('active', p.id === pageIds[n]));
   state.currentPage = n;
-  if (n === 9) { loadSonyRegistered(); void pollCameraCharacterization(); }
+  if (n === 9) { loadSonyRegistered(); void loadUsbDeviceInventory(); void pollCameraCharacterization(); }
   if (n === 3) {
     loadCameraConfigList();
     // Forcer ISO 100 par défaut (Chromium ignore selected sur éléments cachés)
@@ -7676,8 +7725,6 @@ function renderCameraValidationStatus(status) {
   deleteButton.hidden = !fail;
   if (result && result.validation_id) cameraValidationLastResultId = result.validation_id;
 
-  const cancel = document.getElementById('camera-characterization-cancel');
-  if (cancel) cancel.disabled = !status.running && !cameraCharacterizationRunning;
   const select = document.getElementById('camera-characterization-select');
   const start = document.getElementById('camera-characterization-start');
   if (start && select) updateCameraReferenceActions();

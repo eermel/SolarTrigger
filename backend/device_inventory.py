@@ -64,6 +64,21 @@ def usb_presence_signature() -> tuple[tuple[str, str, str, str], ...]:
     return tuple(entries)
 
 
+def usb_device_details() -> list[dict[str, str]]:
+    """Read physical USB identities without opening equipment or SDK sessions."""
+    return [
+        {
+            "path": path,
+            "vendor_id": vendor,
+            "product_id": product,
+            "serial": serial,
+            "manufacturer": _read(SYSFS_USB_DEVICES / path / "manufacturer") or "",
+            "model": _read(SYSFS_USB_DEVICES / path / "product") or "",
+        }
+        for path, vendor, product, serial in usb_presence_signature()
+    ]
+
+
 def refresh_inventory(
     *,
     reserved_mounts: Iterable[Mapping[str, Any]] | None = None,
@@ -837,4 +852,5 @@ __all__ = [
     "reclassify_cached_cameras",
     "refresh_inventory",
     "usb_presence_signature",
+    "usb_device_details",
 ]

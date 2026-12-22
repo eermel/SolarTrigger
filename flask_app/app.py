@@ -212,6 +212,7 @@ from backend.device_inventory import (
     get_cached_inventory,
     refresh_inventory,
     usb_presence_signature,
+    usb_device_details,
 )
 from backend.eclipse_engine import loader as eclipse_loader
 from backend.preview_context import load_eclipse_context
@@ -1057,6 +1058,11 @@ def api_rig_device_usb_presence():
         "signature": [list(entry) for entry in usb_presence_signature()],
         "gps_usb_present": detect_gps()["detected"],
     })
+
+
+@app.route("/api/rigs/devices/usb-inventory", methods=["GET"])
+def api_rig_device_usb_inventory():
+    return jsonify({"devices": usb_device_details()})
 
 
 def _rig_inventory_with_sony():

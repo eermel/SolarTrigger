@@ -91,7 +91,7 @@ def test_save_uses_prefix_and_rejects_bare_prefix_before_fetch():
     block = html[start:end]
 
     assert r"/^\d{8}_Circumstances_$/" in block
-    assert "const filename = prompt(" in block
+    assert "const filename = await requestConfigFilename(" in block
     assert "filename.trim() === activePrefix" in block
 
     assert block.index("filename.trim() === activePrefix") < block.index(
