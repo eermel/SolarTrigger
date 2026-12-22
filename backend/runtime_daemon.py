@@ -1323,9 +1323,11 @@ class RuntimeUnixServer(socketserver.ThreadingUnixStreamServer):
             super().process_request(request, client_address)
         except BaseException:
             with self._request_state:
+                # An idle notification must mean both dispatch and the
+                # connection slot have been released.
+                self._connection_slots.release()
                 self._active_requests.discard(request)
                 self._request_state.notify_all()
-            self._connection_slots.release()
             self.shutdown_request(request)
             raise
 
@@ -1334,9 +1336,11 @@ class RuntimeUnixServer(socketserver.ThreadingUnixStreamServer):
             super().process_request_thread(request, client_address)
         finally:
             with self._request_state:
+                # An idle notification must mean both dispatch and the
+                # connection slot have been released.
+                self._connection_slots.release()
                 self._active_requests.discard(request)
                 self._request_state.notify_all()
-            self._connection_slots.release()
 
     def server_close(self):
         self.begin_shutdown()

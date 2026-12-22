@@ -749,7 +749,12 @@ def test_runtime_rpc_stalled_client_times_out_and_releases_only_slot(tmp_path):
     blocker = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         blocker.connect(str(socket_path))
-        time.sleep(0.12)
+        # connect() only queues the socket; it does not mean the handler has
+        # started its read timeout. Wait for the actual server-side close,
+        # then for the handler to return its connection slot.
+        blocker.settimeout(2.0)
+        assert blocker.recv(1) == b""
+        assert server.wait_for_idle(2.0)
 
         client = RuntimeClient(str(socket_path), timeout=0.5)
         assert client.call("ping") == {"status": "ok", "pid": 4242}
@@ -768,20 +773,28 @@ def test_runtime_rpc_rejects_excess_live_connections_without_spawning_more_threa
         str(socket_path),
         _StaticController(),
         max_connections=1,
-        io_timeout_s=1.0,
+        io_timeout_s=2.0,
     )
+    admitted = threading.Event()
+    finish_request = server.finish_request
+
+    def observed_finish_request(request, address):
+        admitted.set()
+        return finish_request(request, address)
+
+    server.finish_request = observed_finish_request
     thread = _serve_runtime_server(server)
     blocker = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         blocker.connect(str(socket_path))
-        time.sleep(0.05)
+        assert admitted.wait(timeout=2.0)
 
         client = RuntimeClient(str(socket_path), timeout=0.2)
         with pytest.raises(RuntimeUnavailableError):
             client.call("ping")
 
         blocker.close()
-        time.sleep(0.05)
+        assert server.wait_for_idle(2.0)
         assert RuntimeClient(str(socket_path), timeout=0.5).call("ping") == {
             "status": "ok",
             "pid": 4242,
