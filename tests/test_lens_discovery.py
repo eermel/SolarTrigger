@@ -288,3 +288,14 @@ def test_explicit_sony_auto_selection_uses_fresh_read_and_manual_fallback():
     assert config == before
     assert calls == ["probe", "save", "probe", "save", "probe"]
     assert a["devices"] == before_devices and config["rigs"][1] == before_other
+
+
+def test_usb_ptp_numeric_focal_range(monkeypatch):
+    from backend.lens_discovery import project_gphoto_lens
+    from backend import camera_auxiliary_capabilities as caps
+    item = {'name': 'focallength', 'path': '/main/capturesettings/focallength',
+            'label_norm': 'focallength', 'widget_type': 3, 'value': 50.0}
+    monkeypatch.setattr(caps, '_walk', lambda _: [item])
+    assert project_gphoto_lens(None)['focal_length_mm'] == 50
+    item['widget_type'] = 1
+    assert project_gphoto_lens(None)['focal_length_mm'] is None

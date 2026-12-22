@@ -731,10 +731,10 @@ class RuntimeController:
         if operation == "camera.usb_optics_refresh":
             from backend.lens_discovery import refresh_usb_optics
             from backend.sony_registry_operations import _persist_rig_config
-            if set(payload) != {"rig_id"}:
+            if set(payload) not in ({"rig_id"}, {"rig_id", "select_auto"}) or type(payload.get("select_auto", True)) is not bool:
                 raise ValueError("Invalid optics request")
             return refresh_usb_optics(
-                self.camera_runtime, payload["rig_id"], load_config=load_rig_configuration,
+                self.camera_runtime, payload["rig_id"], select_auto=payload.get("select_auto", True), load_config=load_rig_configuration,
                 save_config=_persist_rig_config, trigger_busy=self.trigger.any_active_or_starting,
                 commit_guard=self.trigger.run_camera_diagnostic,
             )
@@ -759,6 +759,14 @@ class RuntimeController:
             ):
                 return False
             return self.camera_runtime.get_for_rig(rig_id) is not None
+
+        if operation == "camera.usb_maintenance":
+            if set(payload) != {"rig_id", "binding"}:
+                raise ValueError("Invalid USB maintenance request")
+            return self.trigger.run_camera_diagnostic(lambda: self.camera_runtime.usb_maintenance(
+                payload["rig_id"], payload["binding"], config_loader=load_rig_configuration,
+                trigger_busy=self.trigger.any_active_or_starting,
+            ))
 
         if operation == "camera.sony_maintenance":
             if set(payload) != {"rig_id", "mac_address", "action"} or payload["action"] not in ("apply", "sync"):

@@ -142,18 +142,19 @@ def optics_view(rig, info=None):
     optics = rig.get("optics") or {}
     binding = (rig.get("devices") or {}).get("camera")
     sony = is_sony_sdk(binding)
+    usb = isinstance(binding, dict) and binding.get("backend") not in (None, "none", "external", "sony_sdk")
     lens = fresh_sony_lens(info, sony_binding_mac(binding)) if sony else None
     available = lens is not None and _positive(lens.get("focal_length_mm"))
     confirmed_unavailable = lens is not None and not available
     mode = focal_mode(rig)
     return {
         "focal_length_mm": optics.get("focal_length_mm"),
-        "mode": "manual" if confirmed_unavailable or not sony else mode,
+        "mode": "manual" if confirmed_unavailable or not (sony or usb) else mode,
         "preferred_mode": mode,
         "source": optics.get("focal_length_source", "manual"),
-        "auto_available": sony and not confirmed_unavailable,
+        "auto_available": (sony or usb) and not confirmed_unavailable,
         "status": ("available" if available else "unavailable" if confirmed_unavailable
-                   else "stale" if sony else "manual"),
+                   else "stale" if sony or (usb and mode == "auto") else "manual"),
         "lens": lens,
     }
 
@@ -207,6 +208,11 @@ def project_gphoto_lens(camera):
     value = focal.get("value")
     match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*mm\s*", str(value), re.I)
     mm = float(match.group(1)) if match else None
+    # libgphoto2's PTP Focal Length range is expressed in millimetres.
+    if (mm is None and focal.get("path") == "/main/capturesettings/focallength"
+            and focal.get("label_norm") == "focallength"
+            and focal.get("widget_type") == 3 and type(value) in (float, int)):
+        mm = float(value)
     if not _positive(mm):
         mm = None
     model = _text({"text": name.get("value")})
@@ -223,7 +229,7 @@ def project_gphoto_lens(camera):
 
 
 def refresh_usb_optics(runtime, rig_id, *, load_config, save_config, trigger_busy,
-                       commit_guard=lambda fn: fn()):
+                       commit_guard=lambda fn: fn(), select_auto=True):
     """Explicit, single USB read under the same runtime/Trigger admission.
 
     Unlike a persistent Wi-Fi SDK session, USB is deliberately not awakened
@@ -238,11 +244,21 @@ def refresh_usb_optics(runtime, rig_id, *, load_config, save_config, trigger_bus
         binding = (rig or {}).get("devices", {}).get("camera")
         if not isinstance(binding, dict) or is_sony_sdk(binding) or binding.get("backend") in (None, "none", "external"):
             raise ValueError("USB camera required")
+        if not select_auto and focal_mode(rig) != "auto":
+            return {"rig_id": rig_id, "skipped": True}
+        from copy import deepcopy
+        previous_binding = deepcopy(binding)
+        previous_optics = deepcopy(rig.get("optics") or {})
         runtime.reconcile(config)
         worker = runtime.get_for_rig(rig_id)
         if worker is None:
             raise RuntimeError("Camera unavailable")
         lens = worker.read_lens_info()
+        config = load_config()
+        rig = next((r for r in config.get("rigs", []) if r["rig_id"] == rig_id), None)
+        if (not rig or (rig.get("devices") or {}).get("camera") != previous_binding
+                or (rig.get("optics") or {}) != previous_optics):
+            raise RuntimeError("Optics configuration changed during discovery")
         optics = rig.setdefault("optics", {})
         focal = lens.get("focal_length_mm") if isinstance(lens, dict) else None
         if _positive(focal):

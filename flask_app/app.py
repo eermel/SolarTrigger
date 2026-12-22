@@ -1968,6 +1968,7 @@ def api_rig_usb_optics_discover(rig_id):
             result = refresh_usb_optics(
                 runtime, rig_id, load_config=load_rig_configuration,
                 save_config=_persist_rig_config, trigger_busy=_trigger_active_or_starting,
+                commit_guard=_trigger_service.run_camera_diagnostic,
             )
         return jsonify(result)
     except ValueError as exc:
@@ -2188,6 +2189,25 @@ def api_rig_device_inventory_refresh():
             result = {'results': [], 'errors': [{'rig_id': rig_id, 'error': 'OPTICS_REFRESH_UNAVAILABLE'}
                                                 for rig_id in auto_rigs]}
         inventory['sony_optics_refresh'] = result
+    from backend.lens_discovery import refresh_usb_optics
+    usb_results = []
+    for rig in load_rig_configuration().get("rigs", []):
+        binding = (rig.get("devices") or {}).get("camera")
+        if (not (rig.get("enabled") or rig["rig_id"] == 1) or not isinstance(binding, dict)
+                or binding.get("backend") in (None, "none", "external", "sony_sdk")
+                or focal_mode(rig) != "auto"):
+            continue
+        try:
+            runtime = get_camera_worker_runtime(log_fn=log.info)
+            result = (runtime.usb_optics_refresh(rig["rig_id"], select_auto=False) if runtime_client_enabled()
+                      else refresh_usb_optics(runtime, rig["rig_id"], load_config=load_rig_configuration,
+                          save_config=_persist_rig_config, trigger_busy=_trigger_active_or_starting,
+                          commit_guard=_trigger_service.run_camera_diagnostic, select_auto=False))
+            usb_results.append({"rig_id": rig["rig_id"], **result})
+        except (RuntimeError, ValueError, OSError):
+            usb_results.append({"rig_id": rig["rig_id"], "error": "OPTICS_REFRESH_UNAVAILABLE"})
+    if usb_results:
+        inventory["usb_optics_refresh"] = usb_results
     return jsonify(inventory)
 
 
@@ -3879,10 +3899,15 @@ def _sony_camera_maintenance(rig_id, camera_identity, action):
                 return jsonify(error="Camera or system maintenance is running", code="CAMERA_BUSY"), 409
             runtime = get_camera_worker_runtime(log_fn=log.info)
             # Runtime owns admission and the authoritative GPS/focus policy.
+            from backend.sony_worker_binding import is_sony_sdk
             operation = lambda: runtime.sony_maintenance(
                 rig_id, sony_binding_mac(camera_identity), action,
                 gps=lambda: _state_store.snapshot("gps") or {},
                 config_loader=load_rig_configuration, trigger_busy=_trigger_active_or_starting)
+            if not is_sony_sdk(camera_identity):
+                operation = lambda: runtime.usb_maintenance(
+                    rig_id, camera_identity, config_loader=load_rig_configuration,
+                    trigger_busy=_trigger_active_or_starting)
             result = operation() if runtime_client_enabled() else _trigger_service.run_camera_diagnostic(operation)
         return jsonify(result)
     except RuntimeOutcomeUnknownError:
@@ -3913,8 +3938,8 @@ def api_rig_camera_apply_eclipse_settings(rig_id):
         rig = get_rig_manager().get_rig(rig_id)
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
-    if not is_sony_sdk(rig.devices.get("camera")):
-        return jsonify(error="Sony SDK camera required"), 409
+    if not rig.devices.get("camera") or rig.devices["camera"].get("backend") in (None, "none", "external"):
+        return jsonify(error="Configured camera required"), 409
     return _sony_camera_maintenance(rig_id, rig.devices["camera"], "apply")
 
 

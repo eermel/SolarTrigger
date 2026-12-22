@@ -1228,7 +1228,7 @@ function renderRigDevices(payload, inventoryOverride) {
             <div id="rig-${rigId}-lens-data"></div>
             ${usbOptics ? `<button class="btn btn-full" onclick="discoverRigUsbOptics(${rigId}, this)">Detect focal length</button>` : ''}
           </div>
-          <div class="field" ${sonyOptics ? '' : 'hidden'}>
+          <div class="field" ${sonyOptics || usbOptics ? '' : 'hidden'}>
             <label for="rig-${rigId}-focal-mode">Focal length source</label>
             <div class="select-chev"><select id="rig-${rigId}-focal-mode" data-persisted-value="${opticsMode}" onchange="persistRigFocalMode(${rigId}, this)">
               <option value="auto" ${opticsMode === 'auto' ? 'selected' : ''}>Automatic</option>
@@ -1245,7 +1245,7 @@ function renderRigDevices(payload, inventoryOverride) {
               value="${escapeDeviceText(focalValue)}"
               data-persisted-value="${escapeDeviceText(focalValue)}"
               onchange="persistRigFocalLength(${rigId}, this)"
-              ${sonyOptics && opticsMode === 'auto' ? 'disabled' : ''}
+              ${(sonyOptics || usbOptics) && opticsMode === 'auto' ? 'disabled' : ''}
             >
             <small id="rig-${rigId}-focal-source"></small>
           </div>
@@ -1596,6 +1596,9 @@ function renderSonyEclipseSettings(column, rows, stale = false) {
     ['FocusMode', 'Focus mode'], ['AFWithShutter', 'AF with shutter'], ['PreAF', 'Pre-AF'],
   ];
   const byName = new Map((Array.isArray(rows) ? rows : []).map(setting => [setting.name, setting]));
+  for (const [name, label] of [['AutoISO', 'Auto ISO'], ['HighISONR', 'High ISO NR'], ['RAWResolution', 'RAW resolution']]) {
+    if (byName.has(name)) parameters.push([name, label]);
+  }
   const settings = parameters.map(([name, label]) => {
     const row = byName.get(name);
     if (!row || row.status === 'phase') return {label, actual: '—', target: '—', status: 'unknown'};
@@ -1640,6 +1643,12 @@ function renderSonyEclipseSettings(column, rows, stale = false) {
       hint.textContent = 'Set manually on camera';
       status.append(hint);
     }
+    if (setting.access && setting.status !== 'manual') {
+      const hint = document.createElement('span');
+      hint.className = 'sony-setting-manual-hint';
+      hint.textContent = setting.access;
+      status.append(hint);
+    }
     row.append(label, value, target, status);
     list.append(row);
   }
@@ -1654,6 +1663,7 @@ async function runRigCameraMaintenance(rigId, action, button) {
   const controls = [...column.querySelectorAll('button.cam-rig-button')];
   const previousDisabled = controls.map(b => b.disabled);
   const mac = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera?.mac_address;
+  const initialBinding = column.clockBinding;
   let completed = false;
   let busyRejected = false;
   let verifiedInfo = null;
@@ -1677,6 +1687,7 @@ async function runRigCameraMaintenance(rigId, action, button) {
   } finally {
     delete column.dataset.maintenancePending;
     const binding = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera;
+    if (column.clockBinding !== initialBinding) return;
     if (binding?.backend === 'sony_sdk') {
       if (busyRejected && binding.mac_address === mac) {
         // Admission was refused, not a failed/uncertain camera operation.
@@ -1700,8 +1711,13 @@ async function runRigCameraMaintenance(rigId, action, button) {
         controls.filter(b => b.matches('[onclick^="readRigCameraInfo"]')).forEach(b => { b.disabled = false; });
       }
     } else {
-      controls.forEach(b => { b.disabled = false; });
-      await readRigCameraInfo(rigId, column.querySelector('[onclick^="readRigCameraInfo"]'));
+      controls.forEach((b, i) => { b.disabled = previousDisabled[i]; });
+      if (completed && verifiedInfo) renderUsbCameraInfo(column, verifiedInfo);
+      else if (completed) await readRigCameraInfo(rigId, column.querySelector('[onclick^="readRigCameraInfo"]'));
+      else if (!busyRejected) {
+        renderSonyEclipseSettings(column, column.usbSettings, true);
+        column.querySelector('.sony-apply-settings').disabled = true;
+      }
     }
   }
 }
@@ -1718,7 +1734,9 @@ function renderSonyCameraStatus(rigId, info, unavailableLabel = null) {
   const rig = rigDevicesState.rigs.find(candidate => Number(candidate.rig_id) === Number(rigId));
   const binding = rig?.devices?.camera;
   const sony = binding?.backend === 'sony_sdk';
+  const physical = binding?.backend && !['none', 'external'].includes(binding.backend);
   column.querySelectorAll('.sony-camera-meta').forEach(element => { element.hidden = !sony; });
+  column.querySelectorAll('.sony-camera-settings, .sony-apply-settings').forEach(element => { element.hidden = !physical; });
   const test = column.querySelector('[onclick^="testRigCameraPhoto"]');
   const view = info?.sony;
   const matching = sony && view?.mac_address === binding.mac_address;
@@ -1751,7 +1769,7 @@ function renderSonyCameraStatus(rigId, info, unavailableLabel = null) {
   const ready = fresh && info.diagnostic_ready === true;
   const apply = column.querySelector('.sony-apply-settings');
   const sync = column.querySelector('.cam-rig-sync');
-  if (apply) apply.disabled = !ready || column.dataset.maintenancePending === 'true';
+  if (apply && (sony || !physical)) apply.disabled = !ready || column.dataset.maintenancePending === 'true';
   if (sync) {
     sync.textContent = 'Synchronize time';
     sync.disabled = (sony && !ready) || column.dataset.maintenancePending === 'true';
@@ -1836,7 +1854,22 @@ function renderRigOpticsStatus(rig, item) {
   }
 }
 
+function renderUsbOpticsObservation(rigId, optics) {
+  const lens = optics.lens;
+  const set = (suffix, value) => {
+    const node = document.getElementById(`rig-${rigId}-${suffix}`);
+    if (node) node.textContent = value;
+  };
+  set('lens-status', lens?.detected ? 'Lens information detected' : 'No electronic lens information');
+  set('lens-model', lens?.model || '');
+  set('lens-data', [lens?.focal_length_mm != null ? `${lens.focal_length_mm} mm` : '',
+    lens?.aperture != null ? `f/${lens.aperture}` : '', lens?.focus_mode || ''].filter(Boolean).join(' · '));
+  set('focal-source', optics.source === 'auto' ? 'Camera reference (USB read)' : 'Manual entry required');
+}
+
 async function discoverRigUsbOptics(rigId, button) {
+  if (rigOpticsPending.has(Number(rigId))) return;
+  flash(`RIG ${rigId}: detecting focal length…`, 'info');
   rigOpticsPending.add(Number(rigId));
   button.disabled = true;
   try {
@@ -1844,17 +1877,11 @@ async function discoverRigUsbOptics(rigId, button) {
     const optics = await response.json();
     if (!response.ok) throw new Error(optics.error || `HTTP error ${response.status}`);
     await loadRigDevices();
-    const lens = optics.lens;
-    const set = (suffix, value) => {
-      const node = document.getElementById(`rig-${rigId}-${suffix}`);
-      if (node) node.textContent = value;
-    };
-    set('lens-status', lens?.detected ? 'Lens information detected' : 'No electronic lens information');
-    set('lens-model', lens?.model || '');
-    set('lens-data', [lens?.focal_length_mm != null ? `${lens.focal_length_mm} mm` : '',
-      lens?.aperture != null ? `f/${lens.aperture}` : '', lens?.focus_mode || ''].filter(Boolean).join(' · '));
-    set('focal-source', optics.source === 'auto' ? 'Camera reference (USB read)' : 'Manual entry required');
+    renderUsbOpticsObservation(rigId, optics);
+    flash(optics.source === 'auto' ? `RIG ${rigId}: focal length detected: ${optics.focal_length_mm} mm` :
+      `RIG ${rigId}: focal length not detected — manual entry required`, optics.source === 'auto' ? 'green' : 'yellow');
   } catch (error) {
+    if (button.dataset.persistedValue) button.value = button.dataset.persistedValue;
     flash(`RIG ${rigId} optics: ${error.message}`, 'red');
   } finally {
     button.disabled = false;
@@ -1869,6 +1896,10 @@ async function persistRigFocalMode(rigId, select) {
   const mode = select.value;
   const rig = rigDevicesState.rigs.find(r => Number(r.rig_id) === rigId);
   const mac = rig?.devices?.camera?.mac_address;
+  if (mode === 'auto' && rig?.devices?.camera?.backend !== 'sony_sdk') {
+    await discoverRigUsbOptics(rigId, select);
+    return;
+  }
   const input = document.getElementById(`rig-${rigId}-focal`);
   const previousInputDisabled = input?.disabled;
   const status = (message) => {
@@ -2048,6 +2079,18 @@ function renderRigCameraTimeSync(column, sync) {
     + (sync.status === 'verified' && sync.timezone_verified !== true ? ' · timezone not verified' : '');
 }
 
+function renderUsbCameraInfo(column, data) {
+  column.usbSettings = data.eclipse_settings;
+  renderSonyEclipseSettings(column, column.usbSettings);
+  const apply = column.querySelector('.sony-apply-settings');
+  if (apply) apply.disabled = !Array.isArray(column.usbSettings);
+  renderRigCameraBattery(column.querySelector('.cam-rig-battery'), data.battery);
+  renderRigCameraStorage(column, data.storage_info);
+  renderRigCameraTimeSync(column, data.time_sync);
+  const lastRead = column.querySelector('.cam-rig-last-read');
+  if (lastRead) lastRead.textContent = data.observed_at_utc || '—';
+}
+
 async function readRigCameraInfo(rigId, button) {
   const column = document.getElementById(`cam-rig-column-${rigId}`);
   if (!column || column.dataset.readPending === 'true' || column.dataset.maintenancePending === 'true' ||
@@ -2056,15 +2099,15 @@ async function readRigCameraInfo(rigId, button) {
   const binding = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera;
   const sony = binding?.backend === 'sony_sdk';
   let sonyInfo = null;
+  let usbInfo = null;
+  const initialBinding = column.clockBinding;
   let busyRejected = false;
   const controls = [...column.querySelectorAll('button.cam-rig-button')];
   const previousDisabled = controls.map(control => control.disabled);
   const message = column.querySelector('.cam-rig-maintenance-result');
   if (message) message.textContent = '';
   column.dataset.readPending = 'true';
-  if (sony) {
-    column.querySelectorAll('button.cam-rig-button').forEach(control => { control.disabled = true; });
-  }
+  column.querySelectorAll('button.cam-rig-button').forEach(control => { control.disabled = true; });
   const lastRead = column.querySelector('.cam-rig-last-read');
 
   if (button) button.disabled = true;
@@ -2089,6 +2132,7 @@ async function readRigCameraInfo(rigId, button) {
       throw new Error(data.error || `HTTP error ${response.status}`);
     }
 
+    if (column.clockBinding !== initialBinding) throw new Error('Camera binding changed');
     if (sony) {
       const currentBinding = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera;
       if (currentBinding?.backend !== 'sony_sdk' || currentBinding.mac_address !== binding.mac_address ||
@@ -2112,10 +2156,7 @@ async function readRigCameraInfo(rigId, button) {
 
     const battery = column.querySelector('.cam-rig-battery');
     renderRigCameraBattery(battery, data.battery);
-    if (!sony) {
-      renderRigCameraStorage(column, data.storage_info);
-      renderRigCameraTimeSync(column, data.time_sync);
-    }
+    if (!sony) usbInfo = data;
 
     if (lastRead && !data.sony) {
       lastRead.textContent = data.observed_at_utc || '—';
@@ -2127,6 +2168,15 @@ async function readRigCameraInfo(rigId, button) {
     flash(`RIG ${rigId} camera: ${error.message}`, busyRejected ? 'yellow' : 'red');
   } finally {
     delete column.dataset.readPending;
+    if (column.clockBinding !== initialBinding) return;
+    if (!sony) {
+      controls.forEach((control, i) => { control.disabled = previousDisabled[i]; });
+      if (usbInfo) renderUsbCameraInfo(column, usbInfo);
+      else if (!busyRejected) {
+        renderSonyEclipseSettings(column, column.usbSettings, true);
+        column.querySelector('.sony-apply-settings').disabled = true;
+      }
+    }
     if (sony) {
       const currentBinding = rigDevicesState.rigs.find(rig => Number(rig.rig_id) === Number(rigId))?.devices?.camera;
       if (busyRejected && currentBinding?.backend === 'sony_sdk' && currentBinding.mac_address === binding.mac_address) {
@@ -2432,9 +2482,20 @@ function updateRigs(rigs) {
 
       const camera = rig.devices && rig.devices.camera;
       const cameraMac = camera?.backend === 'sony_sdk' ? camera.mac_address : null;
-      const clockBinding = JSON.stringify([camera?.backend, cameraMac, camera?.serial, camera?.fallback_physical_path]);
+      const clockBinding = JSON.stringify([camera?.backend, cameraMac, camera?.serial, camera?.fallback_physical_path, camera?.device_id]);
       if (cameraRigColumn.clockBinding !== clockBinding) {
         cameraRigColumn.clockBinding = clockBinding;
+        delete cameraRigColumn.usbSettings;
+        renderSonyCameraStatus(defaultRig.rig_id, null, 'Read Info required');
+        if (camera?.backend !== 'sony_sdk') {
+          renderSonyEclipseSettings(cameraRigColumn, null);
+          const applyButton = cameraRigColumn.querySelector('.sony-apply-settings');
+          if (applyButton) applyButton.disabled = true;
+          renderRigCameraBattery(cameraRigColumn.querySelector('.cam-rig-battery'), null);
+          renderRigCameraStorage(cameraRigColumn, null);
+          const last = cameraRigColumn.querySelector('.cam-rig-last-read');
+          if (last) last.textContent = '—';
+        }
         const clockStatus = cameraRigColumn.querySelector('.cam-rig-time-sync');
         if (clockStatus) clockStatus.textContent = 'Not verified this session';
       }
@@ -2601,10 +2662,14 @@ async function refreshRigDevices() {
     // The inventory POST already requested fresh automatic lens readings in
     // the runtime. Display its status; the browser never changes optics itself.
     await refreshSonyDeviceStatus();
+    for (const item of inventory.usb_optics_refresh || []) {
+      if (!item.error && !item.skipped) renderUsbOpticsObservation(item.rig_id, item);
+    }
     await loadUsbDeviceInventory();
     await pollCameraCharacterization();
     await pollCameraValidation();
-    const opticsErrors = inventory.sony_optics_refresh?.errors || [];
+    const opticsErrors = [...(inventory.sony_optics_refresh?.errors || []),
+      ...(inventory.usb_optics_refresh || []).filter(item => item.error || (item.status === 'unavailable')).map(item => ({...item, error: item.error || 'Manual entry required'}))];
     if (opticsErrors.length) {
       flash(`Device inventory refreshed · Focal length not refreshed: ${opticsErrors.map(item => `RIG ${item.rig_id} (${item.error})`).join(', ')}`, 'yellow');
     } else {

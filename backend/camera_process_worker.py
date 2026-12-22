@@ -314,6 +314,7 @@ class ProcessCameraWorker:
             "get_battery_level",
             "read_info",
             "read_lens_info",
+            "apply_eclipse_settings",
             "sync_datetime",
             "probe_info",
             "test_photo",
@@ -1043,6 +1044,9 @@ class ProcessCameraWorker:
                 info["sony"].update(busy_owner_thread=thread, busy_owner_operation=operation,
                                     busy_elapsed_ms=round(max(0, time.monotonic()-since)*1000, 1))
         return info
+
+    def apply_eclipse_settings(self):
+        return self._diagnostic_remote_call("apply_eclipse_settings")
 
     def read_lens_info(self):
         return self._diagnostic_remote_call("read_lens_info")

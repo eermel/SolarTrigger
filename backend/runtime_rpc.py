@@ -183,7 +183,7 @@ class RuntimeClient:
         replay_safe = (operation != "camera.sony_test_photo" and operation not in {
             'camera.sony_characterization.start', 'camera.sony_characterization.answer',
             'camera.sony_characterization.cancel', 'camera.sony_optics_refresh',
-            'camera.sony_optics_refresh_all'})
+            'camera.sony_optics_refresh_all', 'camera.usb_maintenance', 'camera.usb_optics_refresh'})
         for attempt in range(2 if replay_safe else 1):
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.settimeout(effective_timeout)
@@ -364,8 +364,11 @@ class RemoteCameraWorkerRuntime:
     def sony_optics_refresh_all(self):
         return self._client.call("camera.sony_optics_refresh_all", {}, timeout=90.0)
 
-    def usb_optics_refresh(self, rig_id):
-        return self._client.call("camera.usb_optics_refresh", {"rig_id": rig_id}, timeout=90.0)
+    def usb_optics_refresh(self, rig_id, *, select_auto=True):
+        return self._client.call("camera.usb_optics_refresh", {"rig_id": rig_id, "select_auto": select_auto}, timeout=90.0)
+
+    def usb_maintenance(self, rig_id, binding, **_kwargs):
+        return self._client.call("camera.usb_maintenance", {"rig_id": rig_id, "binding": binding}, timeout=180.0)
 
     def sony_maintenance(self, rig_id, mac, action, **_kwargs):
         return self._client.call("camera.sony_maintenance", {

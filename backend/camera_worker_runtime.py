@@ -508,6 +508,37 @@ class CameraWorkerRuntime:
         return self._sony_bound_diagnostic(rig_id, mac, lambda worker: worker.test_sony_photo(speed),
                                            trigger_busy=trigger_busy)
 
+    def usb_maintenance(self, rig_id, binding, *, config_loader, trigger_busy):
+        from backend.device_identity import identity_key
+        from backend.generic_worker import BusyDeviceError
+        from backend.runtime_interlock import TriggerActiveError
+        if type(rig_id) is not int or not 1 <= rig_id <= 4 or not isinstance(binding, dict):
+            raise ValueError("Invalid camera binding")
+        if trigger_busy():
+            raise TriggerActiveError("Trigger is running or starting")
+        def perform():
+            rig = next((r for r in config_loader().get("rigs", []) if r.get("rig_id") == rig_id), None)
+            entry = (rig or {}).get("devices", {}).get("camera")
+            owned = self._camera_entries.get(rig_id)
+            key = identity_key(binding)
+            if (not key or not entry or not owned or is_sony_sdk(entry)
+                    or (rig_id != 1 and rig.get("enabled") is not True)
+                    or self._ipc_server is not None
+                    or entry.get("backend") != binding.get("backend")
+                    or owned.get("backend") != binding.get("backend")
+                    or identity_key(entry) != key or identity_key(owned) != key):
+                raise ValueError("Camera identity mismatch")
+            worker = self._registry.get(rig_id)
+            if worker is None:
+                raise BusyDeviceError("Camera unavailable")
+            return worker.apply_eclipse_settings()
+        if not self._lock.acquire(blocking=False):
+            raise BusyDeviceError("Camera runtime is busy")
+        try:
+            return self.run_usb_optics_read(perform)
+        finally:
+            self._lock.release()
+
     def sony_maintenance(self, rig_id, mac, action, *, gps, config_loader, trigger_busy):
         from backend.sony_camera_maintenance import clock_reference, decorate_info
         from backend.rig_config import focus_mode

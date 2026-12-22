@@ -192,7 +192,7 @@ def camera_operation_timeout_s(
         )
         return _capture_timeout(estimate, count, base)
 
-    if operation == 'sony_maintenance':
+    if operation in {'sony_maintenance', 'apply_eclipse_settings'}:
         return max(base, 145.0)
 
     if operation == 'sony_characterization_plan':

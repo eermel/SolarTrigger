@@ -602,6 +602,24 @@ class CameraService:
         from backend.lens_discovery import project_gphoto_lens
         return project_gphoto_lens(self.camera)
 
+    def apply_eclipse_settings(self):
+        if not self.connected:
+            self.connect()
+        from backend.usb_camera_maintenance import apply_settings
+        commands = getattr(self.plugin, "commands", {})
+        self.clear_runtime_recovery_state()
+        try:
+            apply_settings(self.camera, commands)
+        finally:
+            self.clear_runtime_recovery_state()
+        info = self.read_info()
+        rows = info.get("eclipse_settings", [])
+        unresolved = [r["label"] for r in rows if r["status"] != "compliant"]
+        return {"status": "partial" if unresolved or not rows else "success",
+                "message": ("Check manually or verify: " + ", ".join(unresolved)
+                            if unresolved else "Settings verified" if rows else "Settings not reported"),
+                "camera_info": info}
+
     def read_info(self):
         state = self.wake_state()
 
@@ -620,7 +638,13 @@ class CameraService:
                 battery = None
 
         storage_info = read_camera_storage(self.camera)
+        from backend.usb_camera_maintenance import read_settings
+        try:
+            settings = read_settings(self.camera, getattr(self.plugin, "commands", {}))
+        except Exception:
+            settings = None
         return {
+            **({"eclipse_settings": settings} if settings is not None else {}),
             "observed_at_utc": datetime.now(timezone.utc).isoformat(),
             "plugin": getattr(self.plugin, "name", None),
             "model": self.model or get_camera_model(self.camera),
