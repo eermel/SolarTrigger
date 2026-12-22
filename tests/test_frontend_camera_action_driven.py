@@ -208,3 +208,16 @@ async function fetch(path,opts){
 })().catch(err=>{console.error(err);process.exitCode=1;});
 """
     subprocess.run([node, '-e', script], check=True, capture_output=True, text=True, timeout=10)
+
+
+def test_usb_focal_length_discovery_has_no_redundant_rig_button():
+    render = block('function renderRigDevices(', 'async function loadRigDevices(')
+    assert 'Detect focal length' not in render
+    assert 'discoverRigUsbOptics(' not in render
+    assert 'persistRigFocalMode(' in render
+    change = block('async function persistRigFocalMode(', 'function renderRigFocusStatus')
+    assert "mode === 'auto' && rig?.devices?.camera?.backend !== 'sony_sdk'" in change
+    assert 'await discoverRigUsbOptics(rigId, select)' in change
+    refresh = block('async function refreshRigDevices(', 'const cameraAddLogState')
+    assert '/api/rigs/devices/refresh' in refresh
+    assert 'inventory.usb_optics_refresh' in refresh

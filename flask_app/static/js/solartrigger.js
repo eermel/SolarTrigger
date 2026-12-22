@@ -1226,7 +1226,6 @@ function renderRigDevices(payload, inventoryOverride) {
             <div class="rig-lens-status" id="rig-${rigId}-lens-status">Lens information unavailable</div>
             <div id="rig-${rigId}-lens-model"></div>
             <div id="rig-${rigId}-lens-data"></div>
-            ${usbOptics ? `<button class="btn btn-full" onclick="discoverRigUsbOptics(${rigId}, this)">Detect focal length</button>` : ''}
           </div>
           <div class="field" ${sonyOptics || usbOptics ? '' : 'hidden'}>
             <label for="rig-${rigId}-focal-mode">Focal length source</label>
