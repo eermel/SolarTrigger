@@ -250,8 +250,10 @@ not report percent. A range is exposed only if the SDK returns its UInt32 range.
 Aperture is the SDK FNumber divided by 100. AF mode and advertised AF choices
 are distinct: MF does not mean that a physical lens is manual-only.
 
-The runtime monitors bound Sony rigs independently of the portal, including
-RIGs being configured while disabled.
+The runtime has no periodic focal-length monitor. Lens discovery is explicitly
+requested by selecting **Auto** or **Refresh devices** (including disabled
+bound RIGs in Auto). Changing the zoom ring alone does not update the persisted
+planning reference. The independent Sony connection supervisor remains active.
 The only persisted planning value is **`rig.optics.focal_length_mm`**.
 Optional `focal_length_mode` (preference) and `focal_length_source` (last
 accepted source) contain only `auto` or `manual`, never another focal value.
@@ -265,8 +267,8 @@ reference. A new camera identity never inherits its predecessor's auto value.
 
 Persistence is serialized against Trigger admission; the runtime also rejects
 changes during capture IPC leases. While a Trigger is active or starting,
-the monitor never alters reference values, logs a confirmed discrepancy once,
-and the compiled plan remains unchanged. Existing preflight identity includes
+explicit lens discovery is rejected before contacting the worker, and the
+compiled plan remains unchanged. Existing preflight identity includes
 the complete persisted RIG, so a focal change invalidates a prior preflight
 token instead of silently reusing stale planning inputs. Server-side UI
 previews use the canonical focal length and do not accept stale browser focal
@@ -674,6 +676,9 @@ Selecting Auto focal length in Devices explicitly reads the bound Sony lens
 and persists the measured focal length in the canonical RIG optics field.
 A confirmed missing/unreported focal length falls back to manual entry; a
 failed or stale camera read preserves the previous configuration.
+Refresh devices reads each bound Sony RIG already in Auto exactly once,
+preserves the operator's manual selection, and reports any failed read.
+No periodic focal discovery runs at startup, idle, or during a sequence.
 
 Last GPS time sync reports the worker's most recent synchronization attempt
 with the synchronized host clock: verified readback, acknowledged but not

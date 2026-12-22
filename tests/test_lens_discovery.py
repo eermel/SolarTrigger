@@ -5,7 +5,7 @@ import pytest
 
 from backend.lens_discovery import (
     project_sony_lens, apply_observations, reset_camera_optics, fresh_sony_lens,
-    optics_view, LensMonitor,
+    optics_view, refresh_auto_sony_optics,
 )
 from backend.camera_worker_runtime import CameraWorkerRuntime
 
@@ -118,27 +118,63 @@ def test_rebinding_clears_only_the_auto_value():
     assert a['optics']['focal_length_mode'] == 'manual'
 
 
-def test_monitor_freezes_during_trigger_and_manual_wins_race():
+def test_explicit_refresh_respects_trigger_and_never_reads_manual_rigs():
     a = rig()
-    config = {'rigs': [a]}
+    manual = rig(2, MAC2, {'focal_length_mm': 430, 'focal_length_mode': 'manual',
+                          'focal_length_source': 'manual'})
+    config = {'rigs': [a, manual]}
     state = {'busy': True}
-    saves, logs = [], []
-    runtime = SimpleNamespace(
-        get_for_rig=lambda _id: SimpleNamespace(sony_status=lambda: info()),
-        persist_optics_update=lambda _config, persist: persist(),
-    )
-    monitor = LensMonitor(runtime, load_config=lambda: config,
-                          save_config=lambda c: saves.append(deepcopy(c)),
-                          trigger_busy=lambda: state['busy'], log=logs.append)
-    assert monitor.tick() == []
-    assert not saves and 'active plan unchanged' in logs[0]
+    saves, reads = [], []
+
+    def read(rig_id, mac, callback, **kwargs):
+        reads.append((rig_id, mac))
+        return callback(SimpleNamespace(probe_info=lambda: info()))
+
+    runtime = SimpleNamespace(run_sony_optics_read=read,
+                              persist_optics_update=lambda _config, persist: persist())
+
+    def refresh():
+        return refresh_auto_sony_optics(runtime, load_config=lambda: config,
+                                       save_config=lambda c: saves.append(deepcopy(c)),
+                                       trigger_busy=lambda: state['busy'])
+
+    assert refresh() == {'results': [], 'errors': [{'rig_id': 1, 'error': 'CAMERA_BUSY'}]}
+    assert not saves and not reads
     state['busy'] = False
-    assert monitor.tick() == [(1, None, 400)]
-    assert len(saves) == 1
-    assert monitor.tick() == []
+    result = refresh()
+    assert not result['errors'] and result['results'][0]['optics']['focal_length_mm'] == 400
+    assert reads == [(1, MAC)] and len(saves) == 1
+    assert manual['optics']['focal_length_mm'] == 430
+    assert not refresh()['errors'] and len(saves) == 1
     a['optics'].update(focal_length_mm=430, focal_length_mode='manual', focal_length_source='manual')
-    assert monitor.tick() == []
-    assert len(saves) == 1
+    assert refresh() == {'results': [], 'errors': []}
+    assert len(saves) == 1 and reads == [(1, MAC), (1, MAC)]
+
+
+def test_explicit_refresh_keeps_auto_preference_and_last_valid_reference_on_failed_read():
+    a = rig(optics={'focal_length_mm': 400, 'focal_length_mode': 'auto',
+                    'focal_length_source': 'auto'})
+    config = {'rigs': [a]}
+    observed = [info(stale=True), info(observed={'detected': False, 'focal_length_mm': None}), info()]
+    saves = []
+
+    def read(rig_id, mac, callback, **kwargs):
+        return callback(SimpleNamespace(probe_info=lambda: observed.pop(0)))
+
+    runtime = SimpleNamespace(run_sony_optics_read=read,
+                              persist_optics_update=lambda c, persist: persist())
+
+    def refresh():
+        return refresh_auto_sony_optics(runtime, load_config=lambda: config,
+                                       save_config=lambda c: saves.append(deepcopy(c)),
+                                       trigger_busy=lambda: False)
+
+    assert refresh()['errors'] == [{'rig_id': 1, 'error': 'LENS_INFORMATION_UNAVAILABLE'}]
+    assert a['optics']['focal_length_mm'] == 400 and not saves
+    assert not refresh()['errors']
+    assert a['optics']['focal_length_mm'] is None and a['optics']['focal_length_mode'] == 'auto'
+    assert not refresh()['errors']
+    assert a['optics']['focal_length_mm'] == 400 and len(saves) == 2
 
 
 def test_runtime_cache_is_updated_without_worker_reconciliation_or_lease():

@@ -2148,7 +2148,7 @@ def _bound_focuser_inventory_reservations():
 
 @app.route("/api/rigs/devices/refresh", methods=["POST"])
 def api_rig_device_inventory_refresh():
-    """Refresh hardware inventory without reprobeing owned devices."""
+    """Operator inventory refresh, including one admitted automatic Sony optics read."""
     kwargs = {
         "reserved_mounts": _bound_mount_inventory_reservations(),
         "reserved_focusers": _bound_focuser_inventory_reservations(),
@@ -2162,6 +2162,26 @@ def api_rig_device_inventory_refresh():
         inventory = registered_inventory(inventory, portal_registry())
     except (OSError, SonyRegistryError):
         pass
+    from backend.lens_discovery import focal_mode, refresh_auto_sony_optics
+    from backend.sony_worker_binding import is_sony_sdk
+    from backend.sony_registry_operations import _persist_rig_config
+    auto_rigs = [rig['rig_id'] for rig in load_rig_configuration().get('rigs', [])
+                 if is_sony_sdk((rig.get('devices') or {}).get('camera')) and focal_mode(rig) == 'auto']
+    if auto_rigs:
+        try:
+            runtime = get_camera_worker_runtime(log_fn=log.info)
+            if runtime_client_enabled():
+                result = runtime.sony_optics_refresh_all()
+            else:
+                result = refresh_auto_sony_optics(runtime, load_config=load_rig_configuration,
+                    save_config=_persist_rig_config, trigger_busy=_trigger_active_or_starting,
+                    commit_guard=_trigger_service.run_camera_diagnostic)
+        except (RuntimeError, OSError):
+            # Inventory remains useful even when Sony optics cannot be read.
+            # Never retry an unknown RPC outcome.
+            result = {'results': [], 'errors': [{'rig_id': rig_id, 'error': 'OPTICS_REFRESH_UNAVAILABLE'}
+                                                for rig_id in auto_rigs]}
+        inventory['sony_optics_refresh'] = result
     return jsonify(inventory)
 
 
@@ -6408,10 +6428,6 @@ def _thread_camera_poll():
         if (not _trigger_active_or_starting()
                 and any(is_sony_sdk((r.get("devices") or {}).get("camera")) for r in config.get("rigs", []))):
             runtime.reconcile(config)
-        from backend.lens_discovery import LensMonitor
-        LensMonitor(runtime, load_config=load_rig_configuration,
-                    save_config=lambda config: save_rig_config(_resolve_rig_config_file(TRIGGER_DIR), config, preserve_owner=True),
-                    trigger_busy=_trigger_active_or_starting, log=log.info).start()
     except Exception:
         log.warning("Sony startup reconciliation failed")
 

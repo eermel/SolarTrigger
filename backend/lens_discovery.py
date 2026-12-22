@@ -7,7 +7,6 @@ unavailable lens until the operator explicitly enters a manual value.
 from __future__ import annotations
 
 import math
-import threading
 import time
 
 from backend.sony_worker_binding import is_sony_sdk, sony_binding_mac
@@ -189,96 +188,6 @@ def apply_observations(config, observations, *, now=None, freshness_s=12):
     return changes
 
 
-class LensMonitor:
-    """Autonomous runtime poll; no browser polling or extra SDK requests needed."""
-
-    def __init__(self, runtime, *, load_config, save_config, trigger_busy,
-                 commit_guard=lambda fn: fn(), log=print, interval=3):
-        self.runtime = runtime
-        self.load_config = load_config
-        self.save_config = save_config
-        self.trigger_busy = trigger_busy
-        self.commit_guard = commit_guard
-        self.log = log
-        self.interval = interval
-        self.stop_event = threading.Event()
-        self.thread = None
-        self._warned = {}
-
-    def tick(self):
-        from backend.runtime_interlock import trigger_idle_section, TriggerActiveError
-        from backend.generic_worker import BusyDeviceError
-        config = self.load_config()
-        observations = {}
-        for rig in config.get("rigs", []):
-            binding = (rig.get("devices") or {}).get("camera")
-            if not is_sony_sdk(binding):
-                continue
-            rig_id, mac = rig["rig_id"], sony_binding_mac(binding)
-            worker = self.runtime.get_for_rig(rig_id)
-            if worker is None:
-                continue
-            try:
-                info = worker.sony_status()
-                lens = fresh_sony_lens(info, mac)
-            except Exception:
-                continue
-            if lens is not None:
-                age = (info.get("sony") or {}).get("age_s")
-                if type(age) not in (int, float) or not math.isfinite(age) or age < 0:
-                    age = 0
-                observations[rig_id] = (mac, lens, time.monotonic() - age)
-        if not observations or self.stop_event.is_set():
-            return []
-        if self.trigger_busy():
-            # Only report changes; never modify a plan already admitted.
-            for rig in config.get("rigs", []):
-                observation = observations.get(rig["rig_id"])
-                if observation and focal_mode(rig) == "auto" and observation[0] == sony_binding_mac((rig.get("devices") or {}).get("camera")):
-                    actual = observation[1].get("focal_length_mm")
-                    old = (rig.get("optics") or {}).get("focal_length_mm")
-                    key = (old, actual)
-                    if actual != old and self._warned.get(rig["rig_id"]) != key:
-                        self.log(f"RIG {rig['rig_id']}: lens focal length changed ({old} -> {actual} mm); active plan unchanged")
-                        self._warned[rig["rig_id"]] = key
-            return []
-        self._warned.clear()
-        def commit():
-            # Reread under admission; a concurrent manual edit or reassignment
-            # wins against an earlier observation.
-            current = self.load_config()
-            changes = apply_observations(current, observations)
-            if changes and not self.stop_event.is_set():
-                self.runtime.persist_optics_update(current, lambda: self.save_config(current))
-                for rig_id, old, new in changes:
-                    self.log(f"RIG {rig_id}: optical focal length {old} -> {new} mm")
-                return changes
-            return []
-        try:
-            with trigger_idle_section(self.trigger_busy):
-                return self.commit_guard(commit)
-        except (TriggerActiveError, BusyDeviceError):
-            return []
-
-    def start(self):
-        if self.thread is None:
-            self.thread = threading.Thread(target=self.run, name="lens-discovery", daemon=True)
-            self.thread.start()
-
-    def run(self):
-        while not self.stop_event.is_set():
-            try:
-                self.tick()
-            except Exception as exc:
-                self.log(f"Lens discovery unavailable: {type(exc).__name__}")
-            self.stop_event.wait(self.interval)
-
-    def stop(self):
-        self.stop_event.set()
-        if self.thread is not None:
-            self.thread.join(timeout=1)
-
-
 def project_gphoto_lens(camera):
     """Best-effort explicit USB read, without taking a photo or using EXIF.
 
@@ -356,8 +265,8 @@ def refresh_usb_optics(runtime, rig_id, *, load_config, save_config, trigger_bus
         return commit_guard(lambda: runtime.run_usb_optics_read(discover))
 
 def refresh_sony_optics(runtime, rig_id, mac, *, load_config, save_config, trigger_busy,
-                        commit_guard=lambda fn: fn()):
-    """Explicit Auto selection: read the physical lens and persist one RIG reference."""
+                        commit_guard=lambda fn: fn(), select_auto=True):
+    """Explicit lens read; only the Auto-selection action may opt into Auto."""
     from copy import deepcopy
     from backend.runtime_interlock import trigger_idle_section
     from backend.sony_sdk_client import normalize_mac, SonyBridgeError
@@ -374,6 +283,8 @@ def refresh_sony_optics(runtime, rig_id, mac, *, load_config, save_config, trigg
 
     def discover(worker):
         initial = matching_rig(load_config())
+        if not select_auto and focal_mode(initial) != 'auto':
+            return {"rig_id": rig_id, "skipped": True}
         previous = deepcopy(initial.get("optics") or {})
         info = worker.probe_info()  # fresh SDK read, not cached sony.status
         lens = fresh_sony_lens(info, mac)
@@ -385,6 +296,14 @@ def refresh_sony_optics(runtime, rig_id, mac, *, load_config, save_config, trigg
             raise RuntimeError("Optics configuration changed during discovery")
         optics = rig.setdefault("optics", {})
         focal = lens.get("focal_length_mm")
+        if not select_auto:
+            # Refresh keeps the selected preference and never overwrites a
+            # manually configured RIG. Confirmed absence clears only auto data.
+            changes = apply_observations(config, {rig_id: (mac, lens, time.monotonic())})
+            if changes:
+                runtime.persist_optics_update(config, lambda: save_config(config))
+            return {"rig_id": rig_id, "mac_address": mac, "optics": optics_view(rig, info),
+                    "focus": focus_view(rig, info)}
         if _positive(focal):
             optics.update(focal_length_mm=focal, focal_length_source="auto", focal_length_mode="auto")
         else:
@@ -398,3 +317,33 @@ def refresh_sony_optics(runtime, rig_id, mac, *, load_config, save_config, trigg
     with trigger_idle_section(trigger_busy):
         return commit_guard(lambda: runtime.run_sony_optics_read(
             rig_id, mac, discover, trigger_busy=trigger_busy))
+
+
+def refresh_auto_sony_optics(runtime, *, load_config, save_config, trigger_busy,
+                             commit_guard=lambda fn: fn()):
+    """Operator Refresh devices: one fresh read per currently automatic Sony RIG.
+
+    Each read uses the existing admission and identity checks. An unavailable
+    RIG is reported, not retried; its last valid reference remains untouched.
+    No background task, no auto selection for a manually configured RIG.
+    """
+    from backend.runtime_interlock import TriggerActiveError
+    from backend.generic_worker import BusyDeviceError
+    from backend.sony_sdk_client import SonyBridgeError
+    results, errors = [], []
+    for rig in load_config().get('rigs', []):
+        binding = (rig.get('devices') or {}).get('camera')
+        if not is_sony_sdk(binding) or focal_mode(rig) != 'auto':
+            continue
+        rig_id = rig['rig_id']
+        try:
+            result = refresh_sony_optics(runtime, rig_id, sony_binding_mac(binding),
+                load_config=load_config, save_config=save_config, trigger_busy=trigger_busy,
+                commit_guard=commit_guard, select_auto=False)
+            if not result.get('skipped'):
+                results.append(result)
+        except (TriggerActiveError, BusyDeviceError, SonyBridgeError, RuntimeError, OSError, ValueError) as exc:
+            code = ('CAMERA_BUSY' if isinstance(exc, (TriggerActiveError, BusyDeviceError))
+                    else getattr(exc, 'code', 'LENS_INFORMATION_UNAVAILABLE'))
+            errors.append({'rig_id': rig_id, 'error': code})
+    return {'results': results, 'errors': errors}

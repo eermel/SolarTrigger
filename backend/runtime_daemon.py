@@ -260,15 +260,6 @@ class RuntimeController:
             run_journal=self.run_journal,
             failure_alert_fn=self._trigger_failure_alert,
         )
-        from backend.lens_discovery import LensMonitor
-        from backend.rig_runtime import _resolve_rig_config_file, TRIGGER_DIR
-        from backend.rig_config import save
-        self.lens_monitor = LensMonitor(
-            self.camera_runtime, load_config=load_rig_configuration,
-            save_config=lambda config: save(_resolve_rig_config_file(TRIGGER_DIR), config, preserve_owner=True),
-            trigger_busy=lambda: self.trigger.any_active_or_starting(),
-            commit_guard=lambda fn: self.trigger.run_camera_diagnostic(fn), log=self._runtime_log,
-        )
         self._shutdown_lock = threading.Lock()
         self._shutdown = False
         # Sessions created through portal RPC are diagnostic/validation leases.
@@ -726,6 +717,17 @@ class RuntimeController:
                 commit_guard=self.trigger.run_camera_diagnostic,
             )
 
+        if operation == "camera.sony_optics_refresh_all":
+            from backend.lens_discovery import refresh_auto_sony_optics
+            from backend.sony_registry_operations import _persist_rig_config
+            if payload:
+                raise ValueError("Invalid optics refresh request")
+            return refresh_auto_sony_optics(
+                self.camera_runtime, load_config=load_rig_configuration,
+                save_config=_persist_rig_config, trigger_busy=self.trigger.any_active_or_starting,
+                commit_guard=self.trigger.run_camera_diagnostic,
+            )
+
         if operation == "camera.usb_optics_refresh":
             from backend.lens_discovery import refresh_usb_optics
             from backend.sony_registry_operations import _persist_rig_config
@@ -851,8 +853,6 @@ class RuntimeController:
             if self._shutdown:
                 return
 
-            if getattr(self, "lens_monitor", None) is not None:
-                self.lens_monitor.stop()
             stop_errors: dict[int, str] = {}
             stop_threads: dict[int, threading.Thread] = {}
 
@@ -1419,7 +1419,6 @@ def main(argv=None) -> int:
             os.getpid(),
             args.socket,
         )
-        controller.lens_monitor.start()
         controller.announce_ready()
         server.serve_forever(poll_interval=0.2)
     finally:

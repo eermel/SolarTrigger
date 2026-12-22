@@ -227,3 +227,38 @@ def test_post_rejects_non_pilotable_inventory_device(
     assert response.status_code == 400
     assert "not pilotable" in response.get_json()["error"].lower()
     assert config_path.read_bytes() == before
+
+
+def test_refresh_requests_one_runtime_optics_read_only_for_auto_sony(inventory_api, monkeypatch):
+    from types import SimpleNamespace
+    client, _ = inventory_api
+    config = _config()
+    rig = config["rigs"][0]
+    rig["devices"]["camera"] = {
+        "backend": "sony_sdk", "transport": "wifi",
+        "device_id": "sony:02:00:00:00:00:01", "mac_address": "02:00:00:00:00:01",
+    }
+    rig["optics"]["focal_length_mode"] = "auto"
+    calls = []
+    result = {"results": [], "errors": [{"rig_id": 1, "error": "CAMERA_BUSY"}]}
+    monkeypatch.setattr(flask_module, "load_rig_configuration", lambda: deepcopy(config))
+    monkeypatch.setattr(flask_module, "refresh_inventory",
+                        lambda **_: {"camera": [], "mount": [], "focuser": []})
+    monkeypatch.setattr(flask_module, "runtime_client_enabled", lambda: True)
+
+    def refresh():
+        calls.append("refresh")
+        return result
+
+    monkeypatch.setattr(flask_module, "get_camera_worker_runtime",
+                        lambda **_: SimpleNamespace(sony_optics_refresh_all=refresh))
+    response = client.post("/api/rigs/devices/refresh")
+    assert response.status_code == 200
+    assert response.get_json()["sony_optics_refresh"] == result
+    assert calls == ["refresh"]
+
+    rig["optics"]["focal_length_mode"] = "manual"
+    response = client.post("/api/rigs/devices/refresh")
+    assert response.status_code == 200
+    assert "sony_optics_refresh" not in response.get_json()
+    assert calls == ["refresh"]

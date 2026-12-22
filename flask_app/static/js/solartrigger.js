@@ -2543,12 +2543,17 @@ async function refreshRigDevices() {
     renderDevices(devices);
     updateControlsVisibility(devices);
 
-    // Explicit RIG refresh also reads the runtime's detected Sony lens/focus
-    // values. No camera-maintenance read and no override of manual optics.
+    // The inventory POST already requested fresh automatic lens readings in
+    // the runtime. Display its status; the browser never changes optics itself.
     await refreshSonyDeviceStatus();
     await pollCameraCharacterization();
     await pollCameraValidation();
-    flash('Device inventory refreshed', 'green');
+    const opticsErrors = inventory.sony_optics_refresh?.errors || [];
+    if (opticsErrors.length) {
+      flash(`Device inventory refreshed · Focal length not refreshed: ${opticsErrors.map(item => `RIG ${item.rig_id} (${item.error})`).join(', ')}`, 'yellow');
+    } else {
+      flash('Device inventory refreshed', 'green');
+    }
   } catch (error) {
     flash(`Detection: ${error.message}`, 'red');
   } finally {
