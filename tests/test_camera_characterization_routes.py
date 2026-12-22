@@ -124,3 +124,20 @@ def test_status_exposes_new_and_characterized_cameras_in_one_qualification_list(
     assert [(item["transport_locator"], item["characterized"]) for item in payload["qualification_candidates"]] == [
         ("usb:1,1", False), ("usb:1,2", True)
     ]
+
+
+def test_enrich_starts_only_functional_job(api, monkeypatch):
+    from types import SimpleNamespace
+    client, job = api
+    entry = {"manufacturer": "Test", "model": "Camera", "serial": "1234",
+             "transport_locator": "usb:001,002", "present": True,
+             "pilotable": True, "backend": "profile-test"}
+    monkeypatch.setattr(routes, "get_cached_inventory", lambda: {"camera": [entry]})
+    monkeypatch.setattr(routes, "remote_sony_characterization_status", lambda: None)
+    monkeypatch.setattr(routes, "get_camera_worker_runtime", lambda: SimpleNamespace(release_idle_workers=lambda: None))
+    started = []
+    monkeypatch.setattr(job, "start", lambda selected, **kw: started.append((selected, kw)))
+    response = client.post("/api/camera-characterization/enrich", json={"locator": entry["transport_locator"]})
+    assert response.status_code == 202
+    assert response.get_json()["mode"] == "functional"
+    assert started == [(entry, {"functional_only": True})]

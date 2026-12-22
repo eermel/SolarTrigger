@@ -874,6 +874,19 @@ class ProfilePlugin(CameraPlugin):
         if white_balance is not None and "white_balance" in self.commands:
             required["white_balance"] = white_balance
 
+        # Supplementary settings are applied automatically only if the full
+        # timing qualification measured the camera with those exact defaults.
+        # Functional-only enrichment never promotes a new timing assumption.
+        functional = (self.profile.get("capabilities") or {}).get("maintenance") or {}
+        defaults = functional.get("timing_defaults") or {}
+        if defaults:
+            from backend.usb_camera_maintenance import apply_settings
+            self.clear_runtime_state()
+            try:
+                apply_settings(self.camera, self.commands, {"settings": defaults}, only=defaults, strict=True)
+            finally:
+                self.clear_runtime_state()
+
         # Hardware preflight immediately preceding START already performed the
         # authoritative full-tree GET and primed direct writers. Grant exactly
         # this init_settings()->preflight() call permission to reuse it. If no

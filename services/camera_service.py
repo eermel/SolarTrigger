@@ -608,17 +608,24 @@ class CameraService:
         from backend.usb_camera_maintenance import apply_settings
         commands = getattr(self.plugin, "commands", {})
         self.clear_runtime_recovery_state()
+        functional = (getattr(self.plugin, "profile", {}).get("capabilities") or {}).get("maintenance") or {}
         try:
-            apply_settings(self.camera, commands)
+            changes = apply_settings(self.camera, commands, functional)
         finally:
             self.clear_runtime_recovery_state()
         info = self.read_info()
         rows = info.get("eclipse_settings", [])
         unresolved = [r["label"] for r in rows if r["status"] != "compliant"]
-        return {"status": "partial" if unresolved or not rows else "success",
-                "message": ("Check manually or verify: " + ", ".join(unresolved)
-                            if unresolved else "Settings verified" if rows else "Settings not reported"),
-                "camera_info": info}
+        from backend.usb_camera_maintenance import SPECS
+        baseline = functional.get("timing_defaults") or {}
+        additional = [name for name, command, *_ in SPECS if name in changes
+                      and name not in baseline and not commands.get(command)]
+        message = ("Check manually or verify: " + ", ".join(unresolved)
+                   if unresolved else "Settings verified" if rows else "Settings not reported")
+        if additional:
+            message += " · Newly changed capabilities: validate capture timing before eclipse use"
+        return {"status": "partial" if unresolved or not rows or additional else "success",
+                "message": message, "camera_info": info}
 
     def read_info(self):
         state = self.wake_state()
@@ -640,7 +647,8 @@ class CameraService:
         storage_info = read_camera_storage(self.camera)
         from backend.usb_camera_maintenance import read_settings
         try:
-            settings = read_settings(self.camera, getattr(self.plugin, "commands", {}))
+            settings = read_settings(self.camera, getattr(self.plugin, "commands", {}),
+                                     (getattr(self.plugin, "profile", {}).get("capabilities") or {}).get("maintenance"))
         except Exception:
             settings = None
         return {

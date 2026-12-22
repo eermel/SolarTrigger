@@ -136,9 +136,9 @@
           <div class="characterization-actions">
             <select id="camera-characterization-select" onchange="updateCameraReferenceActions()" class="config-file-select file-select-chevron" aria-label="Camera to characterize" style="flex:1;min-width:0"></select>
             <button class="btn btn-primary" id="camera-characterization-start" onclick="startCameraCharacterization()">Characterize &amp; Validate</button>
-            <select id="camera-reference-action" class="config-file-select file-select-chevron" aria-label="Reference action" onchange="updateCameraReferenceActions()" hidden><option value="validate">Validate reference</option><option value="recharacterize">Re-characterize reference</option></select>
+            <select id="camera-reference-action" class="config-file-select file-select-chevron" aria-label="Reference action" onchange="updateCameraReferenceActions()" hidden><option value="validate">Validate reference</option><option value="recharacterize">Re-characterize reference</option><option value="enrich" hidden>Discover capabilities (no photos)</option></select>
           </div>
-          <p style="font-size:12px">USB: A successful characterization automatically starts end-to-end validation. RAW files remain on the card. Sony Wi-Fi: select any registered camera, with or without a RIG. An existing model reference is reused. Each physical camera is automatically validated, including timed captures, before it is operational.</p>
+          <p style="font-size:12px">USB: Discover capabilities without taking photos. After a successful full characterization, end-to-end validation starts automatically. RAW files remain on the card. Sony Wi-Fi: select any registered camera, with or without a RIG. An existing model reference is reused. Each physical camera is automatically validated, including timed captures, before it is operational.</p>
           <div id="camera-characterization-question" hidden>
             <p id="camera-characterization-prompt"></p>
             <button class="btn btn-primary" onclick="answerCameraCharacterization(true)">YES — PHOTOS TAKEN</button>

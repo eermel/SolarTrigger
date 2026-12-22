@@ -528,7 +528,7 @@ class CharacterizationJob:
         except Exception:
             return False
 
-    def start(self, entry, root=ROOT, *, replace_existing=False):
+    def start(self, entry, root=ROOT, *, replace_existing=False, functional_only=False):
         events = None
         commands = None
         process = None
@@ -559,6 +559,7 @@ class CharacterizationJob:
                     events,
                     commands,
                     os.getpid(),
+                    bool(functional_only),
                 ),
                 name=f"camera-characterization-{self.job_id[:8]}",
                 daemon=True,
@@ -786,6 +787,7 @@ def _characterization_process_main(
     events,
     commands,
     expected_parent_pid,
+    functional_only=False,
 ):
     """Run native camera qualification outside the web-server process."""
 
@@ -822,6 +824,14 @@ def _characterization_process_main(
             ports[ports.lookup_path(entry["transport_locator"])]
         )
         camera.init()
+        if functional_only:
+            verify_functional_identity(camera, entry)
+            summary["mode"] = "functional"
+            summary["captures"] = 0
+            summary["files"] = enrich_functional_profile(camera, entry, root, job)
+            summary["status"] = "SUCCESS"
+            job.log("Functional characterization complete; no RAW captured; timing unchanged")
+            return
         job.checkpoint(phase="characterize")
         profile, timing = characterize(camera, entry, job)
         job.check()
@@ -865,6 +875,91 @@ def _characterization_process_main(
             summary["history_error"] = str(exc)
             job.log(f"History write failed: {exc}")
         events.put(("result", summary))
+
+def verify_functional_identity(camera, entry):
+    """The cached locator alone is not authorization to modify another body."""
+    from backend.device_inventory import _usb_identity, _config_value
+    observed = _usb_identity(entry["transport_locator"])
+    serial = entry.get("serial")
+    if serial:
+        actual = observed.get("serial") or _config_value(camera.get_config(), "serialnumber", "serial", "serial_number")
+        if str(actual or "").strip() != str(serial).strip():
+            raise RuntimeError("USB camera identity changed; refresh devices")
+    else:
+        from backend.camera_profiles import normalized
+        if not entry.get("fallback_physical_path") or observed.get("physical_path") != entry["fallback_physical_path"]:
+            raise RuntimeError("USB camera identity unavailable; refresh devices")
+        actual_model = _config_value(camera.get_config(), "cameramodel", "model", "modelname")
+        detected_model = getattr(camera.get_abilities(), "model", None)
+        if normalized(entry["model"]) not in {normalized(actual_model), normalized(detected_model)}:
+            raise RuntimeError("USB camera model changed; refresh devices")
+
+
+def enrich_functional_profile(camera, entry, root, job):
+    """Only replace the capabilities document; never touch timing or capture commands."""
+    import tempfile
+    from backend.camera_profiles import normalized
+    from backend.camera_auxiliary_capabilities import (
+        _walk, _clock_capability, read_camera_storage, storage_capability_from_snapshot,
+    )
+    from backend.usb_camera_maintenance import characterize_settings
+    from backend.lens_discovery import project_gphoto_lens
+
+    root = Path(root)
+    backend = entry.get("backend", "")
+    if not re.fullmatch(r"profile-[a-z0-9_-]+", backend):
+        raise ValueError("Existing characterized USB profile required")
+    directory = root / "configs/camera_profiles"
+    allowed = root / ("var/generated/camera_profiles" if directory.is_symlink() else "configs/camera_profiles")
+    if directory.resolve() != allowed.resolve():
+        raise ValueError("Unsafe camera profile directory")
+    path = directory / (backend[8:] + ".json")
+    if path.is_symlink():
+        raise ValueError("Unsafe camera profile path")
+    original = path.read_bytes()
+    profile = validate_profile(json.loads(original))
+    if profile["backend"] != backend or any(normalized(profile[k]) != normalized(entry[k]) for k in ("manufacturer", "model")):
+        raise ValueError("Camera profile identity mismatch")
+    timing_path = root / "configs/camera_timing" / (backend[8:] + ".json")
+    timing_original = timing_path.read_bytes()
+    timing = json.loads(timing_original)
+    if any(timing.get(k) != profile[k] for k in ("backend", "manufacturer", "model")):
+        raise ValueError("Timing/profile identity mismatch")
+    from backend.camera_timing import load_camera_timing_profile
+    load_camera_timing_profile(timing_path)
+
+    capabilities = profile.setdefault("capabilities", {})
+    previous = capabilities.get("maintenance") or {}
+    functional = characterize_settings(camera, profile["commands"], job)
+    # This is evidence from the original full timing qualification only.
+    if "timing_defaults" in previous:
+        functional["timing_defaults"] = deepcopy(previous["timing_defaults"])
+    capabilities["maintenance"] = functional
+    if not (capabilities.get("clock") or {}).get("local_sync_supported"):
+        capabilities["clock"] = _clock_capability(camera, _walk(camera), job.log)
+    capabilities["storage"] = storage_capability_from_snapshot(read_camera_storage(camera))
+    lens = project_gphoto_lens(camera)
+    functional["focal_length_readable"] = lens.get("focal_length_mm") is not None
+    functional["battery_readable"] = any(i.get("name") == "batterylevel" and i.get("value") is not None for i in _walk(camera))
+    validate_profile(profile)
+    job.check()
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as handle:
+            temp = Path(handle.name)
+            json.dump(profile, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temp.chmod(path.stat().st_mode & 0o777)
+        job.check()
+        if path.read_bytes() != original or timing_path.read_bytes() != timing_original:
+            raise RuntimeError("Profile changed during functional characterization")
+        os.replace(temp, path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+    return [str(path.relative_to(root))]
+
 
 def enumerate_widgets(camera):
     result = []
@@ -1716,6 +1811,25 @@ def characterize(camera, entry, job):
         job.log(
             f"OPTIONAL CAPABILITIES probe failed non-fatally: {exc}"
         )
+
+    from backend.usb_camera_maintenance import (
+        characterize_settings, apply_settings, timing_defaults, FunctionalRestoreError,
+    )
+    try:
+        functional = characterize_settings(camera, commands, job)
+        defaults = timing_defaults(functional, commands)
+        apply_settings(camera, commands, functional, only=defaults, strict=True)
+        functional["timing_defaults"] = defaults
+        from backend.lens_discovery import project_gphoto_lens
+        functional["focal_length_readable"] = project_gphoto_lens(camera).get("focal_length_mm") is not None
+        functional["battery_readable"] = "battery" in commands
+        auxiliary_capabilities["maintenance"] = functional
+    except (Cancelled, FunctionalRestoreError):
+        raise
+    except Exception as exc:
+        # A failed application could have changed the timing-critical state.
+        # Do not qualify or publish against an uncertain setup.
+        raise RuntimeError(f"Functional characterization failed: {exc}") from exc
 
     if "battery" not in commands:
         warnings.append("battery: unavailable")

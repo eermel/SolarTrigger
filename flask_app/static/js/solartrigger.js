@@ -2791,20 +2791,27 @@ function updateCameraReferenceActions() {
   const main = document.getElementById('camera-characterization-start');
   const action = document.getElementById('camera-reference-action');
   if (!select || !main || !action) return;
-  const shared = select.selectedOptions[0]?.dataset.referenceAction === 'validate-reference';
-  if (action.dataset.locator !== select.value) {
-    action.value = 'validate';
+  const refAction = select.selectedOptions[0]?.dataset.referenceAction;
+  const shared = refAction === 'validate-reference';
+  const usb = refAction === 'usb-enrich' || refAction === 'usb-validate';
+  const enrichOption = action.querySelector('option[value="enrich"]');
+  if (enrichOption) enrichOption.hidden = !usb;
+  if (action.dataset.locator !== select.value || action.dataset.kind !== refAction) {
+    action.value = refAction === 'usb-enrich' ? 'enrich' : 'validate';
     action.dataset.locator = select.value;
+    action.dataset.kind = refAction || '';
   }
   const running = cameraCharacterizationRunning || Boolean(window.cameraValidationRunning);
   const starting = cameraCharacterizationStarting || cameraValidationStarting;
   const busy = running || starting;
-  main.textContent = running ? 'Cancel' : starting ? 'Starting…' : shared
+  main.textContent = running ? 'Cancel' : starting ? 'Starting…' : usb
+    ? (action.value === 'enrich' ? 'Discover capabilities' : action.value === 'recharacterize' ? 'Full characterization' : 'Validate reference')
+    : shared
     ? (action.value === 'recharacterize' ? 'Re-characterize reference' : 'Validate reference')
     : select.selectedOptions[0]?.dataset.referenceAction === 'recharacterize' ? 'Re-characterize reference' : 'Characterize & Validate';
   select.disabled = busy;
   main.disabled = starting || (!running && (!select.selectedOptions[0] || select.selectedOptions[0].disabled));
-  action.hidden = !shared;
+  action.hidden = !(shared || usb);
   action.disabled = busy || main.disabled;
 }
 
@@ -2825,6 +2832,8 @@ function renderCameraCharacterizationStatus(status) {
       option.disabled = entry.available === false;
       const label = entry.display_label || entry.model || option.value;
       option.textContent = entry.characterized ? label : `NEW · ${label}`;
+      if (entry.reference_action === 'usb-enrich') option.textContent += ' · Capabilities to discover';
+      else if (entry.reference_action === 'usb-validate') option.textContent += ' · Capabilities characterized';
       if (entry.operational) option.textContent += ' · Operational';
       else if (entry.reference_check) option.textContent += ' · Validation required';
       if (entry.state === 'CONNECT_ON_START') option.textContent += ' · Connect on start';
@@ -2880,6 +2889,7 @@ function renderCameraCharacterizationStatus(status) {
 
   const resultStatus = status.result && status.result.status;
   if (!status.running && status.job_id && cameraQualificationLocator &&
+      status.result?.mode !== 'functional' &&
       (resultStatus === 'SUCCESS' || resultStatus === 'PARTIAL') &&
       cameraQualificationAutoValidationJob !== status.job_id) {
     cameraQualificationAutoValidationJob = status.job_id;
@@ -2937,21 +2947,30 @@ async function startCameraCharacterization() {
   if (cameraCharacterizationStarting || cameraValidationStarting) return;
   if (cameraCharacterizationRunning || window.cameraValidationRunning) return cancelCameraQualification();
   const action = document.getElementById('camera-reference-action');
-  return startCameraCharacterizationAction(Boolean(action && !action.hidden && action.value === 'recharacterize'));
+  return startCameraCharacterizationAction(action && !action.hidden ? action.value : 'default');
 }
 
-async function startCameraCharacterizationAction(fullReference) {
+async function startCameraCharacterizationAction(selection) {
+  const fullReference = selection === true || selection === "recharacterize";
   const button = document.getElementById('camera-characterization-start');
   const select = document.getElementById('camera-characterization-select');
   const locator = select ? select.value : '';
   const option = select && select.selectedOptions ? select.selectedOptions[0] : null;
   const characterized = Boolean(option && option.dataset.characterized === '1');
-  const validateReference = !fullReference && option?.dataset.referenceAction === 'validate-reference';
+  const refAction = option?.dataset.referenceAction;
+  const usb = refAction === 'usb-enrich' || refAction === 'usb-validate';
+  const enrich = usb && !fullReference && (selection === 'enrich' || refAction === 'usb-enrich' && selection !== 'validate');
+  const validateUsb = usb && !fullReference && !enrich;
+  const validateReference = !fullReference && refAction === 'validate-reference';
   if (!locator || !option || option.disabled) {
     flash('Select an available camera first.', 'red');
     return;
   }
-  cameraQualificationLocator = locator;
+  if (validateUsb) {
+    cameraQualificationLocator = '';
+    return startAutomaticCameraValidation(locator);
+  }
+  cameraQualificationLocator = enrich ? '' : locator;
   cameraQualificationAutoValidationJob = '';
   cameraAddLogState.characterization = [];
   cameraAddLogState.validation = [];
@@ -2961,7 +2980,7 @@ async function startCameraCharacterizationAction(fullReference) {
   renderCameraAddLog();
 
   cameraCharacterizationStarting = true;
-  cameraCharacterizationStartingMessage = validateReference ? 'Checking shared Sony model reference…' : characterized
+  cameraCharacterizationStartingMessage = enrich ? 'Discovering USB capabilities — no photos…' : validateReference ? 'Checking shared Sony model reference…' : characterized
     ? 'Starting camera re-characterization…'
     : 'Starting camera characterization…';
   if (button) button.disabled = true;
@@ -2971,7 +2990,8 @@ async function startCameraCharacterizationAction(fullReference) {
   await waitForBrowserPaint();
 
   try {
-    if (validateReference) await characterizationRequest('validate-reference', {locator});
+    if (enrich) await characterizationRequest('enrich', {locator});
+    else if (validateReference) await characterizationRequest('validate-reference', {locator});
     else await characterizationRequest(characterized ? 'recharacterize' : 'start', {locator});
   } catch (error) {
     cameraCharacterizationStarting = false;

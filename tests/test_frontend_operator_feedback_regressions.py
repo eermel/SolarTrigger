@@ -66,7 +66,7 @@ def test_add_camera_long_actions_disable_before_network_work():
 
 def test_camera_validation_ui_does_not_describe_plan_runtime():
     assert (
-        "A successful characterization automatically starts end-to-end validation. "
+         "After a successful full characterization, end-to-end validation starts automatically. "
         "RAW files remain on the card."
         in HTML
     )

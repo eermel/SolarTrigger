@@ -66,14 +66,19 @@ def register_characterization_routes(app, trigger_snapshot, emit_fn=None):
             for entry in cameras
             if entry.get("present") and entry.get("pilotable")
         ]
-        snapshot["qualification_candidates"] = [
-            {
-                **entry,
-                "characterized": bool(entry.get("pilotable")),
-            }
-            for entry in cameras
-            if entry.get("present")
-        ]
+        from backend.camera_profiles import profile_for_model
+        from backend.usb_camera_maintenance import functional_complete
+        snapshot["qualification_candidates"] = []
+        for entry in cameras:
+            if not entry.get("present"):
+                continue
+            candidate = {**entry, "characterized": bool(entry.get("pilotable"))}
+            if candidate["characterized"] and str(entry.get("backend", "")).startswith("profile-"):
+                profile = profile_for_model(entry.get("model"))
+                complete = bool(profile and functional_complete(profile))
+                candidate.update(functional_characterized=complete,
+                                 reference_action="usb-validate" if complete else "usb-enrich")
+            snapshot["qualification_candidates"].append(candidate)
         snapshot["inventory_reclassified"] = reclassified_now
         remote = remote_sony_characterization_status()
         if remote is not None:
@@ -210,6 +215,38 @@ def register_characterization_routes(app, trigger_snapshot, emit_fn=None):
             except RuntimeError as exc:
                 return jsonify(error=str(exc)), 409
         return jsonify(status="started", mode="recharacterize"), 202
+
+    @app.post("/api/camera-characterization/enrich")
+    def characterization_enrich():
+        """Functional-only enrichment runs under the same exclusive USB job."""
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict) or not isinstance(payload.get("locator"), str):
+            return jsonify(error="Camera locator is required"), 400
+        if not valid_browser_origin(request.headers.get('Origin'), request.host_url,
+                remote_addr=request.remote_addr, forwarded_proto=request.headers.get('X-Forwarded-Proto'),
+                fetch_site=request.headers.get('Sec-Fetch-Site')):
+            return jsonify(error="Cross-origin request rejected"), 403
+        from backend.camera_validation import JOB as VALIDATION_JOB
+        from backend.system_maintenance import JOB as SYSTEM_JOB, maintenance_helper_running
+        with JOB.lock:
+            matches = [e for e in get_cached_inventory()["camera"]
+                       if e.get("transport_locator") == payload["locator"] and e.get("present")
+                       and e.get("pilotable") and str(e.get("backend", "")).startswith("profile-")]
+            if len(matches) != 1:
+                return jsonify(error="Existing USB camera profile required; refresh Devices"), 400
+            def admit():
+                if JOB.running or VALIDATION_JOB.running or SYSTEM_JOB.snapshot().get("running") or maintenance_helper_running():
+                    raise RuntimeError("Camera or system maintenance is running")
+                remote = remote_sony_characterization_status()
+                if remote and remote.get("running"):
+                    raise RuntimeError("Sony characterization is running")
+                get_camera_worker_runtime().release_idle_workers()
+                JOB.start(matches[0], functional_only=True)
+            try:
+                start_maintenance_if_trigger_idle(lambda: _trigger_running(trigger_snapshot), admit)
+            except (TriggerActiveError, RuntimeError) as exc:
+                return jsonify(error=str(exc)), 409
+        return jsonify(status="started", mode="functional"), 202
 
     @app.post("/api/camera-characterization/validate-reference")
     def characterization_validate_reference():
