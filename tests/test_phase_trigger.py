@@ -409,3 +409,76 @@ def test_sony_maintains_idle_tail_before_next_phase():
     assert maintenance
     assert all(name == window.name and tick < window.end-timedelta(seconds=5)
                for name, tick in maintenance)
+
+
+def test_sony_first_partial_after_is_reserved_without_losing_interval():
+    photo = _photo()
+    photo["phases"]["partial"]["interval_s"] = 180
+    schedule = build_phase_schedule(_timeline(), photo)
+    window = schedule.windows[4]
+    clock = _Clock(window.start)
+    targets, logs = [], []
+
+    def enter(_):
+        clock.current += timedelta(seconds=0.25)
+
+    def capture(_window, started, target):
+        targets.append((started, target))
+        clock.current = target + timedelta(seconds=2)
+
+    PhaseRuntime(
+        schedule, now=clock.now, wait_until=clock.wait_until,
+        enter_phase=enter, reconcile_phase=lambda _: None,
+        capture=lambda *_: None, capture_with_target=capture,
+        capture_lead_s=lambda *_: 1.6, reserve_future_target=True,
+        stopped=lambda: len(targets) >= 3, log_error=logs.append,
+        log_timing=logs.append,
+    ).run()
+    first = window.start + timedelta(seconds=1.85)
+    assert [target for _, target in targets] == [
+        first, first + timedelta(seconds=180), first + timedelta(seconds=360)]
+    assert all((target-started).total_seconds() >= 1.599 for started, target in targets)
+    assert len(logs) == 1 and 'SONY_PARTIAL_AFTER_FIRST_TARGET' in logs[0]
+
+
+def test_sony_partial_after_skips_expired_target_without_reanchoring():
+    schedule = build_phase_schedule(_timeline(), _photo())
+    window = schedule.windows[4]
+    clock = _Clock(window.start)
+    targets, logs, reconciliations = [], [], []
+
+    def reconcile(_):
+        reconciliations.append(clock.now())
+        if len(reconciliations) == 1:
+            clock.current += timedelta(seconds=3)
+
+    def capture(_window, started, target):
+        targets.append(target)
+        clock.current = target + timedelta(seconds=2)
+
+    PhaseRuntime(
+        schedule, now=clock.now, wait_until=clock.wait_until,
+        enter_phase=lambda _: None, reconcile_phase=reconcile,
+        capture=lambda *_: None, capture_with_target=capture,
+        capture_lead_s=lambda *_: 1.6, reserve_future_target=True,
+        stopped=lambda: len(targets) >= 2, log_error=logs.append,
+        log_timing=logs.append,
+    ).run()
+    first = window.start + timedelta(seconds=1.6)
+    assert targets == [first + timedelta(seconds=60), first + timedelta(seconds=120)]
+    assert any('SONY_SLOT_MISSED_DURING_SETTINGS' in line for line in logs)
+
+
+def test_sony_partial_after_never_releases_past_end():
+    schedule = build_phase_schedule(_timeline(), _photo())
+    clock = _Clock(schedule.tend - timedelta(seconds=1))
+    captured = []
+    PhaseRuntime(
+        schedule, now=clock.now, wait_until=clock.wait_until,
+        enter_phase=lambda _: None, reconcile_phase=lambda _: None,
+        capture=lambda *_: captured.append(True),
+        capture_lead_s=lambda *_: 1.6, reserve_future_target=True,
+        log_error=lambda _: None,
+    ).run()
+    assert not captured
+    assert clock.now() == schedule.tend

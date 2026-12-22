@@ -612,6 +612,75 @@ physical exposures. Repeat during totality and verify phase boundaries and
 independence of other RIGs. A successful recovery is not production
 qualification.
 
+### Follow-up nominal, resilience and endurance runs
+
+On entering the final partial phase, Sony now establishes the first target
+at the earliest admissible time (phase entry/initialization + SET lead).
+The next target is exactly the configured interval after that first target.
+Only this post-C3 initial grid is changed. The pre-C2 TMAX grid and both
+diamond-ring grids remain unchanged. After the grid is established, a
+missed slot is never replayed and recovery does not shift the grid. A late
+first target beyond TEND is not released.
+
+Use the same native bridge and reference: this is a Python scheduler change.
+The new log marker is `SONY_PARTIAL_AFTER_FIRST_TARGET`.
+
+For an endurance run, extend each partial phase by the requested number of
+minutes. Here 60 adds two hours to the usual approximately 26-minute test,
+without increasing totality duration or repeating the high-cadence phases:
+
+```bash
+sudo ~/solartrigger/venv/bin/python -u -m tools.sony_wifi_dryrun \
+  --rig 1 --extend-partial-minutes 60 \
+  --photo photo_setup_test.json --exposure-opt expo_exposure_opt_NO.json --yes
+```
+
+All captures are real RAWs. Check card capacity and continuous power before
+starting. The tool refuses a scenario crossing the current UTC day. The
+normal runtime remains responsible for safety, timing and STOP. Observe the
+journal without repeatedly querying the camera; STOP remains available via
+the usual Trigger UI/RPC. An idle camera state alone is not evidence that
+the run completed successfully.
+
+For simultaneous Sony RIGs, bind and enable distinct registered cameras,
+validate each reference, and ensure the Exposure Optimization file includes
+all requested RIGs. The same synthetic circumstances and Photo Setup are
+used for each RIG; they have independently frozen inputs, workers and leases:
+
+```bash
+sudo ~/solartrigger/venv/bin/python -u -m tools.sony_wifi_dryrun \
+  --rig 1 --rig 2 \
+  --photo photo_setup_test.json --exposure-opt expo_exposure_opt_NO.json --yes
+```
+
+START is admitted sequentially by the runtime ahead of common TSTART. There
+is no atomic multi-RIG START. If any admission fails, the tool stops issuing
+START requests, reports already confirmed RIGs and exits with an error.
+Previously admitted RIGs remain active; inspect Trigger state and use
+graceful STOP if abandoning the campaign. Do not retry an uncertain START
+or interrupt an atomic PHOTO. No tool-level automatic retry or promotion to
+production is added.
+
+Suggested acceptance sequence:
+1. Short nominal run: all five phases, first final-partial target within its
+   SET lead after phase entry, subsequent partial targets one interval apart.
+2. Short resilience run: manually disconnect one camera during idle in the
+   first partial phase and restore before its next scheduled target. Repeat
+   during totality with enough time left for recovery. Inspect recovery
+   markers, confirmed frames, release deadlines and card files. Never induce
+   failures by erasing native pending/reconciliation state.
+3. Endurance run: powered camera, no intentional faults; verify each phase,
+   counters, no unexplained disconnects/budget violations, and normal exit.
+4. Multi-RIG nominal run, then a link interruption on just one RIG: verify
+   independent progress of the other camera and independent STOP/completion.
+
+Expected intentional slot skips (e.g. a 1 s diamond-ring interval shorter
+than a complete bracket budget) and phase-boundary truncations must be
+distinguished from lost captures. Review `Trigger finished (code 0)` and
+the per-RIG capture summaries, not only disappearance of running state.
+These runs collect hardware evidence; they do not automatically publish any
+qualification or change reference data.
+
 ### USB GPS source in Devices
 
 Devices presents a single GPS USB source, routed through the OS-owned gpsd

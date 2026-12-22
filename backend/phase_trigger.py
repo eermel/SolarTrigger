@@ -254,6 +254,7 @@ class PhaseRuntime:
         next_capture: datetime | None = None
         announced_next_capture: datetime | None = None
         reserved_target = None
+        first_partial_after_target = False
         retry_not_before = None
         maintenance_due = None
         maintenance_error = None
@@ -299,6 +300,7 @@ class PhaseRuntime:
             if active != window:
                 active = window
                 next_capture = self._first_capture(window, current)
+                first_partial_after_target = window.name == PHASE_PARTIAL_AFTER
                 announced_next_capture = None
                 reserved_target = None
                 retry_not_before = None
@@ -330,7 +332,14 @@ class PhaseRuntime:
                 current = self.now()
                 lead = max(0.0, float(self.capture_lead_s(window, next_capture)))
                 earliest = current + timedelta(seconds=lead)
-                if next_capture < earliest:
+                if first_partial_after_target:
+                    # Post-C3 partial has no TMAX-aligned first slot. Establish
+                    # its grid only once SET can actually be admitted, rather
+                    # than losing an entire interval at the phase boundary.
+                    next_capture = max(next_capture, earliest)
+                    first_partial_after_target = False
+                    self.log_timing(f"SONY_PARTIAL_AFTER_FIRST_TARGET target={next_capture.isoformat()}")
+                elif next_capture < earliest:
                     if window.interval_s > 0:
                         missed = ceil((earliest - next_capture).total_seconds() / window.interval_s)
                         next_capture += timedelta(seconds=missed * window.interval_s)

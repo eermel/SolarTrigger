@@ -73,16 +73,25 @@ DEBUG_C4_AFTER_C3_S = 5 * 60 + 12
 DEBUG_TEND_AFTER_C4_S = 3 * 60 + 18
 
 
-def generate_debug_now(now_utc: datetime) -> dict[str, Any]:
-    """Build the short real-time DEBUG circumstances scenario."""
+def generate_debug_now(now_utc: datetime, *, start_delay_s: int = DEBUG_TSTART_DELAY_S,
+                       partial_extension_s: int = 0) -> dict[str, Any]:
+    """Build DEBUG circumstances, optionally lengthening both partial phases.
+
+    Contact separation C2-C3 is unchanged; extension changes no capture
+    settings or phase safety margins. The caller must enforce UTC day bounds.
+    """
+    if type(start_delay_s) is not int or start_delay_s < DEBUG_TSTART_DELAY_S:
+        raise ValueError("DEBUG start delay must be an integer >= 180 seconds")
+    if type(partial_extension_s) is not int or partial_extension_s < 0:
+        raise ValueError("Partial extension must be a nonnegative integer")
     if now_utc.tzinfo is None:
         raise ValueError("now_utc must be timezone-aware")
     now_naive = now_utc.astimezone(timezone.utc).replace(tzinfo=None)
-    tstart = now_naive + timedelta(seconds=DEBUG_TSTART_DELAY_S)
+    tstart = now_naive + timedelta(seconds=start_delay_s)
     c1 = tstart + timedelta(seconds=DEBUG_C1_AFTER_TSTART_S)
-    c2 = c1 + timedelta(seconds=DEBUG_C2_AFTER_C1_S)
+    c2 = c1 + timedelta(seconds=DEBUG_C2_AFTER_C1_S + partial_extension_s)
     c3 = c2 + timedelta(seconds=DEBUG_C3_AFTER_C2_S)
-    c4 = c3 + timedelta(seconds=DEBUG_C4_AFTER_C3_S)
+    c4 = c3 + timedelta(seconds=DEBUG_C4_AFTER_C3_S + partial_extension_s)
     tend = c4 + timedelta(seconds=DEBUG_TEND_AFTER_C4_S)
     tmax = c2 + (c3 - c2) / 2
     def hms(value: datetime) -> str:
