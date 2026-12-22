@@ -825,3 +825,12 @@ only IPC metadata, never a Sony release target. Native SET/readback and one-shot
 release guards remain active; no GPS deadline or release tolerance applies and
 a SET duration overrun does not suppress an otherwise verified emergency
 capture. Ordinary scheduled captures retain all existing timing checks.
+
+### Endurance rehearsal follow-up
+
+A graceful STOP observed during phase initialization, settings reconciliation
+or intent preparation prevents admission of the next PHOTO, in both normal
+and emergency sequences. An already admitted atomic PHOTO is still allowed to
+complete; the existing session cleanup owns any unused prepared token. A
+zero-frame deadline refusal is logged as a truncation, not as a PHOTO event.
+This does not change exposure budgets, phase boundaries or camera settings.

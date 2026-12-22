@@ -606,6 +606,8 @@ def run_emergency_totality(
                     f"capture will still be attempted: {type(exc).__name__}: {exc}"
                 )
 
+        if stopped.is_set():
+            break
         cycle_started_monotonic = time.monotonic()
         intent = CaptureIntent(
             shutter_min=None if speeds is not None else slowest,
@@ -626,6 +628,8 @@ def run_emergency_totality(
         try:
             heartbeat_fn("capture.prepare.begin")
             prepared = camera.prepare_capture(intent)
+            if stopped.is_set():
+                break
             _pulse_capture_begin(heartbeat_fn, prepared)
             result = camera.trigger_prepared(prepared, deadline=None)
             heartbeat_fn("capture.end")
@@ -973,6 +977,8 @@ def main() -> int:
             heartbeat.pulse("capture.prepare.begin")
             try:
                 prepared = camera.prepare_capture(intent)
+                if stopped.is_set():
+                    return False
                 target_wait_s = max(
                     0.0,
                     (photo_instant - clock.now()).total_seconds(),
@@ -1026,10 +1032,13 @@ def main() -> int:
                 f'phase="{_phase_label(window)}" PHOTO frames={frames}'
                 + (f" {exposure_text}" if exposure_text else "")
             )
-            log(
-                f"TRIGGER_PHOTO {photo_log_level(window, photo_instant)} "
-                f"{photo_text}"
-            )
+            # A deadline refusal is already described by the truncation log.
+            # Do not publish a PHOTO event for a group that never fired.
+            if frames or not truncated:
+                log(
+                    f"TRIGGER_PHOTO {photo_log_level(window, photo_instant)} "
+                    f"{photo_text}"
+                )
             return not truncated
 
         def log_next_capture(window: PhaseWindow, target: datetime) -> None:

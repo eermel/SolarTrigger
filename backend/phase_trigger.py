@@ -316,6 +316,8 @@ class PhaseRuntime:
                         f"error={type(exc).__name__}: {exc}"
                     )
 
+            if self.stopped():
+                return
             assert next_capture is not None
             # A retry delay is an admission constraint, not a PHOTO target:
             # subtracting SET lead from it would otherwise erase the delay.
@@ -397,6 +399,10 @@ class PhaseRuntime:
                     f"phase={window.name} stage=settings "
                     f"error={type(exc).__name__}: {exc}"
                 )
+            # STOP may arrive while SET is in progress. Do not admit a fresh
+            # PHOTO after it returns; only an already admitted PHOTO is atomic.
+            if self.stopped():
+                return
             # An emergency override may arrive while phase settings are being
             # reconciled. Re-check it immediately before admitting a new PHOTO
             # group. A group already in progress remains atomic, but once the
