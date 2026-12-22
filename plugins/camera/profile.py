@@ -877,7 +877,7 @@ class ProfilePlugin(CameraPlugin):
         # Supplementary settings are applied automatically only if the full
         # timing qualification measured the camera with those exact defaults.
         # Functional-only enrichment never promotes a new timing assumption.
-        functional = (self.profile.get("capabilities") or {}).get("maintenance") or {}
+        functional = ((getattr(self, "profile", None) or {}).get("capabilities") or {}).get("maintenance") or {}
         defaults = functional.get("timing_defaults") or {}
         if defaults:
             from backend.usb_camera_maintenance import apply_settings

@@ -122,3 +122,53 @@ def test_profile_init_skips_uncharacterized_white_balance():
     )
     assert result["image_format"] == "RAW"
     assert "white_balance" not in result
+
+
+def test_profile_init_never_applies_functional_only_settings(monkeypatch):
+    from backend import usb_camera_maintenance
+    plugin = object.__new__(ProfilePlugin)
+    plugin.commands = {"iso": {"value": "100"}, "raw": {"value": "RAW"}}
+    plugin.profile = {"capabilities": {"maintenance": {
+        "settings": {"AutoISO": {"set_proven": True, "value": "Off"}},
+    }}}
+    plugin.preflight = lambda required: required
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Functional-only discovery must not change timing defaults")
+
+    monkeypatch.setattr(usb_camera_maintenance, "apply_settings", unexpected)
+    assert plugin.init_settings()["iso"] == 100
+    assert plugin._reuse_cached_preflight_once is False
+
+
+def test_profile_init_applies_only_timing_qualified_defaults(monkeypatch):
+    from backend import usb_camera_maintenance
+    plugin = object.__new__(ProfilePlugin)
+    plugin.camera = object()
+    plugin.commands = {"iso": {"value": "100"}, "raw": {"value": "RAW"}}
+    baseline = {"AutoISO": {"path": "/main/capturesettings/autoiso",
+                            "set_proven": True, "value": "Off"}}
+    plugin.profile = {"capabilities": {"maintenance": {
+        "settings": {**baseline, "PreAF": {"set_proven": True, "value": "Off"}},
+        "timing_defaults": baseline,
+    }}}
+    calls = []
+    plugin.clear_runtime_state = lambda: calls.append("clear")
+
+    def apply(camera, commands, functional, *, only, strict):
+        assert camera is plugin.camera
+        assert commands is plugin.commands
+        assert functional == {"settings": baseline}
+        assert set(only) == {"AutoISO"}
+        assert strict is True
+        calls.append("apply")
+
+    def preflight(required):
+        calls.append("preflight")
+        return required
+
+    monkeypatch.setattr(usb_camera_maintenance, "apply_settings", apply)
+    plugin.preflight = preflight
+    assert plugin.init_settings()["image_format"] == "RAW"
+    assert calls == ["clear", "apply", "clear", "preflight"]
+    assert plugin._reuse_cached_preflight_once is False
