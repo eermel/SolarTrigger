@@ -4198,7 +4198,7 @@ def api_eclipse_calculate():
 def api_system_erase_persistent_data_and_reboot():
     payload = request.get_json(silent=True) or {}
 
-    if payload.get("confirmation") != "ERASE ALL PERSISTANT DATA & REBOOT":
+    if payload.get("confirmation") != "RESET ECLIPSE DATA & REBOOT":
         return jsonify({
             "error": "Explicit confirmation is required.",
             "code": "CONFIRMATION_REQUIRED",
@@ -4214,22 +4214,22 @@ def api_system_erase_persistent_data_and_reboot():
     )
     from backend.system_maintenance import JOB, RELEASE_HELPER
 
+    def admit_cleanup():
+        if (_sony_usb_characterization_job.running or _sony_usb_validation_job.running
+                or _calc_lock.locked()):
+            raise RuntimeError("Camera characterization, validation or calculation is running.")
+        if runtime_client_enabled():
+            from backend.camera_characterization_routes import remote_sony_characterization_status
+            if remote_sony_characterization_status()["running"]:
+                raise RuntimeError("Sony characterization is running.")
+        return JOB.start("reset-eclipse-reboot",
+                         ["sudo", "-n", RELEASE_HELPER, "reset-eclipse-reboot"])
+
     try:
-        start_maintenance_if_trigger_idle(
-            _trigger_active_or_starting,
-            lambda: JOB.start(
-                "erase-reboot",
-                [
-                    "sudo",
-                    "-n",
-                    RELEASE_HELPER,
-                    "erase-reboot",
-                ],
-            ),
-        )
+        start_maintenance_if_trigger_idle(_trigger_active_or_starting, admit_cleanup)
     except TriggerActiveError:
         return jsonify({
-            "error": "Persistent data cannot be erased while a trigger is active or starting.",
+            "error": "Eclipse data cannot be cleared while a trigger is active or starting.",
             "code": "TRIGGER_RUNNING",
         }), 409
     except RuntimeError as exc:
@@ -4240,7 +4240,7 @@ def api_system_erase_persistent_data_and_reboot():
 
     return jsonify({
         "status": "rebooting",
-        "message": "Persistent data erase and reboot scheduled.",
+        "message": "Eclipse data cleanup and reboot scheduled.",
     })
 
 

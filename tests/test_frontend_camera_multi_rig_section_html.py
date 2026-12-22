@@ -83,8 +83,8 @@ def test_camera_page_contains_four_complete_rig_columns():
         assert column["id"] == f"cam-rig-column-{rig_id}"
         assert column["rig_id"] == str(rig_id)
         assert [" ".join(parts) for parts in column["buttons"]] == [
-            "Read Info.",
-            "Photo test",
+            "Read information",
+            "Test photo",
             "Apply Eclipse Settings",
             "Synchronize time",
         ]

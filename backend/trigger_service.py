@@ -1,6 +1,7 @@
 from __future__ import annotations
 from pathlib import Path
 import hashlib
+import re
 import json, os, shutil, signal, subprocess, sys, threading, uuid
 from threading import Thread as _HeartbeatThread
 from datetime import datetime, timezone
@@ -15,6 +16,11 @@ from backend.trigger_heartbeat import (
 class TriggerValidationError(RuntimeError):
     def __init__(self, message, code="TRIGGER_INVALID"):
         super().__init__(message); self.code = code
+
+
+def _reported_photo_frames(line):
+    match = re.fullmatch(r'TRIGGER_PHOTO (?:warning|orange|purple|totality) phase="[^"]+" PHOTO frames=([0-9]+)(?: \[.*\])?', line)
+    return int(match.group(1)) if match else None
 
 
 def _utc_today():
@@ -811,6 +817,11 @@ class TriggerService:
         if callable(running) and running() is True:
             raise TriggerValidationError('Sony Wi-Fi characterization is active', 'CAMERA_MAINTENANCE_ACTIVE')
 
+    def _guard_system_maintenance(self):
+        from backend.system_maintenance import maintenance_helper_running
+        if maintenance_helper_running():
+            raise TriggerValidationError("System maintenance is running.", "SYSTEM_MAINTENANCE_RUNNING")
+
     def run_camera_diagnostic(self, callback):
         """Exclude START (including autonomous recovery) throughout a diagnostic.
 
@@ -1137,6 +1148,7 @@ class TriggerService:
 
         with self._lock:
             self._guard_camera_characterization()
+            self._guard_system_maintenance()
             proc = self._procs[rig_id]
             if (
                 self._starting_by_rig[rig_id]
@@ -1653,9 +1665,12 @@ class TriggerService:
                 if dry_run
                 else "real"
             )
+            reported_frames = 0
             self.state.update_trigger_rig(
                 rig_id,
                 {
+                    "frames_reported": 0,
+                    "frames_simulated": bool(simulate),
                     "running": True,
                     "phase": (
                         "totality_override"
@@ -1687,6 +1702,8 @@ class TriggerService:
                 else "► Trigger started."
             )
             self._log_rig(rig_id, label, "success")
+            self.emit("trigger_capture_count", {"rig_id": rig_id, "frames_reported": 0,
+                                                 "frames_simulated": bool(simulate)})
             for raw in iter(stdout_stream.readline, ""):
                 if not raw and proc.poll() is not None:
                     break
@@ -1712,6 +1729,12 @@ class TriggerService:
                                 },
                             )
 
+                    frames = _reported_photo_frames(line)
+                    if frames is not None:
+                        reported_frames += frames
+                        count = {"frames_reported": reported_frames, "frames_simulated": bool(simulate)}
+                        self.state.update_trigger_rig(rig_id, count)
+                        self.emit("trigger_capture_count", {"rig_id": rig_id, **count})
                     line, event_level, public_phase = self._runtime_log_event(line)
                     if event_level is not None:
                         level = event_level
@@ -2102,6 +2125,7 @@ class TriggerService:
 
         with self._lock:
             self._guard_camera_characterization()
+            self._guard_system_maintenance()
             # A Popen-created child is published immediately for ownership
             # safety, but a RIG still in startup is not yet safe to preempt.
             if self._starting_by_rig[rig_id]:
@@ -2118,6 +2142,7 @@ class TriggerService:
 
         with self._lock:
             self._guard_camera_characterization()
+            self._guard_system_maintenance()
             if self._starting_by_rig[rig_id]:
                 return False
             self._starting_by_rig[rig_id] = True

@@ -88,7 +88,7 @@ def test_erase_reboot_rejects_trigger_starting_before_state_publication(
 
     response = client.post(
         "/api/system/erase-persistent-data-and-reboot",
-        json={"confirmation": "ERASE ALL PERSISTANT DATA & REBOOT"},
+        json={"confirmation": "RESET ECLIPSE DATA & REBOOT"},
     )
 
     assert response.status_code == 409
@@ -106,12 +106,12 @@ def test_callable_maintenance_publishes_busy_state_for_entire_action():
         if not release.wait(1.0):
             raise RuntimeError("test action was not released")
 
-    job.start_callable("erase-reboot", action)
+    job.start_callable("reset-eclipse-reboot", action)
     try:
         assert entered.wait(0.5)
         snapshot = job.snapshot()
         assert snapshot["running"] is True
-        assert snapshot["kind"] == "erase-reboot"
+        assert snapshot["kind"] == "reset-eclipse-reboot"
         assert snapshot["status"] == "running"
 
         with pytest.raises(RuntimeError, match="already running"):
@@ -178,18 +178,18 @@ def test_erase_reboot_is_delegated_to_locked_root_helper(monkeypatch):
     flask_module.app.config.update(TESTING=True)
     response = flask_module.app.test_client().post(
         "/api/system/erase-persistent-data-and-reboot",
-        json={"confirmation": "ERASE ALL PERSISTANT DATA & REBOOT"},
+        json={"confirmation": "RESET ECLIPSE DATA & REBOOT"},
     )
 
     assert response.status_code == 200
     assert job.calls == [
         (
-            "erase-reboot",
+            "reset-eclipse-reboot",
             [
                 "sudo",
                 "-n",
                 system_maintenance.RELEASE_HELPER,
-                "erase-reboot",
+                "reset-eclipse-reboot",
             ],
         )
     ]
@@ -201,13 +201,13 @@ def test_release_helper_erase_reboot_uses_detached_locked_worker():
         root / "install" / "solartrigger-release-update"
     ).read_text(encoding="utf-8")
 
-    admission_index = helper.index("    erase-reboot)")
+    admission_index = helper.index("    reset-eclipse-reboot)")
     admission_lock = helper.index(
         "acquire_maintenance_lock",
         admission_index,
     )
     detach_index = helper.index("/usr/bin/systemd-run", admission_lock)
-    worker_index = helper.index("    erase-reboot-worker)", detach_index)
+    worker_index = helper.index("    reset-eclipse-reboot-worker)", detach_index)
     worker_lock = helper.index(
         "acquire_maintenance_lock_wait",
         worker_index,
@@ -223,5 +223,4 @@ def test_release_helper_erase_reboot_uses_detached_locked_worker():
     assert "--property=Type=exec" in helper
     assert '--setenv=SOLARTRIGGER_USER="$APP_USER"' in helper
     assert "--no-block" not in helper[admission_index:worker_index]
-    assert "exec >/dev/null 2>&1" in helper
-    assert "Persistent SolarTrigger data erased. Rebooting Raspberry Pi." in helper
+    assert "Generated eclipse data cleared. Rebooting Raspberry Pi." in helper

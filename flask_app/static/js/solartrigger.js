@@ -262,10 +262,30 @@ function syncAtmosReplaceControl() {
   if (!enabled) replace.checked = false;
 }
 
+let selectedExposureRigId = 1;
+
+function selectExposureRig(rigId) {
+  if (!_exposureOptRigIsActive(rigId)) return;
+  selectedExposureRigId = rigId;
+  refreshExposureOptRigVisibility();
+}
+
 function refreshExposureOptRigVisibility() {
+  if (!_exposureOptRigIsActive(selectedExposureRigId)) selectedExposureRigId = 1;
   for (let rigId = 1; rigId <= 4; rigId += 1) {
     const column = document.getElementById(`camcfg-rig-column-${rigId}`);
     if (column) column.hidden = !_exposureOptRigIsActive(rigId);
+    const active = _exposureOptRigIsActive(rigId);
+    const selected = active && rigId === selectedExposureRigId;
+    if (column && !selected) column.hidden = true;
+    const button = document.getElementById(`exposure-rig-${rigId}`);
+    if (button) {
+      button.hidden = !active;
+      button.setAttribute('aria-pressed', String(selected));
+      button.classList.toggle('active', selected);
+      const rig = rigDevicesState.rigs.find(item => Number(item.rig_id) === rigId);
+      button.textContent = rig?.name || `RIG ${rigId}`;
+    }
   }
 }
 
@@ -2318,6 +2338,13 @@ function selectCameraRig(rigId) {
   renderCameraRigSelection();
 }
 
+function toggleInactiveRigConfig(button) {
+  const column = button.closest('.rig-column');
+  const open = column.classList.toggle('config-open');
+  button.setAttribute('aria-expanded', String(open));
+  button.textContent = open ? 'Collapse' : 'Configure';
+}
+
 function updateRigs(rigs) {
   const updatedRigs = Array.isArray(rigs) ? rigs : DEFAULT_RIGS;
   const cachedById = new Map(rigDevicesState.rigs.map(rig => [Number(rig.rig_id), rig]));
@@ -2340,7 +2367,12 @@ function updateRigs(rigs) {
     const cameraColumn = document.getElementById(`camcfg-rig-column-${defaultRig.rig_id}`);
     const cameraRigColumn = document.getElementById(`cam-rig-column-${defaultRig.rig_id}`);
     const toggle = document.getElementById(`rig-switch-${defaultRig.rig_id}`);
-    if (column) column.classList.toggle('enabled', triggerEnabled);
+    if (column) {
+      column.classList.toggle('enabled', triggerEnabled);
+      const title = column.querySelector('.rig-header .card-title');
+      if (title) title.textContent = rigName === `RIG ${defaultRig.rig_id}`
+        ? rigName : `RIG ${defaultRig.rig_id} — ${rigName}`;
+    }
     if (cameraColumn) {
       cameraColumn.classList.toggle('enabled', triggerEnabled);
 
@@ -2406,9 +2438,11 @@ function updateRigs(rigs) {
     }
     if (toggle) toggle.checked = rig.enabled === true;
   });
+  refreshExposureOptRigVisibility();
   renderCameraRigSelection();
   renderControlsRigSelection();
   renderTriggerRigSelection();
+  renderTriggerRigOverview();
 }
 
 document.addEventListener('change', async event => {
@@ -3189,6 +3223,18 @@ function triggerPhaseRunningState(d, nextPhase) {
   return nextPhase !== 'idle' && nextPhase !== 'failed';
 }
 
+socket.on('trigger_capture_count', d => {
+  const rigId = Number(d?.rig_id);
+  if (!Number.isInteger(rigId) || rigId < 1 || rigId > 4) return;
+  if (!Number.isInteger(d.frames_reported) || d.frames_reported < 0) return;
+  state.triggerRigs[String(rigId)] = {
+    ...state.triggerRigs[String(rigId)],
+    frames_reported: d.frames_reported,
+    frames_simulated: d.frames_simulated === true,
+  };
+  renderTriggerRigOverview();
+});
+
 socket.on('trigger_phase', d => {
   const rigId = Number(d && d.rig_id);
   if (!Number.isInteger(rigId) || rigId < 1 || rigId > 4) return;
@@ -3207,6 +3253,7 @@ socket.on('trigger_phase', d => {
   };
   state.triggerRigs[key].running = triggerPhaseRunningState(d, nextPhase);
 
+  renderTriggerRigOverview();
   if (rigId === selectedTriggerRigId) {
     updateSelectedTriggerPhase();
   }
@@ -4293,7 +4340,34 @@ const PHASE_LABELS = {
   partial_end:  'PARTIAL END',
 };
 
+function renderTriggerRigOverview() {
+  const overview = document.getElementById('trigger-rig-overview');
+  if (!overview) return;
+  const items = activeTriggerRigIds().map(rigId => {
+    const rig = rigDevicesState.rigs.find(item => Number(item.rig_id) === rigId);
+    const observed = state.triggerRigs[String(rigId)];
+    const item = document.createElement('div');
+    item.className = 'trigger-rig-status';
+    const name = document.createElement('strong');
+    name.textContent = rig?.name || `RIG ${rigId}`;
+    const status = document.createElement('span');
+    const phase = observed?.phase;
+    status.textContent = phase ? (PHASE_LABELS[phase] || phase) : 'Not reported';
+    item.classList.toggle('running', observed?.running === true);
+    item.append(name, status);
+    if (Number.isInteger(observed?.frames_reported)) {
+      const count = document.createElement('span');
+      count.textContent = (observed.frames_simulated ? 'Simulated frames' : 'Reported photos')
+        + `: ${observed.frames_reported} (current process)`;
+      item.append(count);
+    }
+    return item;
+  });
+  overview.replaceChildren(...items);
+}
+
 function updateSelectedTriggerPhase() {
+  renderTriggerRigOverview();
   const key = String(selectedTriggerRigId || '');
   const rigState = state.triggerRigs[key] || {};
   updatePhase(rigState.phase || 'idle');
@@ -4450,6 +4524,19 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('cfg-tot-iso').value     = '100';
 });
 function renderContacts(data) {
+  const summary = document.getElementById('eclipse-observation-summary');
+  if (summary) {
+    const location = data._circumstances_location;
+    const lat = location?.latitude ?? location?.lat;
+    const lon = location?.longitude ?? location?.lon;
+    const alt = location?.altitude_m ?? location?.altitude ?? location?.alt;
+    const fields = [data._date || data._date_utc];
+    if (lat != null && lon != null) fields.push(`Calculated for ${lat}°, ${lon}°`);
+    if (alt != null) fields.push(`${alt} m`);
+    if (location?.source) fields.push(String(location.source));
+    summary.textContent = fields.filter(Boolean).join(' · ');
+  }
+
   document.getElementById('contacts-card')?.style && (document.getElementById('contacts-card').style.display = '');
   document.getElementById('eclipse-duration') && (document.getElementById('eclipse-duration').textContent = data._duration || '--');
 
@@ -7358,9 +7445,8 @@ async function clearLog(source = '') {
 async function erasePersistentDataAndReboot() {
   const confirmed = confirm(
     'WARNING\n\n'
-    + 'This will permanently erase ALL persistent user data and reboot the Raspberry Pi.\n\n'
-    + 'Saved RIG assignments, eclipse circumstances, camera configurations, '
-    + 'GPS state and other persisted runtime settings will be lost.\n\n'
+    + 'Delete generated eclipse files, photo setups, exposure optimizations and DEBUG data, then reboot?\n\n'
+    + 'Camera characterizations, registrations, RIG assignments and system settings are retained.\n\n'
     + 'Continue?'
   );
 
@@ -7370,7 +7456,7 @@ async function erasePersistentDataAndReboot() {
 
   if (button) {
     button.disabled = true;
-    button.textContent = '⚠ ERASING DATA — REBOOTING… ⚠';
+    button.textContent = 'Cleanup requested…';
   }
 
   try {
@@ -7378,7 +7464,7 @@ async function erasePersistentDataAndReboot() {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
-        confirmation: 'ERASE ALL PERSISTANT DATA & REBOOT'
+        confirmation: 'RESET ECLIPSE DATA & REBOOT'
       }),
     });
 
@@ -7388,11 +7474,12 @@ async function erasePersistentDataAndReboot() {
       throw new Error(data.error || `HTTP error ${response.status}`);
     }
 
-    flash('Persistent data erased. Raspberry Pi rebooting…', 'yellow');
+    flash('Eclipse data cleanup and reboot requested…', 'yellow');
+    startMaintenancePolling();
   } catch (error) {
     if (button) {
       button.disabled = false;
-      button.textContent = '⚠ ERASE ALL PERSISTANT DATA & REBOOT ⚠';
+      button.textContent = 'Clear eclipse data & reboot';
     }
     flash(`Reset failed: ${error.message}`, 'red');
   }
@@ -8402,6 +8489,11 @@ async function loadMaintenanceStatus(){
       data.ethernet && data.ethernet.connected
     );
 
+    const resetButton = document.getElementById('erase-persistent-data-reboot');
+    if (resetButton && data.kind === 'reset-eclipse-reboot') {
+      resetButton.disabled = Boolean(data.running);
+      if (!data.running) resetButton.textContent = 'Clear eclipse data & reboot';
+    }
     button.disabled = Boolean(data.running) || !ethernetConnected;
     button.textContent = ethernetConnected
       ? 'CHECK AND UPDATE SYSTEM'

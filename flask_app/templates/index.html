@@ -8,7 +8,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>SolarEclipse</title>
+<title>Solar Trigger</title>
 <link rel="icon" type="image/png" href="/static/SolarTrigger_icon.png">
 <link rel="apple-touch-icon" href="/static/SolarTrigger_icon.png">
 <script src="/static/js/socket.io.min.js"></script>
@@ -23,7 +23,8 @@
   <!-- HEADER -->
   <header>
 <div class="header-logo">
-  <img src="/static/SolarTrigger_icon.png" alt="SolarTrigger" width="46" height="46">
+  <img src="/static/SolarTrigger_icon.png" alt="" width="46" height="46">
+  <span class="header-brand">Solar Trigger</span>
 </div>
 <div id="header-time">
   <div style="display:flex;align-items:center;gap:8px;justify-content:center">
@@ -130,8 +131,8 @@
         </div>
 
         <div class="card">
-          <div class="card-title">Camera</div>
-          <div style="display:flex;gap:12px;align-items:center">
+          <div class="card-title">Camera characterization</div>
+          <div class="characterization-actions">
             <select id="camera-characterization-select" onchange="updateCameraReferenceActions()" class="config-file-select file-select-chevron" aria-label="Camera to characterize" style="flex:1;min-width:0"></select>
             <button class="btn btn-primary" id="camera-characterization-start" onclick="startCameraCharacterization()">Characterize &amp; Validate</button>
             <button class="btn" id="camera-reference-recharacterize" onclick="startCameraCharacterizationAction(true)" hidden>Re-characterize reference</button>
@@ -159,17 +160,6 @@
         <div class="system-section system-update-group" data-system-section="update">
           <div class="system-section-title">Update</div>
           <div class="system-section-content">
-        <div class="card devices-reset-card">
-          <div class="card-title">Persistent data</div>
-          <button
-            class="btn btn-danger btn-full"
-            id="erase-persistent-data-reboot"
-            type="button"
-            onclick="erasePersistentDataAndReboot()">
-            ⚠ ERASE ALL PERSISTENT DATA &amp; REBOOT ⚠
-          </button>
-        </div>
-
         <div class="card system-maintenance-card system-maintenance-card--orange">
           <div class="card-title">Update System</div>
 
@@ -187,7 +177,7 @@
         </div>
 
         <div class="card system-maintenance-card system-maintenance-card--blue">
-          <div class="card-title">Update Solar Eclipse Trigger</div>
+          <div class="card-title">Update Solar Trigger</div>
 
           <div id="solartrigger-update-status"></div>
 
@@ -229,6 +219,19 @@
           </div>
         </div>
 
+        <details class="system-advanced"><summary>Advanced settings</summary>
+        <div class="card devices-reset-card">
+          <div class="card-title">Eclipse data</div>
+          <button
+            class="btn btn-danger btn-full"
+            id="erase-persistent-data-reboot"
+            type="button"
+            onclick="erasePersistentDataAndReboot()">
+            Clear eclipse data &amp; reboot
+          </button>
+          <p>Removes generated eclipse and debug data. Camera characterization, registration and RIG settings are retained.</p>
+        </div>
+
         <div class="system-section system-ui-config-group" data-system-section="ui-config">
           <div class="system-section-title">UI Configuration</div>
           <div class="system-section-content">
@@ -265,6 +268,7 @@
         </div>
           </div>
         </div>
+        </details>
       </section>
     </div>
 
@@ -276,18 +280,16 @@
           <div id="devices-list"></div>
         </div>
 
-        <div class="card">
-          <div class="card-title">Device discovery</div>
-          <button class="btn btn-primary btn-full" id="devices-rescan" onclick="refreshRigDevices()">
-          ↻ Refresh devices
-        </button>
+        <div class="devices-toolbar">
+          <strong>RIG configuration</strong>
+          <button class="btn btn-primary" id="devices-rescan" onclick="refreshRigDevices()">↻ Refresh devices</button>
         </div>
 
         <div class="devices-rigs-row" id="devices-rigs-row">
           <div class="card rig-column" id="rig-column-1" data-rig-id="1"><div class="rig-header"><div class="card-title">RIG 1</div><span class="rig-trigger-required" title="RIG 1 always participates in the trigger" style="font-family:var(--mono);font-size:9px;color:var(--accent)">REQUIRED</span></div><div class="rig-body" id="rig-body-1"></div></div>
-          <div class="card rig-column" id="rig-column-2" data-rig-id="2"><div class="rig-header"><div class="card-title">RIG 2</div><div class="focuser-mode-switch rig-mode-switch"><input class="rig-switch" id="rig-switch-2" type="checkbox" role="switch" aria-label="RIG 2 ON/OFF"></div></div><div class="rig-body" id="rig-body-2"></div></div>
-          <div class="card rig-column" id="rig-column-3" data-rig-id="3"><div class="rig-header"><div class="card-title">RIG 3</div><div class="focuser-mode-switch rig-mode-switch"><input class="rig-switch" id="rig-switch-3" type="checkbox" role="switch" aria-label="RIG 3 ON/OFF"></div></div><div class="rig-body" id="rig-body-3"></div></div>
-          <div class="card rig-column" id="rig-column-4" data-rig-id="4"><div class="rig-header"><div class="card-title">RIG 4</div><div class="focuser-mode-switch rig-mode-switch"><input class="rig-switch" id="rig-switch-4" type="checkbox" role="switch" aria-label="RIG 4 ON/OFF"></div></div><div class="rig-body" id="rig-body-4"></div></div>
+          <div class="card rig-column" id="rig-column-2" data-rig-id="2"><div class="rig-header"><div class="card-title">RIG 2</div><button class="btn rig-config-expand" type="button" aria-expanded="false" aria-controls="rig-body-2" onclick="toggleInactiveRigConfig(this)">Configure</button><div class="focuser-mode-switch rig-mode-switch"><input class="rig-switch" id="rig-switch-2" type="checkbox" role="switch" aria-label="RIG 2 ON/OFF"></div></div><div class="rig-body" id="rig-body-2"></div></div>
+          <div class="card rig-column" id="rig-column-3" data-rig-id="3"><div class="rig-header"><div class="card-title">RIG 3</div><button class="btn rig-config-expand" type="button" aria-expanded="false" aria-controls="rig-body-3" onclick="toggleInactiveRigConfig(this)">Configure</button><div class="focuser-mode-switch rig-mode-switch"><input class="rig-switch" id="rig-switch-3" type="checkbox" role="switch" aria-label="RIG 3 ON/OFF"></div></div><div class="rig-body" id="rig-body-3"></div></div>
+          <div class="card rig-column" id="rig-column-4" data-rig-id="4"><div class="rig-header"><div class="card-title">RIG 4</div><button class="btn rig-config-expand" type="button" aria-expanded="false" aria-controls="rig-body-4" onclick="toggleInactiveRigConfig(this)">Configure</button><div class="focuser-mode-switch rig-mode-switch"><input class="rig-switch" id="rig-switch-4" type="checkbox" role="switch" aria-label="RIG 4 ON/OFF"></div></div><div class="rig-body" id="rig-body-4"></div></div>
         </div>
 
       </section>
@@ -344,13 +346,14 @@
 
 <!-- GPS log -->
   <div class="card" style="flex-shrink:0" data-device-section="gps">
-    <div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
+    <details class="optional-log"><summary>GPS log</summary>
+<div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
       <span>GPS log</span>
       <button class="btn btn-secondary" type="button"
         style="font-size:10px;padding:4px 9px"
         onclick="clearLog('gps_sync')">CLEAR</button>
     </div>
-    <div id="log-container-gps_sync" style="height:320px"></div>
+    <div id="log-container-gps_sync" style="height:320px"></div></details>
   </div>
     </div><!-- /page-0 -->
 
@@ -371,14 +374,14 @@
               onclick="saveEclipseConfig()">💾 Save</button>
             <button class="btn btn-secondary" type="button"
               style="font-size:11px;padding:7px 10px"
-              onclick="cleanCircumstances()">🧹 CLEAN</button>
+              onclick="cleanCircumstances()">Delete saved circumstances</button>
           </div>
         </div>
 
         <div class="card">
         <div class="card-title">Observation location</div>
-        <div style="display:flex;flex-direction:column;gap:10px">
-          <div class="grid2">
+        <div class="observation-fields">
+          <div class="observation-pair">
             <div class="field">
               <label>Latitude</label>
               <input type="number" id="inp-lat" placeholder="25.6872" step="0.0001">
@@ -388,7 +391,7 @@
               <input type="number" id="inp-lon" placeholder="32.6396" step="0.0001">
             </div>
           </div>
-          <div class="grid2">
+          <div class="observation-pair">
             <div class="field">
               <label>Altitude (m)</label>
               <input type="number" id="inp-alt" placeholder="80" step="1">
@@ -417,6 +420,7 @@
       <!-- Circonstances — résultats Jubier -->
       <div class="card" id="contacts-card" style="display:none">
         <div class="card-title">Circumstances</div>
+        <div id="eclipse-observation-summary" class="controls-target-label"></div>
         <div class="contacts" id="contacts-list"></div>
         <div class="sep" style="margin:10px 0"></div>
         <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px">
@@ -442,13 +446,14 @@
       <!-- Circonstances — résultats Jubier -->
 <!-- Journal Calculateur -->
   <div class="card" style="flex-shrink:0">
-    <div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
+    <details class="optional-log"><summary>Calculation log</summary>
+<div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
       <span>Log</span>
       <button class="btn btn-secondary" type="button"
         style="font-size:10px;padding:4px 9px"
         onclick="clearLog('calculator')">CLEAR</button>
     </div>
-    <div id="log-container-calculator" style="height:320px"></div>
+    <div id="log-container-calculator" style="height:320px"></div></details>
   </div>
       </div><!-- /page-1 -->
 
@@ -467,7 +472,7 @@
           <button class="btn btn-primary" style="font-size:11px;padding:7px 10px"
             onclick="saveCameraConfig()">💾 Save</button>
           <button class="btn btn-secondary" type="button" style="font-size:11px;padding:7px 10px"
-            onclick="cleanCameraConfigs()">🧹 CLEAN</button>
+            onclick="cleanCameraConfigs()">Delete saved photo setups</button>
         </div>
         <div class="grid2" style="margin-top:10px">
           <div class="field"><label>SEQUENCE MARGIN (MIN)</label>
@@ -479,6 +484,7 @@
         </div>
       </div>
 
+      <div class="photo-phase-grid">
       <!-- ── CARD 2 : Phase Partielle ── -->
       <div class="card">
         <div class="card-title" style="color:var(--purple)">🌙 PARTIAL PHASE</div>
@@ -501,10 +507,10 @@
           </div>
         </div>
         <div class="grid2">
-          <div class="field"><label>Minimum shutter speed (slowest)</label>
+          <div class="field"><label>Slowest shutter speed</label>
             <select id="cfg-partial-shutter-min" class="file-select-chevron"><option value="8">8s</option><option value="4">4s</option><option value="2">2s</option><option value="1">1s</option><option value="1/2">1/2</option><option value="1/4">1/4</option><option value="1/8">1/8</option><option value="1/15">1/15</option><option value="1/30">1/30</option><option value="1/60">1/60</option><option value="1/125">1/125</option><option value="1/250">1/250</option><option value="1/500" selected>1/500</option><option value="1/1000">1/1000</option><option value="1/2000">1/2000</option><option value="1/4000">1/4000</option><option value="1/8000">1/8000</option></select>
           </div>
-          <div class="field"><label>Maximum shutter speed (fastest)</label>
+          <div class="field"><label>Fastest shutter speed</label>
             <select id="cfg-partial-shutter-max" class="file-select-chevron"><option value="8">8s</option><option value="4">4s</option><option value="2">2s</option><option value="1">1s</option><option value="1/2">1/2</option><option value="1/4">1/4</option><option value="1/8">1/8</option><option value="1/15">1/15</option><option value="1/30">1/30</option><option value="1/60">1/60</option><option value="1/125">1/125</option><option value="1/250">1/250</option><option value="1/500" selected>1/500</option><option value="1/1000">1/1000</option><option value="1/2000">1/2000</option><option value="1/4000">1/4000</option><option value="1/8000">1/8000</option></select>
           </div>
         </div>
@@ -544,10 +550,10 @@
           </div>
         </div>
         <div class="grid2">
-          <div class="field"><label>Minimum shutter speed (slowest)</label>
+          <div class="field"><label>Slowest shutter speed</label>
             <select id="cfg-dr-shutter-min" class="file-select-chevron"><option value="8">8s</option><option value="4">4s</option><option value="2">2s</option><option value="1">1s</option><option value="1/2">1/2</option><option value="1/4">1/4</option><option value="1/8">1/8</option><option value="1/15">1/15</option><option value="1/30">1/30</option><option value="1/60">1/60</option><option value="1/125">1/125</option><option value="1/250">1/250</option><option value="1/500" selected>1/500</option><option value="1/1000">1/1000</option><option value="1/2000">1/2000</option><option value="1/4000">1/4000</option><option value="1/8000">1/8000</option></select>
           </div>
-          <div class="field"><label>Maximum shutter speed (fastest)</label>
+          <div class="field"><label>Fastest shutter speed</label>
             <select id="cfg-dr-shutter-max" class="file-select-chevron"><option value="8">8s</option><option value="4">4s</option><option value="2">2s</option><option value="1">1s</option><option value="1/2">1/2</option><option value="1/4">1/4</option><option value="1/8">1/8</option><option value="1/15">1/15</option><option value="1/30">1/30</option><option value="1/60">1/60</option><option value="1/125">1/125</option><option value="1/250">1/250</option><option value="1/500">1/500</option><option value="1/1000">1/1000</option><option value="1/2000" selected>1/2000</option><option value="1/4000">1/4000</option><option value="1/8000">1/8000</option></select>
           </div>
         </div>
@@ -571,16 +577,17 @@
           </div>
         </div>
         <div class="grid2">
-          <div class="field"><label>Minimum shutter speed (slowest)</label>
+          <div class="field"><label>Slowest shutter speed</label>
             <select id="cfg-tot-shutter-min" class="file-select-chevron"><option value="8">8s</option><option value="4" selected>4s</option><option value="2">2s</option><option value="1">1s</option><option value="1/2">1/2</option><option value="1/4">1/4</option><option value="1/8">1/8</option><option value="1/15">1/15</option><option value="1/30">1/30</option><option value="1/60">1/60</option><option value="1/125">1/125</option><option value="1/250">1/250</option><option value="1/500">1/500</option><option value="1/1000">1/1000</option><option value="1/2000">1/2000</option><option value="1/4000">1/4000</option><option value="1/8000">1/8000</option></select>
           </div>
-          <div class="field"><label>Maximum shutter speed (fastest)</label>
+          <div class="field"><label>Fastest shutter speed</label>
             <select id="cfg-tot-shutter-max" class="file-select-chevron"><option value="8">8s</option><option value="4">4s</option><option value="2">2s</option><option value="1">1s</option><option value="1/2">1/2</option><option value="1/4">1/4</option><option value="1/8">1/8</option><option value="1/15">1/15</option><option value="1/30">1/30</option><option value="1/60">1/60</option><option value="1/125">1/125</option><option value="1/250">1/250</option><option value="1/500">1/500</option><option value="1/1000">1/1000</option><option value="1/2000">1/2000</option><option value="1/4000" selected>1/4000</option><option value="1/8000">1/8000</option></select>
           </div>
         </div>
         <div style="font-size:11px;color:var(--text-dim);margin-top:6px">Step: 1 EV</div>
       </div>
 
+      </div>
     </div><!-- /page-2 CFG PHOTO -->
 
     <!-- ═══════════════ EXPOSURE OPTIMIZATION ═══════════════ -->
@@ -604,7 +611,7 @@
           <button class="btn btn-secondary"
             type="button"
             style="font-size:11px;padding:7px 10px"
-            onclick="cleanExposureOptConfigs()">🧹 CLEAN</button>
+            onclick="cleanExposureOptConfigs()">Delete saved optimizations</button>
         </div>
       </div>
 
@@ -625,10 +632,29 @@
         </div>
       </div>
 
+      <div class="card" id="exposure-opt-preview-all-card" style="flex-shrink:0">
+        <div class="card-title">Preview</div>
+        <button
+          class="btn btn-primary btn-full"
+          id="btn-exposure-opt-preview-all"
+          type="button"
+          style="font-size:11px;padding:7px 10px"
+          onclick="requestAllRigPreviews()">
+          Preview all active RIGs
+        </button>
+      </div>
+
+
+      <div class="controls-rig-selector exposure-rig-selector" role="group" aria-label="Exposure optimization RIG">
+        <button class="btn btn-primary" type="button" id="exposure-rig-1" aria-controls="camcfg-rig-column-1" aria-pressed="false" onclick="selectExposureRig(1)" hidden>RIG 1</button>
+        <button class="btn btn-primary" type="button" id="exposure-rig-2" aria-controls="camcfg-rig-column-2" aria-pressed="false" onclick="selectExposureRig(2)" hidden>RIG 2</button>
+        <button class="btn btn-primary" type="button" id="exposure-rig-3" aria-controls="camcfg-rig-column-3" aria-pressed="false" onclick="selectExposureRig(3)" hidden>RIG 3</button>
+        <button class="btn btn-primary" type="button" id="exposure-rig-4" aria-controls="camcfg-rig-column-4" aria-pressed="false" onclick="selectExposureRig(4)" hidden>RIG 4</button>
+      </div>
       <section class="camera-rigs-section">
         <div class="camcfg-rigs-grid">
           <div class="card camcfg-rig-column" id="camcfg-rig-column-1" data-rig-id="1">
-            <div class="card-title camcfg-rig-title">RIG 1</div>
+            <div class="card-title camcfg-rig-title">RIG 1</div><div class="optimization-grid">
 
             <div class="camcfg-subsection camcfg-antiblur-section">
               <div class="camcfg-control-grid">
@@ -692,11 +718,11 @@
               <p class="camcfg-help">Raises ISO when necessary to preserve the requested exposure while respecting the Anti-blur shutter-time limit. Used only when Anti-blur is active; not applicable when an astronomical tracking mount is used.</p>
             </div>
 
-            <div class="camcfg-rig-body rig-preview" id="rig-preview-1"></div>
+            </div><div class="camcfg-rig-body rig-preview" id="rig-preview-1"></div>
           </div>
 
           <div class="card camcfg-rig-column" id="camcfg-rig-column-2" data-rig-id="2">
-            <div class="card-title camcfg-rig-title">RIG 2</div>
+            <div class="card-title camcfg-rig-title">RIG 2</div><div class="optimization-grid">
 
             <div class="camcfg-subsection camcfg-antiblur-section">
               <div class="camcfg-control-grid">
@@ -760,11 +786,11 @@
               <p class="camcfg-help">Raises ISO when necessary to preserve the requested exposure while respecting the Anti-blur shutter-time limit. Used only when Anti-blur is active; not applicable when an astronomical tracking mount is used.</p>
             </div>
 
-            <div class="camcfg-rig-body rig-preview" id="rig-preview-2"></div>
+            </div><div class="camcfg-rig-body rig-preview" id="rig-preview-2"></div>
           </div>
 
           <div class="card camcfg-rig-column" id="camcfg-rig-column-3" data-rig-id="3">
-            <div class="card-title camcfg-rig-title">RIG 3</div>
+            <div class="card-title camcfg-rig-title">RIG 3</div><div class="optimization-grid">
 
             <div class="camcfg-subsection camcfg-antiblur-section">
               <div class="camcfg-control-grid">
@@ -828,11 +854,11 @@
               <p class="camcfg-help">Raises ISO when necessary to preserve the requested exposure while respecting the Anti-blur shutter-time limit. Used only when Anti-blur is active; not applicable when an astronomical tracking mount is used.</p>
             </div>
 
-            <div class="camcfg-rig-body rig-preview" id="rig-preview-3"></div>
+            </div><div class="camcfg-rig-body rig-preview" id="rig-preview-3"></div>
           </div>
 
           <div class="card camcfg-rig-column" id="camcfg-rig-column-4" data-rig-id="4">
-            <div class="card-title camcfg-rig-title">RIG 4</div>
+            <div class="card-title camcfg-rig-title">RIG 4</div><div class="optimization-grid">
 
             <div class="camcfg-subsection camcfg-antiblur-section">
               <div class="camcfg-control-grid">
@@ -896,34 +922,22 @@
               <p class="camcfg-help">Raises ISO when necessary to preserve the requested exposure while respecting the Anti-blur shutter-time limit. Used only when Anti-blur is active; not applicable when an astronomical tracking mount is used.</p>
             </div>
 
-            <div class="camcfg-rig-body rig-preview" id="rig-preview-4"></div>
+            </div><div class="camcfg-rig-body rig-preview" id="rig-preview-4"></div>
           </div>
         </div>
       </section>
 
 
 
-      <div class="card" id="exposure-opt-preview-all-card" style="flex-shrink:0">
-        <div class="card-title">Preview</div>
-        <button
-          class="btn btn-primary btn-full"
-          id="btn-exposure-opt-preview-all"
-          type="button"
-          style="font-size:11px;padding:7px 10px"
-          onclick="requestAllRigPreviews()">
-          Preview all active RIGs
-        </button>
-      </div>
-
-
       <div class="card" style="flex-shrink:0">
-        <div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
+        <details class="optional-log"><summary>Exposure optimization log</summary>
+<div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
           <span>Exposure Optimization log</span>
           <button class="btn btn-secondary" type="button"
             style="font-size:10px;padding:4px 9px"
             onclick="clearLog('exposure_opt')">CLEAR</button>
         </div>
-        <div id="log-container-exposure_opt" style="height:320px"></div>
+        <div id="log-container-exposure_opt" style="height:320px"></div></details>
       </div>
 
     </div><!-- /Exposure Optimization -->
@@ -999,8 +1013,8 @@
               </table>
             </div>
             <div class="cam-rig-actions">
-              <button class="btn btn-primary btn-full cam-rig-button" type="button" onclick="readRigCameraInfo(1, this)">Read Info.</button>
-              <button class="btn btn-secondary btn-full cam-rig-button" type="button" onclick="testRigCameraPhoto(1, this)">Photo test</button>
+              <button class="btn btn-primary btn-full cam-rig-button" type="button" onclick="readRigCameraInfo(1, this)">Read information</button>
+              <button class="btn btn-secondary btn-full cam-rig-button" type="button" onclick="testRigCameraPhoto(1, this)">Test photo</button>
               <button class="btn btn-secondary btn-full cam-rig-button sony-camera-meta sony-apply-settings" hidden type="button" onclick="runRigCameraMaintenance(1, 'apply', this)">Apply Eclipse Settings</button>
               <button class="btn btn-secondary btn-full cam-rig-button cam-rig-sync" type="button" onclick="runRigCameraMaintenance(1, 'sync', this)">Synchronize time</button>
               <div class="cam-rig-maintenance-result" role="status" aria-live="polite"></div>
@@ -1062,8 +1076,8 @@
               </table>
             </div>
             <div class="cam-rig-actions">
-              <button class="btn btn-primary btn-full cam-rig-button" type="button" onclick="readRigCameraInfo(2, this)">Read Info.</button>
-              <button class="btn btn-secondary btn-full cam-rig-button" type="button" onclick="testRigCameraPhoto(2, this)">Photo test</button>
+              <button class="btn btn-primary btn-full cam-rig-button" type="button" onclick="readRigCameraInfo(2, this)">Read information</button>
+              <button class="btn btn-secondary btn-full cam-rig-button" type="button" onclick="testRigCameraPhoto(2, this)">Test photo</button>
               <button class="btn btn-secondary btn-full cam-rig-button sony-camera-meta sony-apply-settings" hidden type="button" onclick="runRigCameraMaintenance(2, 'apply', this)">Apply Eclipse Settings</button>
               <button class="btn btn-secondary btn-full cam-rig-button cam-rig-sync" type="button" onclick="runRigCameraMaintenance(2, 'sync', this)">Synchronize time</button>
               <div class="cam-rig-maintenance-result" role="status" aria-live="polite"></div>
@@ -1125,8 +1139,8 @@
               </table>
             </div>
             <div class="cam-rig-actions">
-              <button class="btn btn-primary btn-full cam-rig-button" type="button" onclick="readRigCameraInfo(3, this)">Read Info.</button>
-              <button class="btn btn-secondary btn-full cam-rig-button" type="button" onclick="testRigCameraPhoto(3, this)">Photo test</button>
+              <button class="btn btn-primary btn-full cam-rig-button" type="button" onclick="readRigCameraInfo(3, this)">Read information</button>
+              <button class="btn btn-secondary btn-full cam-rig-button" type="button" onclick="testRigCameraPhoto(3, this)">Test photo</button>
               <button class="btn btn-secondary btn-full cam-rig-button sony-camera-meta sony-apply-settings" hidden type="button" onclick="runRigCameraMaintenance(3, 'apply', this)">Apply Eclipse Settings</button>
               <button class="btn btn-secondary btn-full cam-rig-button cam-rig-sync" type="button" onclick="runRigCameraMaintenance(3, 'sync', this)">Synchronize time</button>
               <div class="cam-rig-maintenance-result" role="status" aria-live="polite"></div>
@@ -1188,8 +1202,8 @@
               </table>
             </div>
             <div class="cam-rig-actions">
-              <button class="btn btn-primary btn-full cam-rig-button" type="button" onclick="readRigCameraInfo(4, this)">Read Info.</button>
-              <button class="btn btn-secondary btn-full cam-rig-button" type="button" onclick="testRigCameraPhoto(4, this)">Photo test</button>
+              <button class="btn btn-primary btn-full cam-rig-button" type="button" onclick="readRigCameraInfo(4, this)">Read information</button>
+              <button class="btn btn-secondary btn-full cam-rig-button" type="button" onclick="testRigCameraPhoto(4, this)">Test photo</button>
               <button class="btn btn-secondary btn-full cam-rig-button sony-camera-meta sony-apply-settings" hidden type="button" onclick="runRigCameraMaintenance(4, 'apply', this)">Apply Eclipse Settings</button>
               <button class="btn btn-secondary btn-full cam-rig-button cam-rig-sync" type="button" onclick="runRigCameraMaintenance(4, 'sync', this)">Synchronize time</button>
               <div class="cam-rig-maintenance-result" role="status" aria-live="polite"></div>
@@ -1219,7 +1233,7 @@
 
         <!-- Switch son -->
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
-          <span style="font-family:var(--mono);font-size:12px;color:var(--text-dim)">🔊 Son (sortie Jack)</span>
+          <span style="font-family:var(--mono);font-size:12px;color:var(--text-dim)">Audio (jack output)</span>
 
           <div style="display:flex;align-items:center;gap:8px">
             <button class="btn btn-secondary"
@@ -1244,7 +1258,7 @@
 
         <!-- Slider volume -->
         <div style="display:flex;align-items:center;gap:10px">
-          <span style="font-family:var(--mono);font-size:10px;color:var(--text-dim);white-space:nowrap">Vol.</span>
+          <span style="font-family:var(--mono);font-size:10px;color:var(--text-dim);white-space:nowrap">Volume</span>
           <input type="range" id="volume-slider" min="0" max="100" value="80"
                  oninput="setVolume(this.value)"
                  style="flex:1;accent-color:var(--accent);cursor:pointer;height:4px">
@@ -1263,13 +1277,14 @@
       </div>
       <div class="controls-target-label" id="controls-target-label" aria-live="polite">No RIG selected</div>
 
+      <div class="controls-hardware-grid">
       <!-- ── FOCUSEUR ── -->
       <div id="focuser-section" hidden>
         <div class="card">
           <div class="card-title">Focuser</div>
           <div style="display:flex;flex-direction:column;gap:8px;font-family:var(--mono);font-size:11px;margin-bottom:12px">
             <div><span style="color:var(--text-dim)">Plugin : </span><span id="focuser-plugin">--</span></div>
-            <div><span style="color:var(--text-dim)">Statut : </span><span id="focuser-status">--</span></div>
+            <div><span style="color:var(--text-dim)">Status: </span><span id="focuser-status">--</span></div>
             <div><span style="color:var(--text-dim)">Position: </span><span id="focuser-position">--</span></div>
           </div>
 
@@ -1331,16 +1346,17 @@
           </div>
         </div>
       </div>
+      </div>
     </div>
 
     <!-- ═══════════════ PAGE 4 : TRIGGER ═══════════════ -->
     <div class="page" id="page-4">
 
       <!-- ── START / STOP + Fichiers config ── -->
-      <div style="display:flex;gap:10px;align-items:stretch">
+      <div class="trigger-command-layout">
 
         <!-- Boutons DEBUG / CLEAN / START / STOP -->
-        <div class="trigger-action-stack" style="display:flex;flex-direction:column;gap:8px;min-width:110px">
+        <div class="trigger-action-stack">
           <div class="trigger-debug-actions">
             <button class="btn trigger-action-button trigger-debug-action-button"
                     id="btn-debug"
@@ -1366,7 +1382,7 @@
         </div>
 
         <!-- Config + sélecteur JSON -->
-        <div class="card" style="flex:1;margin:0;padding:12px">
+        <div class="card trigger-config-card" style="flex:1;margin:0;padding:12px">
           <div class="card-title" style="margin-bottom:8px">Active configuration</div>
 
           <label for="trigger-circumstances-select" style="font-size:10px;color:var(--text-dim)">Eclipse circumstances</label>
@@ -1399,6 +1415,7 @@
         </div>
       </div>
 
+      <div id="trigger-rig-overview" class="trigger-rig-overview" aria-label="RIG sequence status"></div>
       <!-- Trigger RIG selection -->
       <div class="controls-rig-selector" role="group" aria-label="Trigger RIG">
         <button class="btn btn-primary"

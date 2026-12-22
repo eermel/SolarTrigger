@@ -11,9 +11,9 @@ def test_system_tab_contains_camera_and_maintenance_tools():
     assert "Re-characterize Camera" not in source
     assert '<div class="card-title">Camera Validation</div>' not in source
 
-    assert "Persistent data" in source
+    assert "Eclipse data" in source
     assert "Update System" in source
-    assert "Update Solar Eclipse Trigger" in source
+    assert "Update Solar Trigger" in source
 
 
 def test_system_tab_has_camera_update_ui_config_and_log_sections():
@@ -29,12 +29,12 @@ def test_system_tab_has_camera_update_ui_config_and_log_sections():
 
     camera_section = source[camera:update]
     assert "Device discovery" in camera_section
-    assert '<div class="card-title">Camera</div>' in camera_section
+    assert '<div class="card-title">Camera characterization</div>' in camera_section
 
     update_section = source[update:ui_config]
-    assert "Persistent data" in update_section
+    assert "Eclipse data" in update_section
     assert "Update System" in update_section
-    assert "Update Solar Eclipse Trigger" in update_section
+    assert "Update Solar Trigger" in update_section
 
     ui_config_section = source[ui_config:log]
     assert '<div class="system-section-title">UI Configuration</div>' in ui_config_section
@@ -266,7 +266,7 @@ def test_system_camera_group_contains_camera_workflow():
     update_start = source.index('data-system-section="update"')
     camera_group = source[group_start:update_start]
     assert '<div class="card-title">Device discovery</div>' in camera_group
-    assert '<div class="card-title">Camera</div>' in camera_group
+    assert '<div class="card-title">Camera characterization</div>' in camera_group
     assert "Characterize &amp; Validate" in camera_group
     assert "Re-characterize Camera" not in camera_group
     assert '<div class="card-title">Camera Validation</div>' not in camera_group

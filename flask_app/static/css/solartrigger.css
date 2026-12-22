@@ -1346,3 +1346,54 @@ header {
 .trigger-confirm-dialog p { line-height: 1.5; white-space: pre-line; font-size: 14px; }
 .trigger-confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 20px; }
 .trigger-confirm-actions .btn { min-height: 42px; }
+
+/* Responsive operator layout — no change to camera or trigger admission. */
+.header-brand { font-size: 15px; font-weight: 700; white-space: nowrap; color: var(--text); }
+.header-logo { gap: 7px; }
+@media (max-width: 720px) {
+  header { flex-wrap: wrap; padding-right: 8px; }
+  #header-time { position: static; transform: none; order: 3; width: 100%; padding: 3px 0; }
+}
+.system-advanced, .optional-log { min-width: 0; }
+.system-advanced > summary, .optional-log > summary {
+  cursor: pointer; color: var(--text); font-weight: 600; padding: 10px 0;
+}
+.system-advanced > .card, .system-advanced > .system-section { margin-top: 10px; }
+.characterization-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.characterization-actions select { min-width: 180px !important; }
+.devices-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.devices-rigs-row { grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); align-items: start; }
+/* An inactive RIG can still be enabled from its header. */
+.rig-column:not(.enabled):not(.config-open) .rig-body { display: none; }
+.rig-column.enabled .rig-config-expand { display: none; }
+.rig-column:not(.enabled) { opacity: 1; }
+.rig-header .card-title { margin-bottom: 0; overflow-wrap: anywhere; }
+.observation-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.observation-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.observation-fields > .field, .observation-fields > div:last-child { grid-column: 1 / -1; }
+#contacts-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); }
+#cr-C2, #cr-C3 { border-color: var(--accent); }
+.photo-phase-grid, .optimization-grid, .controls-hardware-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr)); gap: 12px; align-items: start;
+}
+.photo-phase-grid > .card { min-width: 0; margin: 0; }
+.optimization-grid > .camcfg-subsection { min-width: 0; margin: 0; }
+.optimization-grid .camcfg-control-grid { grid-template-columns: 1fr; }
+.exposure-rig-selector button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.exposure-rig-selector [hidden], .camcfg-rig-column[hidden] { display: none !important; }
+.cam-rig-title { display: none; } /* RIG selector already identifies the visible card. */
+.trigger-command-layout { display: flex; flex-direction: column; gap: 12px; }
+.trigger-config-card { order: -1; }
+.trigger-action-stack { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.trigger-debug-actions { grid-column: 1 / -1; order: 2; border-top: 1px solid var(--border); padding-top: 8px; }
+.trigger-action-stack .trigger-action-button { min-width: 0; white-space: normal; }
+.trigger-rig-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 8px; }
+.trigger-rig-status { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 5px; }
+.trigger-rig-status span { color: var(--text-dim); font-size: 12px; }
+.trigger-rig-status.running { border-color: var(--green); }
+.trigger-rig-status.running span { color: var(--green); }
+@media (max-width: 600px) {
+  .observation-fields { grid-template-columns: 1fr; }
+  .trigger-action-stack { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #btn-totality-only { grid-column: 1 / -1; order: 1; }
+}

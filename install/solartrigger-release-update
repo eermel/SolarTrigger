@@ -744,67 +744,144 @@ request_reboot() {
 }
 
 reset_persistent_data_and_reboot() {
-    local app_group
-    app_group=$(id -gn "$APP_USER")
-
     [[ "$SHARED_VAR" == "$BASE/var" ]]
-    [[ ! -L "$SHARED_VAR" ]] || {
-        log "Unsafe persistent-data symlink: $SHARED_VAR" >&2
-        return 1
-    }
-    mkdir -p -- "$SHARED_VAR"
-    [[ -d "$SHARED_VAR" && ! -L "$SHARED_VAR" ]]
-
-    # The detached systemd unit owns this destructive phase. It is outside
-    # the portal cgroup and holds the persistent maintenance flock, so neither
-    # a Gunicorn worker crash nor a full portal restart can interrupt the
-    # erase/reboot sequence once this function begins.
-    sleep 1
+    [[ -d "$SHARED_VAR" && ! -L "$SHARED_VAR" && ! -L "$BASE" ]]
+    local runtime_dir portal_dir
+    runtime_dir=$(/usr/bin/systemctl show solartrigger-runtime.service -p WorkingDirectory --value)
+    portal_dir=$(/usr/bin/systemctl show solareclipse.service -p WorkingDirectory --value)
+    # Do not silently clean another installation's persistent volume.
+    [[ -n "$runtime_dir" && -n "$portal_dir" ]]
+    [[ "$(readlink -f "$runtime_dir/var")" == "$(readlink -f "$SHARED_VAR")" ]]
+    [[ "$(readlink -f "$portal_dir/var")" == "$(readlink -f "$SHARED_VAR")" ]]
+    # Recheck the authoritative runtime once this independent helper owns
+    # maintenance admission. Direct RPC START must also respect that lock.
+    (cd "$runtime_dir" && /usr/sbin/runuser -u "$APP_USER" -- "$SHARED_VENV/bin/python" - <<'PYCHECK'
+from backend.runtime_rpc import RuntimeClient
+client = RuntimeClient("/run/solartrigger/runtime.sock")
+if client.call("trigger.any_active_or_starting") is not False:
+    raise RuntimeError("Trigger is active")
+if client.call("camera.sony_characterization.status")["running"] is not False:
+    raise RuntimeError("Sony characterization is active")
+PYCHECK
+    )
+    # Stop both state owners before changing persistent files. On failure,
+    # restore service availability rather than rebooting halfway through.
+    trap '/usr/bin/systemctl start solartrigger-runtime.service solareclipse.service' EXIT
+    /usr/bin/systemctl stop solareclipse.service solartrigger-runtime.service
 
     /usr/bin/python3 - "$SHARED_VAR" <<'PYRESET'
-import shutil
+import json
+import os
+import stat
 import sys
-from pathlib import Path
+import uuid
+from contextlib import ExitStack
 
-root = Path(sys.argv[1])
-if root.is_symlink() or not root.is_dir():
-    raise RuntimeError(f"unsafe SolarTrigger var root: {root}")
+# Only these explicitly generated data categories may be removed.
+# Directory-relative operations never follow a symlink into camera data.
+with ExitStack() as stack:
+    def directory(name, parent=None):
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        except FileNotFoundError:
+            if parent is None:
+                raise
+            return None
+        stack.callback(os.close, fd)
+        return fd
 
-preserved_top = {"tls"}
-preserved_generated = {
-    "camera_profiles",
-    "camera_timing",
-    "camera_characterization",
-}
+    def regular(fd, name):
+        if fd is None:
+            return False
+        try:
+            return stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+        except FileNotFoundError:
+            return False
 
-def remove(path: Path) -> None:
-    if path.is_symlink() or path.is_file():
-        path.unlink()
-    elif path.exists():
-        shutil.rmtree(path)
+    def read(fd, name):
+        if not regular(fd, name):
+            return None
+        with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd), "rb") as f:
+            return f.read()
 
-for child in tuple(root.iterdir()):
-    if child.name in preserved_top:
-        continue
-    if child.name == "generated":
-        if child.is_symlink() or not child.is_dir():
-            remove(child)
-            child.mkdir(parents=True, exist_ok=True)
-        for generated_child in tuple(child.iterdir()):
-            if generated_child.name in preserved_generated:
+    def replace(fd, name, data):
+        old = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        temporary = ".reset-" + uuid.uuid4().hex
+        try:
+            f = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd)
+            with os.fdopen(f, "wb") as stream:
+                os.fchown(stream.fileno(), old.st_uid, old.st_gid)
+                os.fchmod(stream.fileno(), stat.S_IMODE(old.st_mode))
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
+        finally:
+            try:
+                os.unlink(temporary, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+
+    root = directory(sys.argv[1])
+    generated = directory("generated", root)
+    state = directory("state", root)
+    logs = directory("logs", root)
+    targets = []
+    if generated is not None:
+        for name in ("circumstances", "photo_cfg", "camera_cfg", "exposure_opt", "sequence"):
+            fd = directory(name, generated)
+            if fd is not None:
+                targets.extend((fd, entry) for entry in os.listdir(fd)
+                               if entry.endswith(".json") and regular(fd, entry))
+        if regular(generated, "todayeclipse.json"):
+            targets.append((generated, "todayeclipse.json"))
+
+    # Parse before deleting: malformed state must fail closed, not be erased.
+    raw = read(state, "state.json")
+    if raw is not None:
+        saved = json.loads(raw)
+        if not isinstance(saved, dict):
+            raise ValueError("Invalid persistent state")
+        for key in ("eclipse", "circumstances", "capture", "camera_config_file"):
+            saved.pop(key, None)
+        replace(state, "state.json", (json.dumps(saved, ensure_ascii=False, indent=2) + "\n").encode())
+    raw = read(logs, "logs_buffer.jsonl")
+    if raw is not None:
+        kept = []
+        for line in raw.splitlines(keepends=True):
+            try:
+                event = json.loads(line)
+            except (ValueError, UnicodeError):
+                kept.append(line)
                 continue
-            remove(generated_child)
-        continue
-    remove(child)
+            if not isinstance(event, dict) or event.get("source") not in {
+                "trigger", "debug", "calculator", "exposure_opt"
+            }:
+                kept.append(line)
+        replace(logs, "logs_buffer.jsonl", b"".join(kept))
+    snapshots = directory("trigger_inputs", state) if state is not None else None
+    if snapshots is not None:
+        for entry in os.listdir(snapshots):
+            if not entry or any(c not in "0123456789abcdef" for c in entry) or len(entry) != 32:
+                continue
+            if not stat.S_ISDIR(os.stat(entry, dir_fd=snapshots, follow_symlinks=False).st_mode):
+                continue
+            fd = directory(entry, snapshots)
+            if fd is None:
+                continue
+            for name in ("circumstances.json", "photo.json", "exposure_opt.json", "rig_config.json"):
+                if regular(fd, name):
+                    targets.append((fd, name))
+    if regular(state, "trigger_state.json"):
+        targets.append((state, "trigger_state.json"))
+    for fd, name in targets:
+        os.unlink(name, dir_fd=fd)
 PYRESET
 
-    mkdir -p --         "$SHARED_VAR/state"         "$SHARED_VAR/generated/rig"         "$SHARED_VAR/generated/camera_cfg"         "$SHARED_VAR/generated/circumstances"         "$SHARED_VAR/generated/photo_cfg"         "$SHARED_VAR/generated/exposure_opt"         "$SHARED_VAR/generated/sequence"         "$SHARED_VAR/generated/camera_profiles"         "$SHARED_VAR/generated/camera_timing"         "$SHARED_VAR/generated/camera_characterization/validation"         "$SHARED_VAR/logs"
-
-    chown -R "$APP_USER:$app_group" --         "$SHARED_VAR/state"         "$SHARED_VAR/generated"         "$SHARED_VAR/logs"
-
     sync
-    log "Persistent SolarTrigger data erased. Rebooting Raspberry Pi."
+    log "Generated eclipse data cleared. Rebooting Raspberry Pi."
     /usr/bin/systemctl reboot
+    trap - EXIT
 }
 
 install_release() {
@@ -896,7 +973,7 @@ case "${1:-}" in
         acquire_maintenance_lock
         rollback_release "${2:?}"
         ;;
-    erase-reboot)
+    reset-eclipse-reboot)
         # Hold the nonblocking lock until systemd confirms the detached worker
         # has exec()ed. The worker is then already waiting on the same flock,
         # so no other maintenance operation can enter during the handoff.
@@ -906,13 +983,12 @@ case "${1:-}" in
             --property=Type=exec \
             --setenv=SOLARTRIGGER_USER="$APP_USER" \
             --collect \
-            /usr/local/sbin/solartrigger-release-update erase-reboot-worker
+            /usr/local/sbin/solartrigger-release-update reset-eclipse-reboot-worker
         ;;
-    erase-reboot-worker)
+    reset-eclipse-reboot-worker)
         # Runs as an independent systemd transient service, outside the
         # Gunicorn cgroup. Wait until the admission helper releases fd 9.
         acquire_maintenance_lock_wait
-        exec >/dev/null 2>&1
         reset_persistent_data_and_reboot
         ;;
     *)
