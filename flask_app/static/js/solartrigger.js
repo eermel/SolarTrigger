@@ -1381,12 +1381,17 @@ async function loadUsbDeviceInventory() {
       const line = document.createElement('div');
       line.className = 'sony-registered-card';
       line.innerHTML = `<svg class="sony-registered-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V3m-3 3 3-3 3 3M12 14l-5-5V6m5 11 5-5V9"/><circle cx="12" cy="21" r="2"/><circle cx="7" cy="5" r="1"/><rect x="16" y="7" width="2" height="2"/></svg><div class="sony-registered-details"><strong class="sony-registered-name"></strong><span class="sony-registered-mac"></span><span class="sony-registered-state" data-kind="operational">Detected</span></div>`;
-      line.querySelector('.sony-registered-name').textContent = [device.manufacturer, device.model].filter(Boolean).join(' ') || 'USB device';
-      line.querySelector('.sony-registered-mac').textContent = [device.vendor_id + ':' + device.product_id, device.serial, 'Port ' + device.path].filter(Boolean).join(' · ');
+      if (device.category === 'camera') {
+        line.querySelector('svg').innerHTML = '<path d="M14 4h-4L8 7H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-4z"/><circle cx="12" cy="13" r="3"/>';
+      } else if (device.category === 'gps') {
+        line.querySelector('svg').innerHTML = '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3"/>';
+      }
+      line.querySelector('.sony-registered-name').textContent = device.label;
+      line.querySelector('.sony-registered-mac').textContent = device.detail;
       cards.push(line);
     }
     if (cards.length) list.replaceChildren(...cards);
-    else list.textContent = 'No USB devices detected.';
+    else list.textContent = 'No GPS or camera detected via USB. Refresh devices to scan for cameras.';
   } catch (error) {
     list.textContent = 'USB inventory unavailable: ' + error.message;
   }

@@ -48,3 +48,13 @@ def test_usb_list_and_single_characterization_action():
     assert 'id="camera-characterization-cancel"' not in HTML
     assert 'id="camera-reference-recharacterize"' not in HTML
     assert "main.textContent = running ? 'Cancel'" in JS
+
+
+def test_usb_cards_show_recognized_device_labels_instead_of_raw_ids():
+    block = JS.split("async function loadUsbDeviceInventory()", 1)[1].split(
+        "async function loadSonyRegistered", 1
+    )[0]
+    assert "textContent = device.label" in block
+    assert "textContent = device.detail" in block
+    assert "device.vendor_id" not in block
+    assert "device.product_id" not in block

@@ -64,19 +64,39 @@ def usb_presence_signature() -> tuple[tuple[str, str, str, str], ...]:
     return tuple(entries)
 
 
-def usb_device_details() -> list[dict[str, str]]:
-    """Read physical USB identities without opening equipment or SDK sessions."""
-    return [
-        {
-            "path": path,
-            "vendor_id": vendor,
-            "product_id": product,
-            "serial": serial,
-            "manufacturer": _read(SYSFS_USB_DEVICES / path / "manufacturer") or "",
-            "model": _read(SYSFS_USB_DEVICES / path / "product") or "",
-        }
-        for path, vendor, product, serial in usb_presence_signature()
-    ]
+def usb_device_details(*, gps_present: bool) -> list[dict[str, Any]]:
+    """Present recognized Solar Trigger USB cameras and GPS, without probing.
+
+    The camera inventory is populated by the explicit device refresh. Check
+    current sysfs presence so a removed camera is not displayed as detected.
+    The GPS flag comes from the existing stable /dev/gps0 presence detector.
+    """
+    devices = []
+    if gps_present:
+        devices.append({
+            "category": "gps",
+            "label": "GPS USB",
+            "detail": "/dev/gps0",
+        })
+    for camera in get_cached_inventory()["camera"]:
+        locator = camera.get("transport_locator")
+        if not camera.get("present") or not _USB_LOCATOR.fullmatch(str(locator or "")):
+            continue
+        identity = _usb_identity(locator)
+        if not identity.get("physical_path"):
+            continue
+        serial = camera.get("serial")
+        if serial and identity.get("serial") and serial != identity["serial"]:
+            continue
+        physical_path = camera.get("fallback_physical_path")
+        if physical_path and physical_path != identity["physical_path"]:
+            continue
+        devices.append({
+            "category": "camera",
+            "label": camera.get("display_label") or _label_base(camera),
+            "detail": f"Serial: {serial}" if serial else "USB camera",
+        })
+    return devices
 
 
 def refresh_inventory(

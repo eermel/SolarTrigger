@@ -1062,7 +1062,7 @@ def api_rig_device_usb_presence():
 
 @app.route("/api/rigs/devices/usb-inventory", methods=["GET"])
 def api_rig_device_usb_inventory():
-    return jsonify({"devices": usb_device_details()})
+    return jsonify({"devices": usb_device_details(gps_present=detect_gps()["detected"])})
 
 
 def _rig_inventory_with_sony():

@@ -198,14 +198,46 @@ def test_usb_presence_signature_reads_sysfs_without_hardware_probes(
         ("1-3", "03c3", "1f10", ""),
     )
 
-    (camera / "manufacturer").write_text("Sony\n", encoding="utf-8")
-    (camera / "product").write_text("Camera\n", encoding="utf-8")
-    assert device_inventory.usb_device_details() == [
-        {"path": "1-2", "vendor_id": "054c", "product_id": "0fc6",
-         "serial": "CAMERA-1", "manufacturer": "Sony", "model": "Camera"},
-        {"path": "1-3", "vendor_id": "03c3", "product_id": "1f10",
-         "serial": "", "manufacturer": "", "model": ""},
+
+def test_usb_operator_inventory_only_displays_present_gps_and_usb_cameras(
+    monkeypatch, tmp_path
+):
+    for topology, address, serial in (
+        ("1-1", 2, None),  # built-in hub
+        ("1-1.1", 3, None),  # built-in Ethernet controller
+        ("1-1.4", 4, "GPS-1"),
+        ("1-2", 6, "CAMERA-1"),
+        ("1-3", 7, "OTHER-DEVICE"),
+        ("1-4", 8, None),
+    ):
+        _write_usb_device(tmp_path, topology, 1, address, serial)
+    monkeypatch.setattr(device_inventory, "SYSFS_USB_DEVICES", tmp_path)
+    monkeypatch.setattr(device_inventory, "get_cached_inventory", lambda: {
+        "camera": [
+            {"present": True, "transport_locator": "usb:001,006",
+             "manufacturer": "Nikon", "model": "Nikon D850", "serial": "CAMERA-1"},
+            {"present": True, "transport_locator": "usb:001,007",
+             "model": "Stale camera", "serial": "OLD-CAMERA"},
+            {"present": True, "transport_locator": "usb:001,008",
+             "model": "Camera without serial", "fallback_physical_path": "sysfs-usb:1-4"},
+            {"present": True, "transport_locator": "usb:001,009", "model": "Unplugged"},
+            {"present": False, "transport_locator": "usb:001,003", "model": "Absent"},
+            {"present": True, "transport_locator": "sony:01:02:03:04:05:06",
+             "model": "Wi-Fi Sony"},
+        ],
+        "mount": [{"present": True, "transport_locator": "usb:001,004"}],
+    })
+    expected_cameras = [
+        {"category": "camera", "label": "Nikon D850", "detail": "Serial: CAMERA-1"},
+        {"category": "camera", "label": "Camera without serial", "detail": "USB camera"},
     ]
+    assert device_inventory.usb_device_details(gps_present=True) == [
+        {"category": "gps", "label": "GPS USB", "detail": "/dev/gps0"},
+        *expected_cameras,
+    ]
+    assert device_inventory.usb_device_details(gps_present=False) == expected_cameras
+    (tmp_path / "1-2" / "devnum").unlink()
+    assert device_inventory.usb_device_details(gps_present=False) == expected_cameras[1:]
 
 
 def test_cached_inventory_returns_last_refresh_without_probing(monkeypatch):
