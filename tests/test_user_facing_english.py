@@ -801,4 +801,6 @@ def test_known_operator_facing_french_strings_are_gone():
 def test_persistent_reset_label_spelling():
     html = (ROOT / "flask_app/templates/index.html").read_text(encoding="utf-8")
     assert "PERSISTANT DATA" not in html
-    assert "PERSISTENT DATA" in html
+    assert "ERASE ALL PERSISTENT DATA" not in html
+    assert "Clear eclipse data &amp; reboot" in html
+    assert "Camera characterization, registration and RIG settings are retained." in html

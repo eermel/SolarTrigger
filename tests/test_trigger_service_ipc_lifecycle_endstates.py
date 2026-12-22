@@ -401,8 +401,21 @@ def test_start_failure_after_ipc_open_rolls_back_starting_and_session(
     }
 
 
+@pytest.mark.parametrize(
+    ("stdout", "expected_frames"),
+    [
+        ("", 0),
+        (
+            'TRIGGER_PHOTO warning phase="Partial" PHOTO frames=3 [1/2000][1/1000][1/500]\n'
+            'TRIGGER_PHOTO totality phase="Totality" PHOTO frames=9\n'
+            'TRIGGER_PHOTO warning phase="Partial" PHOTO frames=-1\n'
+            'Unstructured PHOTO frames=99\n',
+            12,
+        ),
+    ],
+)
 def test_clean_exit_revokes_session_stops_service_and_removes_socket(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, stdout, expected_frames
 ):
     runtime, servers = _make_runtime(tmp_path)
     service = _make_service(tmp_path, runtime)
@@ -412,7 +425,9 @@ def test_clean_exit_revokes_session_stops_service_and_removes_socket(
         nonlocal socket_seen
         socket_seen = Path(kwargs["env"]["SET_CAMERA_IPC_SOCKET"])
         assert socket_seen.exists()
-        return CompletedProcess()
+        process = CompletedProcess()
+        process.stdout = io.StringIO(stdout)
+        return process
 
     monkeypatch.setattr("backend.trigger_service.threading.Thread", ImmediateThread)
     monkeypatch.setattr("backend.trigger_service.subprocess.Popen", popen)
@@ -429,6 +444,8 @@ def test_clean_exit_revokes_session_stops_service_and_removes_socket(
         "phase": "idle",
         "mode": None,
         "speed": None,
+        "frames_reported": expected_frames,
+        "frames_simulated": False,
     }
 
 
