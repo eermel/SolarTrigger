@@ -101,14 +101,11 @@ def test_installer_copies_frontend_static_assets():
     assert '"$PACKAGE_DIR/flask_app/static/js"' in installer
     assert '"$PACKAGE_DIR/flask_app/static/css"' in installer
 
+    # The complete static tree is now deployed, not only JS and CSS.
+    assert '[ -f "$PACKAGE_DIR/flask_app/static/SolarTrigger_icon.png" ]' in installer
     assert (
-        'cp -a "$PACKAGE_DIR/flask_app/static/js/." '
-        '"$APP_DIR/static/js/"'
-        in installer
-    )
-    assert (
-        'cp -a "$PACKAGE_DIR/flask_app/static/css/." '
-        '"$APP_DIR/static/css/"'
+        'cp -a "$PACKAGE_DIR/flask_app/static/." '
+        '"$APP_DIR/static/"'
         in installer
     )
 
