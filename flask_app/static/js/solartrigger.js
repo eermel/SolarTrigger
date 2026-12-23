@@ -5301,17 +5301,33 @@ function renderOperatorPhaseStatus(timeline, now) {
   let actual = timeline ? '—' : 'Not applied';
   let next = '—', deadline = null;
   if (timeline && Number.isFinite(now)) {
-    const windows = timeline.windows;
+    // The initial and final margins use the partial PHOTO settings, but
+    // they are not astronomical partiality. Split only the display windows
+    // at C1/C4; never modify the runtime's capture windows or inputs.
+    const c1 = Date.parse(timeline.events.find(event => event.name === 'C1')?.utc);
+    const c4 = Date.parse(timeline.events.find(event => event.name === 'C4')?.utc);
+    const windows = timeline.windows.flatMap(window => {
+      const start = Date.parse(window.start), end = Date.parse(window.end);
+      if (window.phase !== 'partial') {
+        return [{label: formatPhase(window.phase), start, end}];
+      }
+      const cuts = [start, ...[c1, c4].filter(time => time > start && time < end), end];
+      return cuts.slice(0, -1).map((time, index) => ({
+        label: time < c1 ? 'Before Partiality' : time >= c4 ? 'After Partiality' : 'PARTIAL',
+        start: time,
+        end: cuts[index + 1]
+      }));
+    });
     const end = Date.parse(timeline.end || timeline.events.at(-1).utc);
     if (now >= end) {
       actual = 'COMPLETE';
     } else {
       actual = 'WAITING';
-      const current = windows.find(w => Date.parse(w.start) <= now && now < Date.parse(w.end));
-      if (current) actual = formatPhase(current.phase);
-      const upcoming = windows.find(w => Date.parse(w.start) > now);
-      next = upcoming ? formatPhase(upcoming.phase) : 'END';
-      deadline = upcoming ? Date.parse(upcoming.start) : end;
+      const current = windows.find(w => w.start <= now && now < w.end);
+      if (current) actual = current.label;
+      const upcoming = windows.find(w => w.start > now);
+      next = upcoming ? upcoming.label : 'END';
+      deadline = upcoming ? upcoming.start : end;
     }
   }
   phaseLabel.textContent = actual;

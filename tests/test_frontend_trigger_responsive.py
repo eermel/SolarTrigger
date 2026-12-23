@@ -31,6 +31,8 @@ def test_grid_and_timeline_have_phone_fallback_without_minimum_width():
     layout = CSS.split(".eclipse-timeline {", 1)[1].split("}", 1)[0]
     assert "width: 100%" in layout
     assert "min-width" not in layout
+    scroll = CSS.split(".trigger-timeline-scroll {", 1)[1].split("}", 1)[0]
+    assert "padding: 20px 0 5px" in scroll
     assert "repeat(var(--rig-columns, 1), minmax(0, 1fr))" in CSS
     assert "overview.style.setProperty('--rig-columns', String(Math.max(1, rigIds.length)))" in OVERVIEW
     assert ".eclipse-timeline { display: none; }" in CSS
@@ -157,25 +159,41 @@ const assertPhase = (time, actual, upcoming, remaining) => {
   assert.equal(document.getElementById('trigger-timeline-countdown').hidden, remaining === '—');
 };
 assertPhase(null, '—', '—', '—');
-assertPhase('19:59:00', 'WAITING', 'PARTIAL', '00:01:00');
-assertPhase('20:00:00', 'PARTIAL', 'DIAMOND RING', '01:59:40');
+assertPhase('19:59:00', 'WAITING', 'Before Partiality', '00:01:00');
+assertPhase('20:00:00', 'Before Partiality', 'PARTIAL', '01:00:00');
+assertPhase('20:59:59', 'Before Partiality', 'PARTIAL', '00:00:01');
+assertPhase('21:00:00', 'PARTIAL', 'DIAMOND RING', '00:59:40');
 assertPhase('21:59:39', 'PARTIAL', 'DIAMOND RING', '00:00:01');
 assertPhase('21:59:40', 'DIAMOND RING', 'TOTALITY', '00:00:25');
 assertPhase('22:00:00', 'DIAMOND RING', 'TOTALITY', '00:00:05');
 assertPhase('22:00:05', 'TOTALITY', 'DIAMOND RING', '00:01:20');
 assertPhase('22:01:25', 'DIAMOND RING', 'PARTIAL', '00:00:25');
 assertPhase('22:01:30', 'DIAMOND RING', 'PARTIAL', '00:00:20');
-assertPhase('22:01:50', 'PARTIAL', 'END', '01:57:10');
-assertPhase('23:00:00', 'PARTIAL', 'END', '00:59:00');
+assertPhase('22:01:50', 'PARTIAL', 'After Partiality', '00:58:10');
+assertPhase('22:59:59', 'PARTIAL', 'After Partiality', '00:00:01');
+assertPhase('23:00:00', 'After Partiality', 'END', '00:59:00');
 assertPhase('23:59:00', 'COMPLETE', '—', '—');
 // A partial eclipse has only five events and no diamond rings.
 operatorStatus.prepared.id = 'partial';
 operatorStatus.prepared.timeline.events = events.filter(e=>['TSTART','C1','MID','C4','TEND'].includes(e.name));
 operatorStatus.prepared.timeline.totality_s = null;
 operatorStatus.prepared.timeline.windows = [{phase: 'partial', start: events[0].utc, end: events.at(-1).utc}];
-assertPhase('22:00:00', 'PARTIAL', 'END', '01:59:00');
+assertPhase('20:00:00', 'Before Partiality', 'PARTIAL', '01:00:00');
+assertPhase('22:00:00', 'PARTIAL', 'After Partiality', '01:00:00');
+assertPhase('23:00:00', 'After Partiality', 'END', '00:59:00');
+assertPhase('23:59:00', 'COMPLETE', '—', '—');
 assert.equal(root.querySelectorAll('.eclipse-event-label').length,5);
 assert.equal(root.querySelectorAll('.eclipse-table-event').length,5);
+// Zero-margin partial eclipse: no artificial Before/After Partiality phase.
+operatorStatus.prepared.id = 'partial-no-margin';
+const noMargin = operatorStatus.prepared.timeline;
+noMargin.events = noMargin.events.map(event => ({...event}));
+noMargin.events[0].utc = noMargin.events[1].utc;
+noMargin.events.at(-1).utc = noMargin.events.at(-2).utc;
+noMargin.windows = [{phase: 'partial', start: noMargin.events[0].utc, end: noMargin.events.at(-1).utc}];
+assertPhase('20:59:59', 'WAITING', 'PARTIAL', '00:00:01');
+assertPhase('21:00:00', 'PARTIAL', 'END', '02:00:00');
+assertPhase('23:00:00', 'COMPLETE', '—', '—');
 operatorStatus.prepared = null;
 renderOperatorTimeline();
 assert.equal(root.querySelectorAll('.eclipse-event-label').length,0);
