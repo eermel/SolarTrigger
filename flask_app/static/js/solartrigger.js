@@ -5438,8 +5438,11 @@ function renderOperatorTimeline() {
     plot.appendChild(svg);
     root.replaceChildren(chart, table);
   }
-  const now = Number.isFinite(_clockAnchorUtcMs) && Number.isFinite(_clockAnchorPerfMs)
-    ? _nowAdjustedUtcMs() : NaN;
+  if (!Number.isFinite(_clockAnchorUtcMs) || !Number.isFinite(_clockAnchorPerfMs)) {
+    renderOperatorPhaseStatus(timeline, NaN);
+    return;
+  }
+  const now = _nowAdjustedUtcMs();
   renderOperatorPhaseStatus(timeline, now);
   if (!Number.isFinite(now)) return;
   const elapsed = position(now);
