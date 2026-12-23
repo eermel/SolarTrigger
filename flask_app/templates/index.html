@@ -134,7 +134,7 @@
         <div class="card">
           <div class="card-title">Camera characterization</div>
           <div class="characterization-actions">
-            <select id="camera-characterization-select" onchange="updateCameraReferenceActions()" class="config-file-select file-select-chevron" aria-label="Camera to characterize" style="flex:1;min-width:0"></select>
+            <select id="camera-characterization-select" onchange="updateCameraReferenceActions()" class="config-file-select file-select-chevron" aria-label="Camera to characterize"></select>
             <button class="btn btn-primary" id="camera-characterization-start" onclick="startCameraCharacterization()">Characterize &amp; Validate</button>
             <select id="camera-reference-action" class="config-file-select file-select-chevron" aria-label="Reference action" onchange="updateCameraReferenceActions()" hidden><option value="validate">Validate reference</option><option value="recharacterize">Re-characterize reference</option><option value="enrich" hidden>Discover capabilities (no photos)</option></select>
           </div>
@@ -145,7 +145,7 @@
             <button class="btn btn-danger" onclick="answerCameraCharacterization(false)">NO — INCORRECT/MISSING PHOTOS</button>
           </div>
           <div id="camera-validation-summary" style="font-family:var(--mono);font-size:12px;color:var(--text-dim);margin:8px 0"></div>
-          <div id="camera-validation-question" hidden style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px">
+          <div id="camera-validation-question" hidden>
             <p id="camera-validation-prompt" style="grid-column:1 / -1"></p>
             <button class="btn btn-primary" onclick="answerCameraValidation('ok')">YES — ALL PHOTOS OK</button>
             <button class="btn" onclick="answerCameraValidation('extra')">EXTRA PHOTOS</button>
@@ -301,28 +301,27 @@
     <!-- ═══════════════ PAGE 0 : STATUT ═══════════════ -->
     <div class="page" id="page-0">
 
-      <!-- Heure + Date -->
-      <div class="card">
+      <!-- System clock: the same runtime values, rearranged on small screens. -->
+      <div class="card system-clock-card">
         <div class="card-title">System clock</div>
-         <div class="stat">
-            <div style="display:flex;align-items:center;gap:12px;font-family:var(--mono);font-size:16px">
-            <span class="stat-value blue" style="color:var(--text-dim);font-size:14px">Date:</span>
-            <span class="stat-value blue" id="sys-date-utc" >UTC:</span>
-          </div>
-         <div class="stat">
-            <div style="display:flex;align-items:center;gap:12px;font-family:var(--mono);font-size:16px">
-            <span style="color:var(--text-dim);font-size:14px">UTC:</span>
+        <div class="system-clock-date">
+          <span class="clock-label">Date:</span>
+          <span class="stat-value blue" id="sys-date-utc">--</span>
+        </div>
+        <div class="system-clock-times">
+          <div class="clock-time">
+            <span class="clock-label">UTC:</span>
             <span class="stat-value blue" id="sys-time-utc">--:--:--</span>
-            <span style="color:var(--text-dim);font-size:14px">Timezone:</span>
-            <span class="stat-value blue" id="sys-timezone" style="font-size:14px">UTC</span>
-            <span style="color:var(--text-dim);font-size:14px">Local time:</span>
+          </div>
+          <div class="clock-time">
+            <div class="clock-local-heading">
+              <span class="clock-label">Local ·</span>
+              <span class="stat-value blue" id="sys-timezone">UTC</span>
+            </div>
             <span class="stat-value orange" id="sys-time-local">--:--:--</span>
           </div>
-         </div>
-          <div style="font-size:11px;margin-top:6px;font-family:var(--mono)" id="clock-gps-sync" style="color:var(--text-dim)">
-            ⏱ Time not synchronized (browser)
-          </div>
-      </div>
+        </div>
+        <div id="clock-gps-sync">⏱ Time not synchronized (browser)</div>
       </div>
 
       <!-- GPS -->
@@ -332,14 +331,14 @@
           <span class="gps-icon" id="gps-icon">⚫</span>
           <span id="gps-status-text">Not detected</span>
         </div>
-        <div class="gps-coords-bar" style="margin-bottom:12px">
-  <div class="stat-label">GPS position</div>
-  <div style="display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:14px">
-    <span style="color:var(--text-dim)">LAT:</span><span style="color:var(--green)" id="gps-lat">--</span>
-    <span style="color:var(--text-dim);margin-left:4px">LONG:</span><span style="color:var(--green)" id="gps-lon">--</span>
-    <span style="color:var(--text-dim);margin-left:4px">ALT:</span><span style="color:var(--green)" id="gps-alt">--</span>
-  </div>
-</div>
+        <div class="gps-coords-bar">
+          <div class="stat-label">GPS position</div>
+          <div class="gps-coordinates">
+            <div><span class="clock-label">LAT:</span><span id="gps-lat">--</span></div>
+            <div><span class="clock-label">LONG:</span><span id="gps-lon">--</span></div>
+            <div><span class="clock-label">ALT:</span><span id="gps-alt">--</span></div>
+          </div>
+        </div>
         <div>
           <button class="btn btn-primary btn-full" id="btn-gps-sync-time-location" onclick="syncGpsTimeLocation()">
             SYNC TIME &amp; LOCATION
@@ -365,18 +364,14 @@
 
       <div class="card">
           <div class="card-title">Circumstances configuration</div>
-          <div style="display:flex;gap:6px">
+          <div class="config-file-actions">
             <select id="eclipse-circumstances-select"
-              style="flex:1;background:var(--bg3);border:1px solid var(--border);
-                border-radius:8px;padding:8px 10px;color:var(--text);font-family:var(--mono);font-size:11px"
-              onchange="loadSavedCircumstances(this.value)" class="file-select-chevron">
+              onchange="loadSavedCircumstances(this.value)" class="config-file-select file-select-chevron">
               <option value="">— Circumstances file —</option>
             </select>
             <button class="btn btn-primary" type="button"
-              style="font-size:11px;padding:7px 10px"
               onclick="saveEclipseConfig()">💾 Save</button>
             <button class="btn btn-secondary" type="button"
-              style="font-size:11px;padding:7px 10px"
               onclick="cleanCircumstances()">🧹 CLEAN</button>
           </div>
         </div>
@@ -426,7 +421,7 @@
         <div id="eclipse-observation-summary" class="controls-target-label"></div>
         <div class="contacts" id="contacts-list"></div>
         <div class="sep" style="margin:10px 0"></div>
-        <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px">
+        <div class="eclipse-summary-grid">
           <div class="stat">
             <div class="stat-label">Totality duration</div>
             <div class="stat-value green" id="eclipse-duration">--</div>
@@ -466,15 +461,14 @@
       <!-- ── CARD 1 : Charger / Sauvegarder ── -->
       <div class="card">
         <div class="card-title">Photo Setup configuration</div>
-        <div style="display:flex;gap:6px">
-          <select id="camera-config-select" style="flex:1;background:var(--bg3);border:1px solid var(--border);
-            border-radius:8px;padding:8px 10px;color:var(--text);font-family:var(--mono);font-size:11px"
-            onchange="loadCameraConfig(this.value)" class="file-select-chevron">
+        <div class="config-file-actions">
+          <select id="camera-config-select"
+            onchange="loadCameraConfig(this.value)" class="config-file-select file-select-chevron">
             <option value="">— Photo Setup file —</option>
           </select>
-          <button class="btn btn-primary" style="font-size:11px;padding:7px 10px"
+          <button class="btn btn-primary"
             onclick="saveCameraConfig()">💾 Save</button>
-          <button class="btn btn-secondary" type="button" style="font-size:11px;padding:7px 10px"
+          <button class="btn btn-secondary" type="button"
             onclick="cleanCameraConfigs()">🧹 CLEAN</button>
         </div>
         <div class="grid2" style="margin-top:10px">
@@ -590,22 +584,17 @@
 
       <div class="card">
         <div class="card-title">Exposure Optimization configuration</div>
-        <div style="display:flex;gap:6px">
+        <div class="config-file-actions">
           <select id="exposure-opt-config-select"
-            style="flex:1;background:var(--bg3);border:1px solid var(--border);
-            border-radius:8px;padding:8px 10px;color:var(--text);
-            font-family:var(--mono);font-size:11px"
-            onchange="loadExposureOptConfig(this.value)" class="file-select-chevron">
+            onchange="loadExposureOptConfig(this.value)" class="config-file-select file-select-chevron">
             <option value="">— Exposure Optimization file —</option>
           </select>
 
           <button class="btn btn-primary"
-            style="font-size:11px;padding:7px 10px"
             onclick="saveExposureOptConfig()">💾 Save</button>
 
           <button class="btn btn-secondary"
             type="button"
-            style="font-size:11px;padding:7px 10px"
             onclick="cleanExposureOptConfigs()">🧹 CLEAN</button>
         </div>
       </div>
@@ -1301,7 +1290,7 @@
 
           <div class="field" style="margin-top:12px">
             <label for="focuser-target">Target position</label>
-            <div style="display:flex;gap:6px">
+            <div class="focuser-target-actions">
               <input type="number" id="focuser-target" value="12813" style="flex:1">
               <button class="btn btn-primary" id="btn-focuser-go" data-focuser-action="go">Go</button>
               <button class="btn btn-primary" id="btn-focuser-home" data-focuser-action="home">Home</button>

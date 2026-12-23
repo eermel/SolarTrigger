@@ -4693,16 +4693,16 @@ function renderContacts(data) {
     });
     list.innerHTML = circumstancesContacts.map(c => `
       <div class="contact-row" id="cr-${c.key}" style="flex-direction:column;align-items:stretch;gap:4px">
-        <div style="display:flex;justify-content:space-between;align-items:center">
+        <div class="eclipse-contact-heading">
           <span class="contact-label" style="width:auto;font-size:13px;color:var(--accent2)">${c.label}</span>
           <span class="contact-countdown" id="cd-${c.key}" style="font-size:12px">--</span>
         </div>
-        <div style="display:flex;gap:16px;font-family:var(--mono);font-size:13px">
+        <div class="eclipse-contact-times">
           <span>
             <span style="color:var(--text-dim);font-size:10px">UTC </span>
             <span style="color:var(--blue)">${c.utc || '--'}</span>
           </span>
-          <span style="color:var(--text-dim);font-size:10px;font-family:var(--mono)">Timezone ${tzLabel}</span>
+          <span class="eclipse-contact-zone">Timezone ${tzLabel}</span>
           <span>
             <span style="color:var(--text-dim);font-size:10px">Local </span>
             <span style="color:var(--orange)">${c.local && c.local !== c.utc ? c.local : (c.utc || '--')}</span>

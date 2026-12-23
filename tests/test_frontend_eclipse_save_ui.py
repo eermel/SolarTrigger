@@ -25,12 +25,10 @@ def test_save_circumstances_controls_match_camera_configuration_pattern():
     assert 'onchange="loadSavedCircumstances(this.value)"' in block
     assert '<option value="">— Circumstances file —</option>' in block
 
-    assert "display:flex;gap:6px" in block
-    assert "background:var(--bg3)" in block
-    assert "border:1px solid var(--border)" in block
-    assert "border-radius:8px;padding:8px 10px" in block
-    assert "font-family:var(--mono);font-size:11px" in block
-    assert "padding:7px 10px" in block
+    assert 'class="config-file-actions"' in block
+    assert 'class="config-file-select file-select-chevron"' in block
+    assert ".config-file-actions > .btn {" in html
+    assert "grid-template-columns: minmax(0, 1fr) repeat(2, max-content);" in html
 
     assert 'eclipse-save-filename' not in block
     assert 'eclipse-circumstances-list' not in block

@@ -12,7 +12,7 @@ def block(start_text, end_text):
 
 
 def test_system_timezone_is_not_hardcoded_to_utc_plus_one():
-    assert 'id="sys-timezone" style="font-size:14px">UTC</span>' in HTML
+    assert 'id="sys-timezone">UTC</span>' in HTML
 
 
 def test_devices_detection_updates_gps_presence_state():
