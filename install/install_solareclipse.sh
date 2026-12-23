@@ -13,6 +13,7 @@
 #     0. Mise à jour système
 #     1. Renommage machine + mDNS (accès HTTPS via <hostname>.local)
 #     2. Réseau WiFi local (navigateurs iPad/iPhone/PC et Sony Wi-Fi compatibles)
+#        Hotspot Pi recommandé pour le mode terrain avec GPS smartphone hors ligne.
 #     3. Dépendances système (Python, gphoto2, pygame, gpsd...)
 #     3b. libgphoto2 2.5.34 compilée (support Sony A7V / ILCE-7M5)
 #     3c. SDK ZWO EAF pour focuseur (optionnel, depuis vendor/eaf_sdk/)
@@ -147,6 +148,7 @@ step "STEP 2 — WiFi hotspot"
 echo ""
 echo -e "  ${YELLOW}Note:${NC} Two field network modes are supported:"
 echo -e "  - Pi hotspot: offline local control network for iPad/iPhone/PC and compatible Sony Wi-Fi cameras."
+echo -e "    Recommended offline mode when using smartphone GPS through the HTTPS portal, if available on the device."
 echo -e "  - External LAN/router: connect the Pi and all Wi-Fi clients to the same local network."
 echo -e "  Use Ethernet for Internet access during installation and system updates."
 echo ""
@@ -254,7 +256,7 @@ EOF
 
     success "Hotspot '$WIFI_SSID' configured (password: $WIFI_PASS) — Pi IP: 192.168.50.1"
 else
-    info "Pi hotspot skipped — using iPhone hotspot."
+    info "Pi hotspot skipped — connect the Pi and browser/camera clients to the same external LAN."
 fi
 
 # ════════════════════════════════════════════════════════════

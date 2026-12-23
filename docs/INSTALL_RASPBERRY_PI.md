@@ -34,7 +34,10 @@ The local Wi-Fi network has two independent purposes:
 2. Camera control for compatible Sony network cameras, if used.
 
 The Pi can host its own access point, so no router or Internet service
-is required in the field.
+is required in the field. The Pi hotspot is also the recommended offline
+network mode when using a compatible smartphone's GPS through the HTTPS
+portal. The smartphone must provide a valid location; browser access does
+not by itself imply GPS availability.
 
 ```text
  Ethernet (installation / updates)       USB GPS / USB cameras / astro gear

@@ -34,8 +34,8 @@ def test_public_ca_is_servable_without_exposing_private_keys():
     assert 'chmod 644 "$TLS_CA_CERT" "$TLS_SERVER_CERT" "$TLS_SERVER_EXT"' in INSTALLER
 
 def test_installer_matches_validated_offline_smartphone_field_mode():
-    assert 'recommended offline mode' in INSTALLER
-    assert 'using smartphone GPS' in INSTALLER
+    assert 'recommended offline mode when using smartphone gps' in INSTALLER.lower()
+    assert 'through the HTTPS portal' in INSTALLER
     assert 'https://192.168.50.1' in INSTALLER
     assert 'accept the Safari warning' in INSTALLER
 
@@ -62,5 +62,8 @@ def test_installer_nginx_rollback_covers_validation_and_restart_failures():
     assert 'NGINX_DEFAULT_WAS_ENABLED=false' in INSTALLER
 
 
-def test_installer_describes_pi_hotspot_as_offline_smartphone_mode():
-    assert 'recommandé pour le mode terrain smartphone GPS offline' in INSTALLER
+def test_installer_describes_pi_hotspot_for_browsers_and_sony_cameras():
+    assert 'offline local control network for iPad/iPhone/PC and compatible Sony Wi-Fi cameras' in INSTALLER
+    assert 'External LAN/router: connect the Pi and all Wi-Fi clients to the same local network.' in INSTALLER
+    assert 'Use Ethernet for Internet access during installation and system updates.' in INSTALLER
+    assert 'Pi hotspot skipped — connect the Pi and browser/camera clients to the same external LAN.' in INSTALLER
