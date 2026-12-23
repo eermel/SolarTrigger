@@ -556,7 +556,7 @@ class ProfilePlugin(CameraPlugin):
         ):
             return (
                 f"Set the {model} in single-shot release mode "
-                f"(Single Shot, current: {actual})."
+                f"(Single Shot, USB reports: {actual})."
             )
 
         return (
@@ -565,7 +565,7 @@ class ProfilePlugin(CameraPlugin):
         )
 
     def _settle_preflight_readback(self, key, target, verified):
-        """Wait for post-SET authoritative readback without repeating the SET."""
+        """Wait for authoritative state convergence, using reads only."""
         if str(verified) == str(target):
             return verified
 
@@ -657,6 +657,21 @@ class ProfilePlugin(CameraPlugin):
         if str(actual) == str(target):
             self._known_settings[key] = target
             return False
+
+        if key == "capture_mode" and spec.get("set") is False:
+            # Physical release selectors (e.g. D850) may report a stale PTP
+            # value at wake-up. Never issue SET or accept an unverified mode.
+            self.log(
+                f"READBACK camera capture_mode={actual!r}; "
+                f"checking physical selector for {target!r}"
+            )
+            actual = self._settle_preflight_readback(key, target, actual)
+            self._known_settings[key] = actual
+            if str(actual) == str(target):
+                return False
+            raise CameraPhysicalPreflightError(
+                self._manual_instruction(key, target, actual)
+            )
 
         if spec.get("writer") == "single_config":
             if spec.get("set") is False:

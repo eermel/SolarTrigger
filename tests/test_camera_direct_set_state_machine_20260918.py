@@ -194,6 +194,7 @@ def test_get_only_preflight_mismatch_is_explicitly_physical(monkeypatch):
     })
     plugin = ProfilePlugin(None, log_fn=lambda _message: None, profile=data)
     monkeypatch.setattr(plugin, "_preflight_read", lambda _key: "Bracket 3")
+    monkeypatch.setattr("plugins.camera.profile.time.sleep", lambda _: None)
 
     with pytest.raises(CameraPhysicalPreflightError, match="single-shot release mode"):
         plugin._ensure("capture_mode")
@@ -324,3 +325,44 @@ def test_direct_preflight_persistent_mismatch_fails_after_bounded_readback_only(
 
     assert sets == ["Single Shot"]
     assert sleeps == [0.10, 0.25, 0.50, 1.00]
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_read_only_capture_mode_transient_cl_converges_without_write(monkeypatch, direct):
+    data = profile()
+    command = data["commands"]["capture_mode"]
+    command["set"] = False
+    if not direct:
+        command.pop("writer")
+    plugin = ProfilePlugin(None, log_fn=lambda _: None, profile=data)
+    plugin._known_settings["capture_mode"] = "Continuous Low Speed"
+    reads = []
+    observed = iter(["Continuous Low Speed", "Single Shot"])
+    def read(key):
+        reads.append(key)
+        return next(observed)
+    monkeypatch.setattr(plugin, "_preflight_read", read)
+    monkeypatch.setattr("plugins.camera.profile.time.sleep", lambda _: None)
+    # A None camera would fail on any physical USB write or writer priming.
+    assert plugin._ensure("capture_mode", use_cached=True) is False
+    assert reads == ["capture_mode", "capture_mode"]
+    assert plugin._known_settings["capture_mode"] == "Single Shot"
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_read_only_capture_mode_persistent_cl_never_bypasses_physical_guard(monkeypatch, direct):
+    data = profile()
+    command = data["commands"]["capture_mode"]
+    command["set"] = False
+    if not direct:
+        command.pop("writer")
+    plugin = ProfilePlugin(None, log_fn=lambda _: None, profile=data)
+    reads = []
+    def read(key):
+        reads.append(key)
+        return "Continuous Low Speed"
+    monkeypatch.setattr(plugin, "_preflight_read", read)
+    monkeypatch.setattr("plugins.camera.profile.time.sleep", lambda _: None)
+    with pytest.raises(CameraPhysicalPreflightError, match="USB reports: Continuous Low Speed"):
+        plugin._ensure("capture_mode")
+    assert len(reads) == 1 + len(plugin.PREFLIGHT_SETTLE_DELAYS_S)
+    assert plugin._known_settings["capture_mode"] == "Continuous Low Speed"
