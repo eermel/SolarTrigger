@@ -12,7 +12,7 @@
 #   Ce script installe et configure :
 #     0. Mise à jour système
 #     1. Renommage machine + mDNS (accès HTTPS via <hostname>.local)
-#     2. Hotspot WiFi Pi (recommandé pour le mode terrain smartphone GPS offline)
+#     2. Réseau WiFi local (navigateurs iPad/iPhone/PC et Sony Wi-Fi compatibles)
 #     3. Dépendances système (Python, gphoto2, pygame, gpsd...)
 #     3b. libgphoto2 2.5.34 compilée (support Sony A7V / ILCE-7M5)
 #     3c. SDK ZWO EAF pour focuseur (optionnel, depuis vendor/eaf_sdk/)
@@ -146,9 +146,9 @@ success "mDNS enabled → portal hostname: $NEW_HOSTNAME.local"
 step "STEP 2 — WiFi hotspot"
 echo ""
 echo -e "  ${YELLOW}Note:${NC} Two field network modes are supported:"
-echo -e "  - Pi hotspot: recommended offline mode; iPhone/iPad connects to the Pi and can provide GPS/time."
-echo -e "  - iPhone hotspot: the Pi joins the phone hotspot; a Pi hotspot is then unnecessary."
-echo -e "  For a fully offline eclipse setup using smartphone GPS, configure the Pi hotspot."
+echo -e "  - Pi hotspot: offline local control network for iPad/iPhone/PC and compatible Sony Wi-Fi cameras."
+echo -e "  - External LAN/router: connect the Pi and all Wi-Fi clients to the same local network."
+echo -e "  Use Ethernet for Internet access during installation and system updates."
 echo ""
 read -p "Configure a WiFi hotspot on the Pi? (y/n) [default: n]: " SETUP_HOTSPOT
 WIFI_SSID="(not configured)"
@@ -264,6 +264,7 @@ step "STEP 3 — Install system dependencies"
 
 apt install -y \
     python3 python3-pip python3-venv python3-dev \
+    build-essential cmake pkg-config git libusb-1.0-0 libudev1 \
     gphoto2 libgphoto2-dev \
     screen curl wget \
     gpsd gpsd-clients chrony socat \
@@ -754,6 +755,13 @@ start_background_threads()
 if __name__ == "__main__":
     socketio.run(app)
 EOL
+
+# Compile the native Sony bridge on this machine, if the operator installed
+# the official matching Linux SDK. No compiler outputs or Sony SDK are shipped
+# in SolarTrigger ZIPs. The resulting runtime files enter the immutable manifest.
+info "Preparing optional Sony Wi-Fi native runtime..."
+/usr/bin/python3 -I "$PACKAGE_DIR/install/build_sony_runtime.py" \
+    "$PACKAGE_DIR" "$RELEASE_DIR"
 
 # Finaliser le manifeste de la release bootstrap et sceller le code.  Les
 # répertoires caméra et var/venv sont des liens vers la persistance partagée et

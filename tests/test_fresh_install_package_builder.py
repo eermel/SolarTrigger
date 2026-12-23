@@ -19,6 +19,10 @@ def test_fresh_install_zip_embeds_validation_persistence_layout(tmp_path):
 
     prefix = "SolarTrigger-1.0.0/"
     with zipfile.ZipFile(output) as archive:
+        names = archive.namelist()
+        assert prefix + "native/sony_sdk/src/bridge.cpp" in names
+        assert prefix + "install/build_sony_runtime.py" in names
+        assert not any("build-native/" in name or "build-mock/" in name or "libCr_Core.so" in name for name in names)
         installer = archive.read(
             prefix + "install/install_solareclipse.sh"
         ).decode("utf-8")

@@ -13,6 +13,17 @@ def _fake_repo(tmp_path):
             continue
         (root / directory).mkdir(parents=True, exist_ok=True)
 
+    for name in build_release_package.SONY_SOURCE_FILES:
+        source = root / "native/sony_sdk" / name
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text("test source\n", encoding="utf-8")
+    (root / "install/build_sony_runtime.py").write_text("print('build')\n", encoding="utf-8")
+    # Local compiler and SDK output must not leak even outside a Git checkout.
+    output = root / "native/sony_sdk/build-native/sony-sdk-bridge"
+    output.parent.mkdir()
+    output.write_bytes(b"do not distribute")
+    (output.parent / "libCr_Core.so").write_bytes(b"proprietary")
+
     (root / "backend" / "runtime_daemon.py").write_text(
         "print('runtime')\n",
         encoding="utf-8",
@@ -93,6 +104,9 @@ def test_build_release_package_matches_runtime_layout(tmp_path):
         assert "payload/flask_app/app.py" not in names
         assert "payload/scripts/measure_camera_wakeup.py" not in names
         assert "payload/jubier_files/" not in names
+        assert "payload/native/sony_sdk/src/bridge.cpp" in names
+        assert "payload/install/build_sony_runtime.py" in names
+        assert not any("build-native/" in name or "libCr_Core.so" in name for name in names)
 
         stored = json.loads(archive.read("manifest.json"))
         assert stored["schema_version"] == 2

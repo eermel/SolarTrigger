@@ -7,7 +7,7 @@ import sys
 import zipfile
 
 
-def _build_package(path: Path, version: str = "test-fixed") -> None:
+def _build_package(path: Path, version: str = "test-fixed", extra_payload=None) -> None:
     payload = {
         "app.py": b"x = 1\n",
         "wsgi.py": b"x = 1\n",
@@ -21,6 +21,7 @@ def _build_package(path: Path, version: str = "test-fixed") -> None:
         "configs/camera_timing/reference.json": b'{"source":"package"}\n',
         "install/solartrigger-release-update": b"#!/bin/bash\nexit 0\n",
     }
+    payload.update(extra_payload or {})
     files = {}
     for relative, data in payload.items():
         files[relative] = {
@@ -379,3 +380,49 @@ def test_release_helper_hardens_runtime_identity_and_self_refresh():
         '"$final_destination/install/solartrigger-release-update"'
         in helper
     )
+
+
+def test_sony_update_build_failure_keeps_active_release(tmp_path):
+    functions = _helper_functions(tmp_path)
+    home = tmp_path / "home"
+    base = home / "solartrigger"
+    releases = base / "releases"
+    current = releases / "old"
+    current.mkdir(parents=True)
+    bridge = current / "native/sony_sdk/build-native/sony-sdk-bridge"
+    bridge.parent.mkdir(parents=True)
+    bridge.write_bytes(b"old native runtime")
+    active = home / "solar-eclipse-trigger-prod"
+    active.symlink_to(current)
+    package = tmp_path / "failed-update.zip"
+    _build_package(package, version="new", extra_payload={
+        "install/build_sony_runtime.py": (
+            b"import sys\n"
+            b"assert '--require' in sys.argv\n"
+            b"print('simulated Sony compiler failure', flush=True)\n"
+            b"sys.exit(1)\n"
+        ),
+    })
+    result = subprocess.run(
+        ["bash", "-c", (
+            "set -euo pipefail; "
+            "export SOLARTRIGGER_USER=$(id -un); "
+            f"source {functions}; "
+            f"USER_HOME={home}; BASE={base}; RELEASES={releases}; "
+            f"SHARED_VAR={base / 'var'}; SHARED_VENV={base / 'venv'}; "
+            f"SHARED_CAMERA_BASE={base / 'var/generated'}; "
+            f"SHARED_CAMERA_PROFILES={base / 'var/generated/camera_profiles'}; "
+            f"SHARED_CAMERA_TIMING={base / 'var/generated/camera_timing'}; "
+            f"SHARED_CAMERA_CHARACTERIZATION={base / 'var/generated/camera_characterization'}; "
+            f"ACTIVE={active}; "
+            "chown(){ :; }; request_reboot(){ exit 99; }; "
+            f"install_release {package}"
+        )],
+        text=True, capture_output=True, check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "simulated Sony compiler failure" in result.stdout
+    assert active.resolve() == current.resolve()
+    assert bridge.read_bytes() == b"old native runtime"
+    assert not (releases / "new").exists()
+    assert package.exists()

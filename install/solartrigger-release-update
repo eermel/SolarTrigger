@@ -912,6 +912,20 @@ install_release() {
     extracted_version=$(validate_and_extract "$install_package" "$temporary")
     [[ "$extracted_version" == "$install_version" ]]
 
+    # Verify the original archive payload before building any derived binaries.
+    verify_release_integrity "$temporary"
+    local sony_require=()
+    if [[ -n "$current" && -f "$current/native/sony_sdk/build-native/sony-sdk-bridge" ]]; then
+        sony_require=(--require)
+    fi
+    if [[ -f "$temporary/install/build_sony_runtime.py" ]]; then
+        /usr/bin/python3 -I "$temporary/install/build_sony_runtime.py" \
+            "$temporary" "$temporary" "${sony_require[@]}"
+    elif [[ ${#sony_require[@]} -ne 0 || -e /opt/solartrigger/sony-sdk/SimpleCli ]]; then
+        log "Update has no Sony source-build helper; refusing to discard Sony Wi-Fi support." >&2
+        return 1
+    fi
+
     prepare_release_links "$temporary"
     validate_release_runtime "$temporary"
     cleanup_release_runtime_artifacts "$temporary"

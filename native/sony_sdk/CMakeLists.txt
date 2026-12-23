@@ -39,6 +39,10 @@ else()
   target_link_libraries(sony-sdk-bridge PRIVATE lab_sony)
   add_dependencies(sony-sdk-bridge sony-remote-lab)
   set_target_properties(sony-remote-lab sony-sdk-bridge PROPERTIES BUILD_RPATH "$ORIGIN;${SDK_LIBS}")
+  # The packaged executable resolves SDK libraries beside itself, even after
+  # the release staging directory is renamed during activation.
+  set_target_properties(sony-sdk-bridge PROPERTIES INSTALL_RPATH "$ORIGIN")
+  install(TARGETS sony-sdk-bridge RUNTIME DESTINATION .)
   add_custom_command(TARGET sony-remote-lab POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory "${SDK_LIBS}" "$<TARGET_FILE_DIR:sony-remote-lab>")
 endif()
 include(CTest)

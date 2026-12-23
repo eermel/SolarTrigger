@@ -29,6 +29,20 @@ COPY_TREES = (
     "vendor",
     "install",
 )
+# Only project-owned C++/CMake sources, never a compiled bridge or vendor SDK.
+SONY_SOURCE_FILES = (
+    "CMakeLists.txt",
+    "src/bridge.cpp",
+    "src/controller.cpp",
+    "src/controller.hpp",
+    "src/gen_properties.py",
+    "src/lab.cpp",
+    "src/lab.hpp",
+    "src/main.cpp",
+    "src/mock.cpp",
+    "src/sony.cpp",
+    "tests/test_lab.cpp",
+)
 RUNTIME_SCRIPTS = (
     "__init__.py",
     "camera_ipc_client.py",
@@ -107,6 +121,13 @@ def _runtime_files(repo_root: Path):
             PurePosixPath(tree_name),
             include=include,
         )
+
+    for name in SONY_SOURCE_FILES:
+        relative = PurePosixPath("native/sony_sdk") / name
+        source = repo_root / relative
+        if not source.is_file() or source.is_symlink() or not include(source):
+            raise FileNotFoundError(f"Missing tracked Sony bridge source: {source}")
+        yield source, relative
 
     scripts_root = repo_root / "scripts"
     for script_name in RUNTIME_SCRIPTS:
@@ -212,6 +233,7 @@ def build_release(
         "Sounds/contact.wav",
         "configs/photo_cfg/photo_default.json",
         "install/solartrigger-release-update",
+        "install/build_sony_runtime.py",
         "install/install_zwo_eaf_hid.sh",
     )
     missing = [name for name in required if name not in files]
