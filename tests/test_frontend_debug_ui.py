@@ -204,8 +204,8 @@ def test_camera_buttons_match_trigger_start_height():
 def test_timeline_updates_progress_without_rebuilding_labels():
     source = INDEX.split("function renderOperatorTimeline()", 1)[1].split("function requestConfigFilename(", 1)[0]
     assert "if (root.dataset.timelineKey !== key)" in source
-    assert "root.replaceChildren(chart)" in source
-    assert source.index("root.replaceChildren(chart)") < source.index("const now = _nowAdjustedUtcMs()")
+    assert "root.replaceChildren(chart, table)" in source
+    assert source.index("root.replaceChildren(chart, table)") < source.index("const now = _nowAdjustedUtcMs()")
     assert "style.clipPath" in source
 
 

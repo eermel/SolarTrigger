@@ -377,7 +377,7 @@
               onclick="saveEclipseConfig()">💾 Save</button>
             <button class="btn btn-secondary" type="button"
               style="font-size:11px;padding:7px 10px"
-              onclick="cleanCircumstances()">Delete saved circumstances</button>
+              onclick="cleanCircumstances()">🧹 CLEAN</button>
           </div>
         </div>
 
@@ -475,7 +475,7 @@
           <button class="btn btn-primary" style="font-size:11px;padding:7px 10px"
             onclick="saveCameraConfig()">💾 Save</button>
           <button class="btn btn-secondary" type="button" style="font-size:11px;padding:7px 10px"
-            onclick="cleanCameraConfigs()">Delete saved photo setups</button>
+            onclick="cleanCameraConfigs()">🧹 CLEAN</button>
         </div>
         <div class="grid2" style="margin-top:10px">
           <div class="field"><label>SEQUENCE MARGIN (MIN)</label>
@@ -606,7 +606,7 @@
           <button class="btn btn-secondary"
             type="button"
             style="font-size:11px;padding:7px 10px"
-            onclick="cleanExposureOptConfigs()">Delete saved optimizations</button>
+            onclick="cleanExposureOptConfigs()">🧹 CLEAN</button>
         </div>
       </div>
 
@@ -1389,7 +1389,7 @@
             </select>
           </div>
           <button class="btn btn-primary" id="trigger-apply" type="button" onclick="applyTriggerConfiguration()">APPLY</button>
-          <button class="btn btn-secondary" id="btn-debug-clean" type="button" onclick="cleanOperatorTriggerFiles()">CLEAN</button>
+          <button class="btn btn-secondary" id="btn-debug-clean" type="button" onclick="cleanOperatorTriggerFiles()">🧹 CLEAN</button>
         </div>
         <div id="trigger-applied-status" class="trigger-applied-status" role="status">No applied configuration</div>
       </div>
@@ -1414,7 +1414,8 @@
       <div id="trigger-rig-overview" class="trigger-rig-overview" aria-label="RIG sequence controls"></div>
       <button class="btn btn-danger btn-full" id="trigger-stop-all" type="button" onclick="stopAllTriggerRigs()">■ STOP ALL</button>
       <!-- Trigger RIG selection -->
-      <div class="controls-rig-selector" role="group" aria-label="Trigger RIG">
+      <div class="controls-rig-selector" role="group" aria-label="Trigger RIG" id="trigger-log-selector">
+        <button class="btn btn-primary" id="trigger-rig-global" type="button" onclick="selectTriggerRig(0)">General</button>
         <button class="btn btn-primary"
                 id="trigger-rig-1"
                 data-trigger-rig-id="1"
@@ -1435,7 +1436,6 @@
                 data-trigger-rig-id="4"
                 onclick="selectTriggerRig(4)"
                 disabled hidden>RIG 4</button>
-        <button class="btn btn-primary" id="trigger-rig-global" type="button" onclick="selectTriggerRig(0)">General</button>
       </div>
 
       <div class="controls-target-label"

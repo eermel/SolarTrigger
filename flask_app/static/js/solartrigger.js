@@ -843,9 +843,10 @@ function renderTriggerRigSelection() {
           : defaultName
       );
 
-      button.textContent = rigName === defaultName
-        ? defaultName
-        : `${defaultName} — ${rigName}`;
+      // Keep log selectors compact; the descriptive name remains accessible.
+      button.textContent = defaultName;
+      button.title = rigName === defaultName ? defaultName : `${defaultName} — ${rigName}`;
+      button.setAttribute('aria-label', button.title);
     }
 
     button.classList.toggle(
@@ -861,7 +862,9 @@ function renderTriggerRigSelection() {
     );
   });
 
-  document.getElementById('trigger-rig-global')?.classList.toggle('active', selectedTriggerRigId === 0);
+  const generalButton = document.getElementById('trigger-rig-global');
+  generalButton?.classList.toggle('active', selectedTriggerRigId === 0);
+  generalButton?.setAttribute('aria-pressed', String(selectedTriggerRigId === 0));
   const targetLabel = document.getElementById(
     'trigger-target-label'
   );
@@ -4389,6 +4392,7 @@ function renderTriggerRigOverview() {
   const signature = rigIds.join(',');
   if (overview.dataset.rigIds !== signature) {
     overview.dataset.rigIds = signature;
+    overview.style.setProperty('--rig-columns', String(Math.max(1, rigIds.length)));
     overview.replaceChildren();
     for (const rigId of rigIds) {
       const item = document.createElement('div');
@@ -5341,19 +5345,38 @@ function renderOperatorTimeline() {
     cursor.className = 'eclipse-cursor';
     cursor.setAttribute('aria-hidden', 'true');
     plot.appendChild(cursor);
-    // Keep true milestone positions. Spread the text labels only, then draw
-    // a leader line to each actual milestone; no temporal distortion.
-    const spacing = 11.6;
+    // Alternate labels above/below the track. Only labels move; milestones
+    // and the elapsed track keep their real, proportional UTC positions.
     const labels = events.map(e => position(e.ms));
-    const minimum = Math.min(spacing, 100 / (events.length - 1));
-    for (let i = 1; i < labels.length; i++) labels[i] = Math.max(labels[i], labels[i-1] + minimum);
-    labels[labels.length - 1] = Math.min(100, labels[labels.length - 1]);
-    for (let i = labels.length - 2; i >= 0; i--) labels[i] = Math.min(labels[i], labels[i+1] - minimum);
+    for (const parity of [0, 1]) {
+      const row = events.map((_, i) => i).filter(i => i % 2 === parity);
+      if (row.length < 2) continue;
+      const minimum = Math.min(22, 100 / (row.length - 1));
+      for (let j = 1; j < row.length; j++) {
+        labels[row[j]] = Math.max(labels[row[j]], labels[row[j - 1]] + minimum);
+      }
+      labels[row[row.length - 1]] = Math.min(100, labels[row[row.length - 1]]);
+      for (let j = row.length - 2; j >= 0; j--) {
+        labels[row[j]] = Math.min(labels[row[j]], labels[row[j + 1]] - minimum);
+      }
+    }
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 100 36');
+    svg.setAttribute('viewBox', '0 0 100 66');
     svg.setAttribute('preserveAspectRatio', 'none');
     svg.setAttribute('class', 'eclipse-timeline-connectors');
     svg.setAttribute('aria-hidden', 'true');
+    // The phone table reads exactly the same runtime events and time zone.
+    const table = document.createElement('table');
+    table.className = 'eclipse-timeline-table';
+    table.setAttribute('aria-label', 'Eclipse circumstances');
+    const header = table.createTHead().insertRow();
+    for (const name of ['Event', 'UTC', 'Local', 'Countdown']) {
+      const cell = document.createElement('th');
+      cell.scope = 'col';
+      cell.textContent = name;
+      header.appendChild(cell);
+    }
+    const tbody = table.createTBody();
     events.forEach((event, i) => {
       const point = document.createElement('span');
       point.className = 'eclipse-milestone';
@@ -5361,11 +5384,11 @@ function renderOperatorTimeline() {
       point.title = event.name;
       plot.appendChild(point);
       const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-      for (const [name, value] of Object.entries({x1: position(event.ms), y1: 0, x2: labels[i], y2: 36,
+      for (const [name, value] of Object.entries({x1: position(event.ms), y1: 33, x2: labels[i], y2: i % 2 ? 66 : 0,
         stroke: '#64738b', 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke'})) line.setAttribute(name, value);
       svg.appendChild(line);
       const label = document.createElement('div');
-      label.className = 'eclipse-event-label';
+      label.className = 'eclipse-event-label ' + (i % 2 ? 'below' : 'above');
       label.style.left = labels[i] + '%';
       for (const [cls, content] of [['event-name', event.name], ['event-utc', operatorClockText(event.ms)], ['event-local', operatorClockText(event.ms, true)]]) {
         const span = document.createElement('span');
@@ -5374,9 +5397,18 @@ function renderOperatorTimeline() {
         label.appendChild(span);
       }
       plot.appendChild(label);
+      const row = tbody.insertRow();
+      row.className = 'eclipse-table-event';
+      const name = event.name === 'DR BEFORE' || event.name === 'DR AFTER' ? 'DIAMOND RING' : event.name;
+      for (const [cls, content] of [['event-name', name], ['event-utc', operatorClockText(event.ms)],
+        ['event-local', operatorClockText(event.ms, true)], ['event-countdown', '—']]) {
+        const cell = row.insertCell();
+        cell.className = cls;
+        cell.textContent = content;
+      }
     });
     plot.appendChild(svg);
-    root.replaceChildren(chart);
+    root.replaceChildren(chart, table);
   }
   if (!Number.isFinite(_clockAnchorUtcMs) || !Number.isFinite(_clockAnchorPerfMs)) return;
   const now = _nowAdjustedUtcMs();
@@ -5388,6 +5420,12 @@ function renderOperatorTimeline() {
   cursor.hidden = now < start || now > end;
   const next = events.findIndex(event => event.ms > now);
   root.querySelectorAll('.eclipse-event-label').forEach((label, index) => label.classList.toggle('next', index === next));
+  root.querySelectorAll('.eclipse-table-event').forEach((row, index) => {
+    row.classList.toggle('next', index === next);
+    const delta = events[index].ms - now;
+    row.querySelector('.event-countdown').textContent =
+      (delta < 0 ? '−' : '+') + operatorDuration(Math.abs(delta) / 1000);
+  });
   root.querySelectorAll('.eclipse-milestone').forEach((dot, index) => dot.classList.toggle('past', events[index].ms <= now));
   const window = timeline.windows.find(w => Date.parse(w.start) <= now && now < Date.parse(w.end));
   document.getElementById('trigger-timeline-phase').textContent = now < start ? 'WAITING'
