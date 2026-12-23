@@ -132,3 +132,24 @@ def test_raw_index_contains_no_jinja_expressions():
     # La route "/" ajoute les versions aux URLs statiques, sans moteur Jinja.
     assert "{{" not in HTML
     assert "{%" not in HTML
+
+
+def test_camera_settings_schema_is_inert_and_round_trips_as_json():
+    import json
+    from html import unescape
+    from backend.camera_info_contract import settings_rows
+    from backend.frontend_assets import embed_camera_settings_schema, version_index
+
+    assert HTML.count('<div id="camera-settings-schema" hidden>[]</div>') == 1
+    rows = settings_rows()
+    assert len(rows) == 14
+    # Include markup-like data to verify that it cannot escape the hidden div.
+    rows[0]["label"] = '</div><script>alert("test")</script>&'
+    rendered = version_index(embed_camera_settings_schema(HTML, rows), ROOT / "flask_app" / "static")
+    match = re.search(r'<div id="camera-settings-schema" hidden>(.*?)</div>', rendered, re.S)
+    assert match is not None
+    assert '<script>' not in match.group(1)
+    assert json.loads(unescape(match.group(1))) == rows
+    assert not [body for attrs, body in re.findall(
+        r"<script(?P<attrs>[^>]*)>(?P<body>.*?)</script>", rendered, re.S | re.I
+    ) if not re.search(r"\bsrc\s*=", attrs, re.I) and body.strip()]

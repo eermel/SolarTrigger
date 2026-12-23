@@ -1,5 +1,7 @@
 """Version local UI assets without templating or browser-side decisions."""
 from hashlib import sha256
+from html import escape
+import json
 from pathlib import Path
 import re
 
@@ -10,6 +12,16 @@ def version_index(html: str, static_dir: Path) -> str:
         digest = sha256((static_dir / name).read_bytes()).hexdigest()
         return f'/static/{name}?v={digest}'
     return re.sub(r'/static/((?:js|css)/[A-Za-z0-9_.-]+\.(?:js|css))(?=")', version, html)
+
+
+_CAMERA_SCHEMA_PLACEHOLDER = '<div id="camera-settings-schema" hidden>[]</div>'
+
+
+def embed_camera_settings_schema(html: str, rows: list) -> str:
+    """Embed server-owned JSON as inert, escaped HTML text, not a script."""
+    payload = escape(json.dumps(rows))
+    return html.replace(_CAMERA_SCHEMA_PLACEHOLDER,
+                        '<div id="camera-settings-schema" hidden>' + payload + '</div>', 1)
 
 
 def rewrite_static_alias(config: str, original: str, demo: str, target: str) -> str:

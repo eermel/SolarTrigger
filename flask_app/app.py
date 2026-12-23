@@ -597,13 +597,11 @@ def _thread_runtime_relay():
 
 @app.route("/")
 def index():
-    from backend.frontend_assets import version_index
+    from backend.frontend_assets import embed_camera_settings_schema, version_index
     from backend.camera_info_contract import settings_rows
     html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
     # Serialize the backend schema for the pre-read table, without a camera query.
-    html = html.replace('<script id="camera-settings-schema" type="application/json">[]</script>',
-                        '<script id="camera-settings-schema" type="application/json">' +
-                        json.dumps(settings_rows()) + '</script>')
+    html = embed_camera_settings_schema(html, settings_rows())
     return version_index(html, STATIC_DIR), 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
 
 @app.route("/static/sounds/<path:filename>")
