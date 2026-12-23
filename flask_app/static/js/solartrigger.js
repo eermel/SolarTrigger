@@ -802,19 +802,22 @@ function appendTriggerRigLog(entry) {
 }
 
 
-function renderTriggerRigSelection() {
-  renderTriggerLog();
-
-  const activeRigIds = activeTriggerRigIds();
-  const multiRig = activeRigIds.length > 1;
-
+function renderDebugButtonLabel() {
   const debugButton = document.getElementById('btn-debug');
+  if (!debugButton) return;
 
-  if (debugButton) {
-    debugButton.textContent = multiRig
+  const pending = Boolean(window._triggerDebugPending);
+  debugButton.textContent = pending
+    ? '⏳ DEBUG…'
+    : activeTriggerRigIds().length > 1
       ? '🧪 DEBUG ALL'
       : '🧪 DEBUG';
-  }
+  debugButton.setAttribute('aria-busy', String(pending));
+}
+
+function renderTriggerRigSelection() {
+  renderTriggerLog();
+  renderDebugButtonLabel();
 
   let selectedRig = selectedTriggerRig();
 
@@ -4482,12 +4485,13 @@ function updatePhase(phase) {
   const btnStop       = document.getElementById('btn-stop');
   const btnTot       = document.getElementById('btn-totality-only');
 
-  const triggerStartLocked = anyActiveTriggerRunning();
+  const triggerStartLocked = anyActiveTriggerRunning() || Boolean(window._triggerDebugPending);
 
   // Trigger START and DEBUG are global multi-RIG actions.
   if (btnStart) btnStart.disabled = triggerStartLocked;
   if (btnDebug) btnDebug.disabled = triggerStartLocked;
   if (btnDebugClean) btnDebugClean.disabled = triggerStartLocked;
+  renderDebugButtonLabel();
 
   // STOP / Totality override remain targeted at the selected RIG only.
   const selectedRigState =
@@ -5557,6 +5561,8 @@ async function startTrigger() {
 
 
 async function startDebug() {
+  if (window._triggerDebugPending) return;
+
   const rigIds = activeTriggerRigIds();
   const inputs = selectedTriggerInputs();
 
@@ -5569,105 +5575,117 @@ async function startDebug() {
     ? `${rigIds.length} active RIGs`
     : `RIG ${rigIds[0]}`;
 
-  if (!confirm(
-    `🧪 DEBUG MODE — ${targetText}\n\n` +
+  if (!await confirmTriggerCommand(
+    `🧪 DEBUG MODE — ${targetText}`,
     'This will generate one short DEBUG circumstances file per active RIG,\n' +
     'load it for that RIG and START all sequences immediately.\n' +
-    'The currently selected Photo Setup and Exposure Optimization will be used.\n\n' +
-    'Continue?'
+    'The currently selected Photo Setup and Exposure Optimization will be used.',
+    'START DEBUG'
   )) return;
 
-  // Test every active RIG before creating the common DEBUG time anchor.
-  // If one camera or mount fails, no DEBUG sequence has started yet.
-  const preflightTokens = await preflightTriggerRigs(rigIds, inputs);
-  if (!preflightTokens) return;
+  window._triggerDebugPending = true;
+  try {
+    updateSelectedTriggerPhase();
+    flash('DEBUG: checking hardware…', 'blue');
 
-  // DEBUG circumstances do not carry the Photo Setup diamond-ring duration.
-  // Load it before /api/trigger/debug can emit eclipse_calculated.
-  await loadTriggerDiamondDuration(inputs.photo_file);
+    // Test every active RIG before creating the common DEBUG time anchor.
+    // If one camera or mount fails, no DEBUG sequence has started yet.
+    const preflightTokens = await preflightTriggerRigs(rigIds, inputs);
+    if (!preflightTokens) return;
 
-  const failures = [];
-  const results = [];
-  // One absolute UTC anchor is shared by every RIG in this DEBUG ALL run.
-  // The requests remain sequential for generated-state safety, but their
-  // eclipse circumstances are now bit-for-bit time aligned.
-  const debugAnchorUtc = new Date().toISOString();
+    // DEBUG circumstances do not carry the Photo Setup diamond-ring duration.
+    // Load it before /api/trigger/debug can emit eclipse_calculated.
+    await loadTriggerDiamondDuration(inputs.photo_file);
 
-  // Deliberately sequential: /debug updates generated circumstances state.
-  // Running these requests concurrently would introduce a race.
-  for (const rigId of rigIds) {
-    try {
-      const r = await fetch('/api/trigger/debug', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          rig_id: rigId,
-          debug_anchor_utc: debugAnchorUtc,
-          photo_file: inputs.photo_file,
-          exposure_opt_file: inputs.exposure_opt_file,
-          preflight_token: preflightTokens[String(rigId)]
-        })
-      });
+    const failures = [];
+    const results = [];
+    // One absolute UTC anchor is shared by every RIG in this DEBUG ALL run.
+    // The requests remain sequential for generated-state safety, but their
+    // eclipse circumstances are now bit-for-bit time aligned.
+    const debugAnchorUtc = new Date().toISOString();
 
-      const d = await r.json();
+    // Deliberately sequential: /debug updates generated circumstances state.
+    // Running these requests concurrently would introduce a race.
+    for (const rigId of rigIds) {
+      try {
+        const r = await fetch('/api/trigger/debug', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            rig_id: rigId,
+            debug_anchor_utc: debugAnchorUtc,
+            photo_file: inputs.photo_file,
+            exposure_opt_file: inputs.exposure_opt_file,
+            preflight_token: preflightTokens[String(rigId)]
+          })
+        });
 
-      if (!r.ok || d.error) {
+        const d = await r.json();
+
+        if (!r.ok || d.error) {
+          failures.push({
+            rigId,
+            error: d.message || d.error || `HTTP error ${r.status}`,
+            code: d.code
+          });
+        } else {
+          results.push(d);
+        }
+      } catch (error) {
         failures.push({
           rigId,
-          error: d.message || d.error || `HTTP error ${r.status}`,
-          code: d.code
+          error: error.message || 'Network error'
         });
-      } else {
-        results.push(d);
       }
-    } catch (error) {
-      failures.push({
-        rigId,
-        error: error.message || 'Network error'
-      });
     }
-  }
 
-  // Display the generated DEBUG circumstances without changing any of the
-  // operator's normal Trigger selections.  DEBUG is temporary execution
-  // state; Circumstances / Photo Setup / Exposure Optimization remain the
-  // prepared inputs for the next normal START.
-  const displayed = (
-    results.find(item => Number(item.rig_id) === selectedTriggerRigId)
-    || results[0]
-  );
-
-  if (displayed && displayed.circumstances) {
-    state.triggerCircumstances = displayed.circumstances;
-    renderContacts(displayed.circumstances);
-  }
-
-  if (failures.length) {
-    const codes = new Set(failures.map(item => item.code));
-    flash(
-      failures
-        .map(item => `RIG ${item.rigId}: ${item.error}`)
-        .join(' | '),
-      codes.has('RPC_OUTCOME_UNKNOWN') ? 'yellow' : 'red'
+    // Display the generated DEBUG circumstances without changing any of the
+    // operator's normal Trigger selections.  DEBUG is temporary execution
+    // state; Circumstances / Photo Setup / Exposure Optimization remain the
+    // prepared inputs for the next normal START.
+    const displayed = (
+      results.find(item => Number(item.rig_id) === selectedTriggerRigId)
+      || results[0]
     );
 
-    if (
-      codes.has('GPS_NOT_SYNCED') ||
-      codes.has('GPS_SYNC_STALE') ||
-      codes.has('GPS_SYNC_TIME_INVALID')
-    ) {
-      setTimeout(() => showTab(1), 1500);
+    if (displayed && displayed.circumstances) {
+      state.triggerCircumstances = displayed.circumstances;
+      renderContacts(displayed.circumstances);
     }
 
-    return;
-  }
+    if (failures.length) {
+      const codes = new Set(failures.map(item => item.code));
+      flash(
+        failures
+          .map(item => `RIG ${item.rigId}: ${item.error}`)
+          .join(' | '),
+        codes.has('RPC_OUTCOME_UNKNOWN') ? 'yellow' : 'red'
+      );
 
-  flash(
-    rigIds.length > 1
-      ? `DEBUG started on ${rigIds.length} RIGs`
-      : `DEBUG started on RIG ${rigIds[0]}`,
-    'blue'
-  );
+      if (
+        codes.has('GPS_NOT_SYNCED') ||
+        codes.has('GPS_SYNC_STALE') ||
+        codes.has('GPS_SYNC_TIME_INVALID')
+      ) {
+        setTimeout(() => showTab(1), 1500);
+      }
+
+      return;
+    }
+
+    flash(
+      rigIds.length > 1
+        ? `DEBUG started on ${rigIds.length} RIGs`
+        : `DEBUG started on RIG ${rigIds[0]}`,
+      'blue'
+    );
+  } catch (error) {
+    flash('DEBUG: ' + (error.message || 'Unexpected error'), 'red');
+  } finally {
+    window._triggerDebugPending = false;
+    updateSelectedTriggerPhase();
+    await refreshTriggerStatus();
+  }
 }
 
 
