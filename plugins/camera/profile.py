@@ -219,6 +219,7 @@ class ProfilePlugin(CameraPlugin):
         # snapshot, but run teardown/capture failure must invalidate it.
         self._wake_state_valid = False
         self._reuse_cached_preflight_once = False
+        self._manual_aperture_active = False
 
     @staticmethod
     def matches(model_string):
@@ -265,6 +266,7 @@ class ProfilePlugin(CameraPlugin):
         """Invalidate run-scoped camera knowledge without touching USB."""
         self._wake_state_valid = False
         self._reuse_cached_preflight_once = False
+        self._manual_aperture_active = False
         self._known_settings.clear()
         self._writable_cache.clear()
         self._single_config_widgets.clear()
@@ -368,6 +370,8 @@ class ProfilePlugin(CameraPlugin):
         """Prime all direct writers before the timed trigger path starts."""
         for key, spec in self.commands.items():
             if not isinstance(spec, dict) or spec.get("set") is False:
+                continue
+            if key == "aperture" and self._manual_aperture_active:
                 continue
             try:
                 self._prime_single_spec(spec)
@@ -581,10 +585,50 @@ class ProfilePlugin(CameraPlugin):
                 return last
         return last
 
+    def _sony_zero_aperture(self, value):
+        # Sony USB reports f/0 when no electronic diaphragm is available.
+        # Do not generalize missing/invalid telemetry or other camera brands.
+        return (
+            self.profile["manufacturer"].strip().casefold() == "sony"
+            and isinstance(value, str)
+            and re.fullmatch(r"f/\s*0(?:\.0+)?", value.strip(), re.IGNORECASE) is not None
+        )
+
+    def _confirm_sony_aperture(self, actual):
+        """Confirm f/0 outside timed execution; never infer a numeric f-stop."""
+        if self._manual_aperture_active or not self._sony_zero_aperture(actual):
+            return actual
+        # A fresh authoritative read avoids treating one placeholder as a
+        # manual diaphragm. A failed communication is not evidence of f/0.
+        time.sleep(self.PREFLIGHT_SETTLE_DELAYS_S[0])
+        try:
+            actual = self._preflight_read("aperture")
+        except Exception as exc:
+            self._known_settings.pop("aperture", None)
+            self._wake_state_valid = False
+            raise CameraPreflightError(
+                f"Unable to confirm electronic aperture on {self._display_model()}: {exc}"
+            ) from exc
+        self._known_settings["aperture"] = actual
+        if self._sony_zero_aperture(actual):
+            self._manual_aperture_active = True
+            self._writable_cache.discard("aperture")
+            name = self.commands["aperture"].get("name")
+            self._single_config_widgets.pop(name, None)
+            self.log(
+                f"WARNING {self._display_model()}: Sony USB f/0 confirmed; "
+                "no electronic aperture reported. Set the physical aperture "
+                "manually; configured f-stops cannot be verified or changed."
+            )
+        return actual
+
     def _ensure(self, key, value=None, *, use_cached=False) -> bool:
         """Converge one setting, reusing the authoritative wake snapshot."""
         spec = self.commands[key]
-        target = self._resolved_value(key, value)
+        if key == "aperture" and self._manual_aperture_active:
+            return False
+        # A manual lens need not support any of the characterized f-stops.
+        target = None if key == "aperture" else self._resolved_value(key, value)
         optional = spec.get("runtime_optional") is True
         try:
             if use_cached and key in self._known_settings:
@@ -601,14 +645,17 @@ class ProfilePlugin(CameraPlugin):
                 )
                 return False
             raise
+        if key == "aperture":
+            if spec.get("set") is False:
+                # The profile itself already establishes operator aperture.
+                return False
+            actual = self._confirm_sony_aperture(actual)
+            if self._manual_aperture_active:
+                return False
+            target = self._resolved_value(key, value)
+
         if str(actual) == str(target):
             self._known_settings[key] = target
-            return False
-
-        if key == "aperture" and spec.get("set") is False:
-            # Manual lens/telescope: retain the observed value for diagnostics,
-            # but never attempt to change a non-controllable aperture.
-            self._known_settings[key] = actual
             return False
 
         if spec.get("writer") == "single_config":
@@ -703,17 +750,18 @@ class ProfilePlugin(CameraPlugin):
     def _apply(self, key, value=None):
         """Timed SET path: no camera GET, and no SET when state is unchanged."""
         spec = self.commands[key]
+        # Fixed operator aperture is a no-op, even when the requested f-stop
+        # is absent from the model's electronic lens value map. No USB GET/SET.
+        if key == "aperture" and (
+            spec.get("set") is False or self._manual_aperture_active
+        ):
+            return False
         target = self._resolved_value(key, value)
         optional = spec.get("runtime_optional") is True
         if (
             key in self._known_settings
             and str(self._known_settings[key]) == str(target)
         ):
-            return False
-
-        # Manual optics are intentionally ignored.  The profile may retain a
-        # readable aperture for diagnostics, but runtime never tries to set it.
-        if key == "aperture" and spec.get("set") is False:
             return False
 
         if spec.get("writer") == "single_config":
@@ -788,7 +836,9 @@ class ProfilePlugin(CameraPlugin):
             not reuse_cached
             or not getattr(self, "_wake_state_valid", False)
         ):
+            self._manual_aperture_active = False
             self.wake_state()
+        aperture_at_wake = self._known_settings.get("aperture")
         changed = []
         for key in (
             "manual_mode",
@@ -801,6 +851,14 @@ class ProfilePlugin(CameraPlugin):
         ):
             if key in self.commands and self._ensure(key, use_cached=True):
                 changed.append(key)
+
+        # Establish operator aperture even if this phase has no aperture SET.
+        # Re-evaluate the zero observation after baseline settings have settled.
+        aperture_spec = self.commands.get("aperture") or {}
+        if aperture_spec.get("set") is not False:
+            actual = self._known_settings.get("aperture", aperture_at_wake)
+            if self._sony_zero_aperture(actual):
+                self._confirm_sony_aperture(actual)
 
         for parameter, value in required_state.items():
             # capture_setup is the old v2 composite macro.  It is not a stable

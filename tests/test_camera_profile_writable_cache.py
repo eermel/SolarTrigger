@@ -446,3 +446,119 @@ def test_capture_failure_invalidates_wake_snapshot(monkeypatch):
         plugin.trigger_prepared(prepared)
 
     assert plugin._wake_state_valid is False
+
+
+def sony_aperture_plugin(camera, *, direct=False, manufacturer="Sony", logs=None):
+    data = profile_without_timing_contract()
+    data.update(manufacturer=manufacturer, model="Sony A6600 (PC Control)")
+    aperture = {
+        "path": "/main/f-number",
+        "get": True,
+        "set": True,
+        "values": {"f/5.6": "f/5.6", "f/8": "f/8"},
+    }
+    if direct:
+        aperture.update(name="f-number", writer="single_config")
+    data["commands"]["aperture"] = aperture
+    camera.aperture = CountingWidget("f-number", "f/0")
+    camera.root.children.append(camera.aperture)
+    return ProfilePlugin(camera, log_fn=(logs.append if logs is not None else lambda _: None), profile=data)
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_sony_manual_aperture_confirmed_and_never_touched_during_execution(monkeypatch, direct):
+    camera = SnapshotPreflightCamera()
+    logs = []
+    plugin = sony_aperture_plugin(camera, direct=direct, logs=logs)
+    monkeypatch.setattr("plugins.camera.profile.time.sleep", lambda _: None)
+
+    assert plugin.preflight({"f-number": "f/11"})["ok"]
+    assert camera.get_config_calls == 2  # wake + confirm, no write
+    assert camera.get_single_config_calls == 0  # manual writer is not primed
+    assert plugin._manual_aperture_active
+    assert plugin._known_settings["aperture"] == "f/0"
+    assert "aperture" not in plugin._writable_cache
+    assert any("configured f-stops cannot be verified" in line for line in logs)
+
+    assert plugin.init_settings(aperture="f/8")["ok"]
+    assert plugin.set_exposure_settings(aperture="f/5.6") is False
+    assert plugin.set_parameter("f-number", "f/16") is True
+    assert camera.get_config_calls == 2
+    assert camera.get_single_config_calls == 0
+    assert camera.set_config_calls == camera.set_single_config_calls == 0
+    assert camera.aperture.value == "f/0"
+
+
+def test_sony_no_aperture_request_still_classifies_manual_for_later_phase(monkeypatch):
+    camera = SnapshotPreflightCamera()
+    plugin = sony_aperture_plugin(camera)
+    monkeypatch.setattr("plugins.camera.profile.time.sleep", lambda _: None)
+    assert plugin.preflight({"iso": 100})["ok"]
+    assert plugin._manual_aperture_active
+    assert plugin.set_exposure_settings(aperture="f/8") is False
+    assert camera.get_config_calls == 2 and camera.set_config_calls == 0
+
+
+def test_sony_manual_aperture_is_not_a_persistent_body_capability(monkeypatch):
+    camera = SnapshotPreflightCamera()
+    plugin = sony_aperture_plugin(camera)
+    monkeypatch.setattr("plugins.camera.profile.time.sleep", lambda _: None)
+    assert plugin.preflight({"f-number": "f/8"})["ok"]
+    assert plugin._manual_aperture_active
+    # A new preflight after fitting an electronically controlled lens.
+    camera.aperture.value = "f/5.6"
+    assert plugin.preflight({"f-number": "f/8"})["changed"] == ["f-number"]
+    assert not plugin._manual_aperture_active
+    assert camera.aperture.value == "f/8"
+    assert camera.set_config_calls == 1
+    plugin.clear_runtime_state()
+    assert not plugin._manual_aperture_active
+
+
+def test_temporary_sony_zero_aperture_is_not_treated_as_manual(monkeypatch):
+    camera = SnapshotPreflightCamera()
+    plugin = sony_aperture_plugin(camera)
+    monkeypatch.setattr("plugins.camera.profile.time.sleep", lambda _: None)
+    original_get = camera.get_config
+    def get_config():
+        if camera.get_config_calls == 1:
+            camera.aperture.value = "f/5.6"
+        return original_get()
+    monkeypatch.setattr(camera, "get_config", get_config)
+    assert plugin.preflight({"f-number": "f/8"})["changed"] == ["f-number"]
+    assert not plugin._manual_aperture_active
+    assert camera.aperture.value == "f/8"
+    assert camera.set_config_calls == 1
+
+
+def test_sony_aperture_confirmation_failure_is_not_manual_evidence(monkeypatch):
+    from plugins.camera.profile import CameraPreflightError
+    camera = SnapshotPreflightCamera()
+    plugin = sony_aperture_plugin(camera)
+    monkeypatch.setattr("plugins.camera.profile.time.sleep", lambda _: None)
+    original_get = camera.get_config
+    def get_config():
+        if camera.get_config_calls:
+            raise OSError("USB disconnected")
+        return original_get()
+    monkeypatch.setattr(camera, "get_config", get_config)
+    with pytest.raises(CameraPreflightError, match="Unable to confirm electronic aperture"):
+        plugin.preflight({"f-number": "f/8"})
+    assert not plugin._manual_aperture_active
+    assert camera.set_config_calls == 0
+
+
+@pytest.mark.parametrize("manufacturer,initial", [("Sony", "f/5.6"), ("Nikon", "f/0")])
+def test_electronic_aperture_set_failure_still_blocks_preflight(monkeypatch, manufacturer, initial):
+    from plugins.camera.profile import CameraPreflightError
+    camera = SnapshotPreflightCamera()
+    plugin = sony_aperture_plugin(camera, manufacturer=manufacturer)
+    camera.aperture.value = initial
+    monkeypatch.setattr("plugins.camera.profile.time.sleep", lambda _: None)
+    def reject(config):
+        camera.aperture.value = initial
+        raise RuntimeError("SET failed")
+    monkeypatch.setattr(camera, "set_config", reject)
+    with pytest.raises(CameraPreflightError, match="USB preflight SET failed for aperture"):
+        plugin.preflight({"f-number": "f/8"})
+    assert not plugin._manual_aperture_active
