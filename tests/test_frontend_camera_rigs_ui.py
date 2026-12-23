@@ -64,7 +64,7 @@ def test_camera_tab_has_only_memory_card_row_for_all_four_rigs():
 def test_camera_info_and_photo_test_render_memory_card():
     assert "function renderRigCameraStorage(column, storageInfo)" in INDEX_HTML
     assert "renderRigCameraStorage(column, data.storage_info);" in INDEX_HTML
-    assert "card_status: view.memory_card" in INDEX_HTML
+    assert "renderRigCameraStorage(column, stale ? null : observation?.storage_info);" in INDEX_HTML
     assert "storageInfo.media_count > 0" in INDEX_HTML
 
 def test_memory_card_render_distinguishes_absence_from_unknown():
@@ -83,11 +83,11 @@ for(const [info, expected] of [
   [{card_status:'present'}, 'Present'],
   [{card_status:'absent'}, 'No card'],
   [{card_status:'error'}, 'Card error'],
-  [{card_status:'unknown'}, 'Not reported'],
+  [{card_status:'unknown'}, 'Unknown'],
   [{supported:true,media_count:1}, 'Present'],
   [{supported:true,media_count:0}, 'No card'],
-  [{supported:false,media_count:0}, 'Not reported'],
-  [null, 'Not reported']
+  [{supported:false,media_count:0}, 'Unknown'],
+  [null, 'Unknown']
 ]) {
   renderRigCameraStorage(column, info);
   assert.equal(element.textContent, expected);

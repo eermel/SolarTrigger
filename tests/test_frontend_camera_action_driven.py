@@ -53,7 +53,7 @@ function renderSonyCameraStatus(rigId, info, label) {
   for (const btn of [photoButton,applyButton,syncButton]) btn.disabled=!info;
   photoButton.dataset.sonyDiagnostic='true';
 }
-function renderSonyEclipseSettings(column, rows, stale){settingsRendered.push({rows,stale});}
+function renderRigEclipseSettings(column, rows, stale){settingsRendered.push({rows,stale});}
 function renderRigCameraBattery(){}
 function renderRigCameraStorage(){}
 function flash(){}

@@ -834,3 +834,20 @@ and emergency sequences. An already admitted atomic PHOTO is still allowed to
 complete; the existing session cleanup owns any unused prepared token. A
 zero-frame deadline refusal is logged as a truncation, not as a PHOTO event.
 This does not change exposure budgets, phase boundaries or camera settings.
+
+### Shared Camera tab information schema
+
+The Camera tab uses a single display projection (`camera_display` in
+`POST /api/rigs/<id>/camera/read_info` and maintenance readback). The portal
+normalizes both Sony SDK and USB information in `backend/camera_info_contract.py`.
+The original worker response and capture/qualification policies are unchanged.
+The display schema fixes metadata and all 14 configuration rows in the same
+order for every camera. ISO, aperture, exposure speed and drive mode are
+intentionally excluded because they vary during execution. An unavailable
+observation is `Unknown`; a target that was not established by the adapter is
+`Not established`. USB has no camera IP address (`N/A`). A capability is not
+marked unsupported just because the transport does not report it. Remote SDK
+access reflects SDK writability and operator focus policy; USB remote access
+continues to require the existing functional SET evidence. A display match
+never implies production qualification. Read information and maintenance remain
+operator-triggered; displaying this schema does not send camera commands.

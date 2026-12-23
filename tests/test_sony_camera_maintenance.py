@@ -36,10 +36,14 @@ def test_camera_settings_are_backend_projected_and_stale_values_hidden():
     info = {'sony': {'camera_settings': raw, 'state': 'READY', 'information_stale': False}}
     rows = {r['name']: r for r in decorate_info(info, {'focus_mode': 'autofocus'})['eclipse_settings']}
     assert rows['ExposureProgramMode']['status'] == 'manual'
+    assert rows['ExposureProgramMode']['access'] == 'Manual / read only'
     assert rows['ExposureProgramMode']['target'] == 'M (manual)'
     assert rows['FocusMode']['status'] == 'manual' and rows['FocusMode']['target'] == 'AF-S'
+    assert rows['FocusMode']['access'] == 'Manual'
     assert rows['TimeShiftShooting']['status'] == 'unknown'
+    assert rows['TimeShiftShooting']['access'] == 'Unknown'
     assert rows['FNumber']['actual'] == 'f/8' and rows['FNumber']['status'] == 'phase'
+    assert rows['FNumber']['access'] == 'Remote'
     info['sony']['information_stale'] = True
     assert decorate_info(info, {})['eclipse_settings'] is None
 

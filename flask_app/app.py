@@ -598,7 +598,12 @@ def _thread_runtime_relay():
 @app.route("/")
 def index():
     from backend.frontend_assets import version_index
+    from backend.camera_info_contract import settings_rows
     html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
+    # Serialize the backend schema for the pre-read table, without a camera query.
+    html = html.replace('<script id="camera-settings-schema" type="application/json">[]</script>',
+                        '<script id="camera-settings-schema" type="application/json">' +
+                        json.dumps(settings_rows()) + '</script>')
     return version_index(html, STATIC_DIR), 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
 
 @app.route("/static/sounds/<path:filename>")
@@ -3670,7 +3675,8 @@ def api_rig_camera_read_info(rig_id):
         },
         persist=False,
     )
-    return jsonify(result)
+    from backend.camera_info_contract import with_camera_display
+    return jsonify(with_camera_display(result, camera_identity))
 
 
 def _sony_rig_test_photo(rig_id, camera_identity, speed):
@@ -3909,6 +3915,9 @@ def _sony_camera_maintenance(rig_id, camera_identity, action):
                     rig_id, camera_identity, config_loader=load_rig_configuration,
                     trigger_busy=_trigger_active_or_starting)
             result = operation() if runtime_client_enabled() else _trigger_service.run_camera_diagnostic(operation)
+        from backend.camera_info_contract import with_camera_display
+        if isinstance(result, dict) and isinstance(result.get("camera_info"), dict):
+            result = {**result, "camera_info": with_camera_display(result["camera_info"], camera_identity)}
         return jsonify(result)
     except RuntimeOutcomeUnknownError:
         return jsonify(error="Outcome unknown; read the camera before retrying", code="RPC_OUTCOME_UNKNOWN"), 503

@@ -132,3 +132,17 @@ def test_camera_action_grid_preserves_button_dimensions_when_result_appears():
     mobile = css.split("@media (max-width: 480px)", 1)[1]
     assert ".cam-rig-actions:has(> .sony-apply-settings[hidden])" in mobile
     assert "repeat(2, minmax(0, 1fr))" in mobile
+
+
+def test_camera_metadata_has_same_visible_fields_for_every_transport():
+    import re
+    expected = ['Alias:', 'Vendor:', 'Model:', 'Battery:', 'Memory card:',
+                'Connection:', 'Camera status:', 'IP address:', 'Power source:',
+                'Last GPS time sync:', 'Last update:']
+    for rig_id in range(1, 5):
+        start = INDEX.index(f'id="cam-rig-column-{rig_id}"')
+        end = INDEX.index('class="sony-camera-settings"', start)
+        panel = INDEX[start:end]
+        assert re.findall(r'class="cam-rig-meta-label">([^<]+)</span>', panel) == expected
+        assert 'sony-camera-meta' not in panel
+        assert not re.search(r'class="cam-rig-meta-row[^\"]*"[^>]*\bhidden\b', panel)

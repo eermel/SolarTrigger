@@ -96,7 +96,10 @@ def decorate_info(info, rig):
         rows.append(dict(name=name, label=label, actual=_label(name, value, target),
                          target='Per phase' if name in PHASE else
                          (_label(name, target, target) if target is not None else 'Not reported'),
-                         status=status))
+                         status=status, access=(
+                             'Unknown' if value is None else
+                             'Manual' if name == 'FocusMode' else
+                             'Remote' if prop.get('writable') else 'Manual / read only')))
     info['eclipse_settings'] = rows
     return info
 

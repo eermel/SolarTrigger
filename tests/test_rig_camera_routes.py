@@ -176,7 +176,14 @@ def test_read_info_updates_runtime_cache_without_persistence(monkeypatch, tmp_pa
     response = client.post("/api/rigs/1/camera/read_info")
 
     assert response.status_code == 200
-    assert response.get_json() == expected
+    payload = response.get_json()
+    display = payload.pop("camera_display")
+    assert payload == expected
+    assert display["transport"] == "USB"
+    assert display["ip_address"] == "N/A"
+    assert display["battery"] == expected["battery"]
+    assert len(display["settings"]) == 14
+    assert not display["settings_available"]
     assert runtime.reconciled_config is not None
     cached = state_store.snapshot("camera_info")["1"]
     assert cached["data"] == expected

@@ -1582,29 +1582,16 @@ async function registerSonyCamera(event) {
   }
 }
 
-function renderSonyEclipseSettings(column, rows, stale = false) {
+function renderRigEclipseSettings(column, rows, stale = false) {
   const list = column.querySelector('.sony-camera-settings-list');
   if (!list) return;
-  // Keep the display schema stable even before the first successful read.
-  // The backend remains the sole source of values, targets and compliance.
-  const parameters = [
-    ['ExposureProgramMode', 'Exposure mode'], ['ShutterType', 'Shutter'],
-    ['TimeShiftShooting', 'Pre-shoot'], ['FileType', 'File format'],
-    ['RAW_FileCompressionType', 'RAW quality'], ['StillImageStoreDestination', 'Save to'],
-    ['WhiteBalance', 'White balance'], ['LongExposureNR', 'Long exposure NR'],
-    ['FocusMode', 'Focus mode'], ['AFWithShutter', 'AF with shutter'], ['PreAF', 'Pre-AF'],
-  ];
-  const byName = new Map((Array.isArray(rows) ? rows : []).map(setting => [setting.name, setting]));
-  for (const [name, label] of [['AutoISO', 'Auto ISO'], ['HighISONR', 'High ISO NR'], ['RAWResolution', 'RAW resolution']]) {
-    if (byName.has(name)) parameters.push([name, label]);
-  }
-  const settings = parameters.map(([name, label]) => {
-    const row = byName.get(name);
-    if (!row || row.status === 'phase') return {label, actual: '—', target: '—', status: 'unknown'};
-    return {...row, status: stale ? 'stale' : row.status};
-  });
+  // The backend owns both the schema and the values. Its empty projection
+  // is embedded by the portal for the initial view (no camera request).
+  const observed = Array.isArray(rows);
+  const schema = observed ? rows : JSON.parse(document.getElementById('camera-settings-schema')?.textContent || '[]');
+  const settings = schema.map(row => ({...row, status: stale && observed ? 'stale' : row.status}));
   const signature = JSON.stringify(settings);
-  // Identical polls must not remove/reinsert the table DOM.
+  // Identical observations must not remove/reinsert the table DOM.
   if (list.sonySettingsSignature === signature) return;
   list.sonySettingsSignature = signature;
   list.replaceChildren();
@@ -1642,7 +1629,7 @@ function renderSonyEclipseSettings(column, rows, stale = false) {
       hint.textContent = 'Set manually on camera';
       status.append(hint);
     }
-    if (setting.access && setting.status !== 'manual') {
+    if (setting.access && setting.status !== 'manual' && setting.status !== 'stale') {
       const hint = document.createElement('span');
       hint.className = 'sony-setting-manual-hint';
       hint.textContent = setting.access;
@@ -1701,7 +1688,7 @@ async function runRigCameraMaintenance(rigId, action, button) {
         } else {
           controls.forEach((b, i) => { b.disabled = previousDisabled[i]; });
           if (action === 'apply') {
-            renderSonyEclipseSettings(column, column.sonyLastObservation?.info?.eclipse_settings, true);
+            renderRigEclipseSettings(column, column.sonyLastObservation?.info?.camera_display?.settings, true);
             message.textContent += ' · Read Info to update displayed settings';
           }
         }
@@ -1714,7 +1701,7 @@ async function runRigCameraMaintenance(rigId, action, button) {
       if (completed && verifiedInfo) renderUsbCameraInfo(column, verifiedInfo);
       else if (completed) await readRigCameraInfo(rigId, column.querySelector('[onclick^="readRigCameraInfo"]'));
       else if (!busyRejected) {
-        renderSonyEclipseSettings(column, column.usbSettings, true);
+        renderRigCameraObservation(column, column.usbLastObservation, {stale: true, transport: 'USB', connectionStatus: 'Read information required'});
         column.querySelector('.sony-apply-settings').disabled = true;
       }
     }
@@ -1734,7 +1721,6 @@ function renderSonyCameraStatus(rigId, info, unavailableLabel = null) {
   const binding = rig?.devices?.camera;
   const sony = binding?.backend === 'sony_sdk';
   const physical = binding?.backend && !['none', 'external'].includes(binding.backend);
-  column.querySelectorAll('.sony-camera-meta').forEach(element => { element.hidden = !sony; });
   column.querySelectorAll('.sony-camera-settings, .sony-apply-settings').forEach(element => { element.hidden = !physical; });
   const test = column.querySelector('[onclick^="testRigCameraPhoto"]');
   const view = info?.sony;
@@ -1753,7 +1739,6 @@ function renderSonyCameraStatus(rigId, info, unavailableLabel = null) {
   }
   const last = column.sonyLastObservation?.info;
   const display = fresh ? info : last;
-  const displayedView = display?.sony;
   if (test && sony) {
     test.dataset.sonyDiagnostic = 'true';
     test.dataset.sonyDiagnosticReady = String(fresh && info.diagnostic_ready === true);
@@ -1773,37 +1758,16 @@ function renderSonyCameraStatus(rigId, info, unavailableLabel = null) {
     sync.textContent = 'Synchronize time';
     sync.disabled = (sony && !ready) || column.dataset.maintenancePending === 'true';
   }
-  if (sony) renderSonyEclipseSettings(column, display?.eclipse_settings, !fresh);
   if (!sony) {
-    if (hadSonyObservation) {
-      const battery = column.querySelector('.cam-rig-battery');
-      renderRigCameraBattery(battery, null);
-      renderRigCameraStorage(column, null);
-      renderRigCameraTimeSync(column, null);
-      battery?.classList?.remove('sony-setting-stale-row');
-      const lastRead = column.querySelector('.cam-rig-last-read');
-      if (lastRead) lastRead.textContent = '—';
-    }
+    if (hadSonyObservation) renderRigCameraObservation(column, null);
     return;
   }
-  const text = (selector, value) => {
-    const element = column.querySelector(selector);
-    if (element) element.textContent = value;
-  };
-  text('.sony-camera-status', matching ? `${view.state}${view.error ? ' · ' + view.error : ''}${!fresh && last ? ' · stale' : ''}` : ((unavailableLabel || 'Status unavailable') + (last ? ' · stale' : '')));
-  text('.sony-camera-ip', displayedView?.ip_address || 'Unknown');
-  text('.sony-camera-power', displayedView?.power?.external_power || 'Unknown');
-  const observed = typeof displayedView?.observed_at_utc === 'string' ? Date.parse(displayedView.observed_at_utc) : NaN;
-  const lastRead = column.querySelector('.cam-rig-last-read');
-  if (lastRead) {
-    lastRead.textContent = Number.isFinite(observed)
-      ? new Date(observed).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' + (!fresh ? ' (stale)' : '')
-      : '—';
-  }
-  renderRigCameraBattery(column.querySelector('.cam-rig-battery'), display?.battery);
-  renderRigCameraStorage(column, fresh ? {card_status: view.memory_card} : null);
-  renderRigCameraTimeSync(column, matching && Object.hasOwn(view, 'time_sync') ? view.time_sync : displayedView?.time_sync);
-  column.querySelector('.cam-rig-battery')?.classList?.toggle('sony-setting-stale-row', !fresh && Boolean(last));
+  renderRigCameraObservation(column, display?.camera_display, {
+    stale: !fresh, transport: 'Wi-Fi',
+    connectionStatus: matching ? (info.camera_display?.connection_status || 'Status unavailable') : (unavailableLabel || 'Status unavailable'),
+    // Do not display stale media status as current. Clock evidence is session scoped.
+    timeSync: matching && Object.hasOwn(view, 'time_sync') ? view.time_sync : display?.camera_display?.time_sync,
+  });
 }
 
 // The runtime supplies both the measurement and the persisted reference.
@@ -2039,7 +2003,7 @@ function renderRigCameraBattery(element, value) {
 function renderRigCameraStorage(column, storageInfo) {
   const element = column?.querySelector('.cam-rig-storage-media');
   if (!element) return;
-  const labels = {present: 'Present', absent: 'No card', error: 'Card error', unknown: 'Not reported'};
+  const labels = {present: 'Present', absent: 'No card', error: 'Card error', unknown: 'Unknown'};
   const status = storageInfo?.card_status;
   element.style.color = 'var(--blue)';
   if (Object.hasOwn(labels, status)) {
@@ -2048,7 +2012,7 @@ function renderRigCameraStorage(column, storageInfo) {
              Number.isInteger(storageInfo.media_count) && storageInfo.media_count >= 0) {
     element.textContent = storageInfo.media_count > 0 ? 'Present' : 'No card';
   } else {
-    element.textContent = storageInfo?.status === 'error' ? 'Unavailable' : 'Not reported';
+    element.textContent = storageInfo?.status === 'error' ? 'Unavailable' : 'Unknown';
   }
 }
 
@@ -2078,16 +2042,44 @@ function renderRigCameraTimeSync(column, sync) {
     + (sync.status === 'verified' && sync.timezone_verified !== true ? ' · timezone not verified' : '');
 }
 
+function formatCameraObservedUtc(value, stale = false) {
+  const observed = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(observed)
+    ? new Date(observed).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' + (stale ? ' (stale)' : '')
+    : '—';
+}
+
+// One presentation path for every physical camera; this snapshot is never
+// used as authority for capture or maintenance admission.
+function renderRigCameraObservation(column, observation, options = {}) {
+  const {stale = false, transport, connectionStatus, timeSync} = options;
+  const text = (selector, value) => {
+    const element = column.querySelector(selector);
+    if (element) element.textContent = value;
+  };
+  const connection = observation?.transport || transport || 'Unknown';
+  text('.cam-rig-transport', connection);
+  const state = connectionStatus || observation?.connection_status || 'Unknown';
+  text('.cam-rig-status', state + (stale && observation ? ' · stale' : ''));
+  text('.cam-rig-ip', observation?.ip_address || (connection === 'USB' ? 'N/A' : 'Unknown'));
+  text('.cam-rig-power', observation?.power_source || 'Unknown');
+  if (observation) {
+    text('.cam-rig-vendor', observation.manufacturer);
+    text('.cam-rig-model', observation.model);
+  }
+  renderRigCameraBattery(column.querySelector('.cam-rig-battery'), observation?.battery);
+  renderRigCameraStorage(column, stale ? null : observation?.storage_info);
+  renderRigCameraTimeSync(column, Object.hasOwn(options, 'timeSync') ? timeSync : observation?.time_sync);
+  text('.cam-rig-last-read', formatCameraObservedUtc(observation?.observed_at_utc, stale));
+  column.querySelector('.cam-rig-battery')?.classList?.toggle('sony-setting-stale-row', stale && Boolean(observation));
+  renderRigEclipseSettings(column, observation?.settings, stale);
+}
+
 function renderUsbCameraInfo(column, data) {
-  column.usbSettings = data.eclipse_settings;
-  renderSonyEclipseSettings(column, column.usbSettings);
+  column.usbLastObservation = data.camera_display;
+  renderRigCameraObservation(column, column.usbLastObservation, {transport: 'USB'});
   const apply = column.querySelector('.sony-apply-settings');
-  if (apply) apply.disabled = !Array.isArray(column.usbSettings);
-  renderRigCameraBattery(column.querySelector('.cam-rig-battery'), data.battery);
-  renderRigCameraStorage(column, data.storage_info);
-  renderRigCameraTimeSync(column, data.time_sync);
-  const lastRead = column.querySelector('.cam-rig-last-read');
-  if (lastRead) lastRead.textContent = data.observed_at_utc || '—';
+  if (apply) apply.disabled = data.camera_display?.settings_available !== true;
 }
 
 async function readRigCameraInfo(rigId, button) {
@@ -2107,8 +2099,6 @@ async function readRigCameraInfo(rigId, button) {
   if (message) message.textContent = '';
   column.dataset.readPending = 'true';
   column.querySelectorAll('button.cam-rig-button').forEach(control => { control.disabled = true; });
-  const lastRead = column.querySelector('.cam-rig-last-read');
-
   if (button) button.disabled = true;
 
   try {
@@ -2139,27 +2129,7 @@ async function readRigCameraInfo(rigId, button) {
       sonyInfo = data;
     }
 
-    const vendor = column.querySelector('.cam-rig-vendor');
-    if (vendor) {
-      const vendorValue =
-        data.manufacturer
-        || data.vendor
-        || data.brand;
-      if (vendorValue) vendor.textContent = vendorValue;
-    }
-
-    const model = column.querySelector('.cam-rig-model');
-    if (model && data.model) {
-      model.textContent = data.model;
-    }
-
-    const battery = column.querySelector('.cam-rig-battery');
-    renderRigCameraBattery(battery, data.battery);
     if (!sony) usbInfo = data;
-
-    if (lastRead && !data.sony) {
-      lastRead.textContent = data.observed_at_utc || '—';
-    }
 
     flash(`RIG ${rigId} camera information read`, 'green');
   } catch (error) {
@@ -2172,7 +2142,7 @@ async function readRigCameraInfo(rigId, button) {
       controls.forEach((control, i) => { control.disabled = previousDisabled[i]; });
       if (usbInfo) renderUsbCameraInfo(column, usbInfo);
       else if (!busyRejected) {
-        renderSonyEclipseSettings(column, column.usbSettings, true);
+        renderRigCameraObservation(column, column.usbLastObservation, {stale: true, transport: 'USB', connectionStatus: 'Read information required'});
         column.querySelector('.sony-apply-settings').disabled = true;
       }
     }
@@ -2223,10 +2193,7 @@ async function testRigCameraPhoto(rigId, button) {
 
     if (!sony && data.storage_info) {
       renderRigCameraStorage(column, data.storage_info);
-      const lastRead = column.querySelector('.cam-rig-last-read');
-      if (lastRead && data.observed_at_utc) {
-        lastRead.textContent = data.observed_at_utc;
-      }
+      // This response reports storage only, not a fresh settings observation.
     }
 
     if (!response.ok) {
@@ -2484,34 +2451,29 @@ function updateRigs(rigs) {
       const clockBinding = JSON.stringify([camera?.backend, cameraMac, camera?.serial, camera?.fallback_physical_path, camera?.device_id]);
       if (cameraRigColumn.clockBinding !== clockBinding) {
         cameraRigColumn.clockBinding = clockBinding;
-        delete cameraRigColumn.usbSettings;
+        delete cameraRigColumn.usbLastObservation;
         renderSonyCameraStatus(defaultRig.rig_id, null, 'Read Info required');
         if (camera?.backend !== 'sony_sdk') {
-          renderSonyEclipseSettings(cameraRigColumn, null);
+          const physical = camera?.backend && !['none', 'external'].includes(camera.backend);
+          renderRigCameraObservation(cameraRigColumn, null, {
+            transport: physical ? 'USB' : 'Unknown', connectionStatus: 'Read information required',
+          });
           const applyButton = cameraRigColumn.querySelector('.sony-apply-settings');
           if (applyButton) applyButton.disabled = true;
-          renderRigCameraBattery(cameraRigColumn.querySelector('.cam-rig-battery'), null);
-          renderRigCameraStorage(cameraRigColumn, null);
-          const last = cameraRigColumn.querySelector('.cam-rig-last-read');
-          if (last) last.textContent = '—';
         }
         const clockStatus = cameraRigColumn.querySelector('.cam-rig-time-sync');
         if (clockStatus) clockStatus.textContent = 'Not verified this session';
       }
-      if (cameraRigColumn.sonyBindingMac !== cameraMac) {
-        cameraRigColumn.sonyBindingMac = cameraMac;
-        renderSonyCameraStatus(defaultRig.rig_id, null, 'Read Info required');
-      }
 
       const vendorElement = cameraRigColumn.querySelector('.cam-rig-vendor');
-      if (vendorElement) {
+      if (vendorElement && !cameraRigColumn.usbLastObservation && !cameraRigColumn.sonyLastObservation) {
         vendorElement.textContent = camera
           ? (camera.manufacturer || camera.vendor || camera.brand || '—')
           : '—';
       }
 
       const modelElement = cameraRigColumn.querySelector('.cam-rig-model');
-      if (modelElement) {
+      if (modelElement && !cameraRigColumn.usbLastObservation && !cameraRigColumn.sonyLastObservation) {
         modelElement.textContent = camera
           ? (camera.model || camera.display_label || '—')
           : '—';
