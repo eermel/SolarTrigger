@@ -213,7 +213,6 @@ class CameraWorkerRuntime:
                 worker.configure_camera(record)
                 self._sony_characterization_worker = worker
                 entry['standalone'] = True
-            entry['focus_mode'] = 'operator'
             owner = object()
             self._sony_characterization_owner = owner
             return owner, entry, worker
@@ -541,7 +540,6 @@ class CameraWorkerRuntime:
 
     def sony_maintenance(self, rig_id, mac, action, *, gps, config_loader, trigger_busy):
         from backend.sony_camera_maintenance import clock_reference, decorate_info
-        from backend.rig_config import focus_mode
         from backend.sony_sdk_client import SonyBridgeError, normalize_mac
         mac = normalize_mac(mac)
         def perform(worker):
@@ -550,7 +548,7 @@ class CameraWorkerRuntime:
             if not is_sony_sdk(entry) or sony_binding_mac(entry) != mac:
                 raise SonyBridgeError('CAMERA_IDENTITY_MISMATCH')
             if action == 'apply':
-                argument = focus_mode(rig)
+                argument = "manual"
             elif action == 'sync':
                 argument = clock_reference(gps())
             else:
@@ -788,13 +786,11 @@ class CameraWorkerRuntime:
             session_id = secrets.token_urlsafe(24)
             armed = []
             try:
-                from backend.rig_config import focus_mode
                 for rig_id in sony_ids:
-                    rig = next(r for r in self._config["rigs"] if r["rig_id"] == rig_id)
                     worker = self._registry[rig_id]
                     armed.append(worker)
                     begin = worker.begin_sony_production if sony_production else worker.begin_sony_dry_run
-                    if begin(focus_mode(rig), str(self._sony_profile_directory)) is not True:
+                    if begin("manual", str(self._sony_profile_directory)) is not True:
                         raise RuntimeError("SONY_LEASE_ADMISSION_FAILED")
                 if rig_ids is None:
                     server.activate_session(session_id)

@@ -43,18 +43,6 @@ def atmospheric_attenuation_enabled(obj: Any) -> bool:
     return bool(correction.get("atmospheric_attenuation_enabled", False))
 
 
-FOCUS_MODES = frozenset(("manual", "eaf", "autofocus"))
-
-
-def focus_mode(rig):
-    """Legacy bindings use their external focuser; otherwise default to MF."""
-    mode = rig.get("focus_mode")
-    if mode is not None:
-        return mode
-    focuser = (rig.get("devices") or {}).get("focuser")
-    return "eaf" if isinstance(focuser, dict) and focuser.get("backend") not in (None, "", "none", "external") else "manual"
-
-
 def canonical_rig_defaults(
     rig_id: int,
     *,
@@ -157,7 +145,7 @@ def migrate_indi_onstep_bindings(obj: Any) -> bool:
     return changed
 
 def normalize_rig_defaults(obj: Any) -> Any:
-    """Fill missing canonical defaults without overwriting stored values."""
+    """Fill missing defaults and discard the obsolete RIG focus selector."""
 
     if not isinstance(obj, dict):
         return obj
@@ -170,6 +158,9 @@ def normalize_rig_defaults(obj: Any) -> Any:
     for rig in rigs:
         if not isinstance(rig, dict):
             continue
+
+        # The EAF binding is independent of the camera focus mode.
+        rig.pop("focus_mode", None)
 
         optics = rig.get("optics")
         if isinstance(optics, dict):
@@ -295,14 +286,6 @@ def validate(obj: Any) -> None:
                 f"{prefix}.devices.{key} must be an object or null",
             )
 
-        if "focus_mode" in rig:
-            _require(isinstance(rig["focus_mode"], str) and rig["focus_mode"] in FOCUS_MODES,
-                     f"{prefix}.focus_mode must be manual, eaf or autofocus")
-            focuser = devices.get("focuser")
-            assigned = isinstance(focuser, dict) and focuser.get("backend") not in (None, "", "none", "external")
-            _require((rig["focus_mode"] == "eaf") == assigned,
-                     f"{prefix}.focus_mode must agree with the focuser binding")
-
         mount = devices.get("mount")
         if isinstance(mount, dict):
             mount_fields = {
@@ -357,6 +340,13 @@ def save(path: str | PathLike[str], obj: Any, *, preserve_owner: bool = False) -
     """Validate *obj* and atomically persist it as indented UTF-8 JSON."""
 
     validate(obj)
+    # Old clients/configuration files may still carry the retired selector.
+    # Do not mutate their object or change any other configuration fields.
+    if any("focus_mode" in rig for rig in obj["rigs"]):
+        obj = {**obj, "rigs": [
+            {key: value for key, value in rig.items() if key != "focus_mode"}
+            for rig in obj["rigs"]
+        ]}
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
 

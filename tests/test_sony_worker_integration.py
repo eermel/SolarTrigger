@@ -606,6 +606,8 @@ def test_sony_maintenance_uses_runtime_owner_and_never_arms_production(registry)
     sony = register(registry, MACS[0])
     usb = {"backend": "gphoto2", "serial": "USB-TEST", "model": "USB TEST"}
     cfg = config([sony, usb])
+    # A stale pre-migration RIG selector cannot change operational MF.
+    cfg['rigs'][0]['focus_mode'] = 'autofocus'
     runtime = CameraWorkerRuntime(worker_factory=_worker_factory, log_fn=lambda _: None)
     opts = dict(gps=lambda: {'synced': True, 'timezone_name': 'UTC', 'utc_offset_minutes': 0},
                 config_loader=lambda: cfg, trigger_busy=lambda: False)
@@ -632,6 +634,8 @@ def test_sony_maintenance_uses_runtime_owner_and_never_arms_production(registry)
         assert observed['sony']['information_stale'] is False
         assert observed['diagnostic_ready'] is True
         rows = {r['name']: r for r in observed['eclipse_settings']}
+        assert rows['FocusMode']['target'] == 'MF'
+        assert rows['FocusMode']['status'] == 'compliant'
         assert rows['ShutterType']['actual'] == 'Electronic'
         assert rows['ShutterType']['status'] == 'compliant'
         assert rows['FileType']['status'] == 'compliant'

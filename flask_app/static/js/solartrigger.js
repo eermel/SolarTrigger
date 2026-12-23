@@ -17,7 +17,7 @@ const state = {
 };
 
 const DEVICE_CATEGORIES = ['camera', 'gps', 'focuser', 'mount'];
-const DEVICE_LABELS = { camera: 'Camera', gps: 'GPS', focuser: 'Focuser', mount: 'Mount' };
+const DEVICE_LABELS = { camera: 'Camera', gps: 'GPS', focuser: 'EAF', mount: 'Mount' };
 const DEVICE_PLUGIN_OPTIONS = {
   camera: ['sony', 'nikon-z', 'nikon-dslr'],
   gps: ['gpsd'],
@@ -1176,9 +1176,8 @@ function renderRigDevices(payload, inventoryOverride) {
         choices.push(current);
       }
 
-      const focus = rig.focus || {mode: current ? 'eaf' : 'manual', autofocus_available: false};
-      const isFocus = category === 'focuser';
-      const options = [isFocus ? '<option value="">Manual</option>' : '<option value="">None</option>'];
+      const isEaf = category === 'focuser';
+      const options = ['<option value="">None</option>'];
       choices.forEach(choice => {
         const identity = rigDeviceIdentity(choice);
         const assignedRig = identity ? assignments[`${category}:${identity}`] : null;
@@ -1193,20 +1192,15 @@ function renderRigDevices(payload, inventoryOverride) {
         if (assignedRig && assignedRig !== rigId) return;
 
         let label = rigDeviceDisplayLabel(category, choice);
-        if (isFocus) label = 'EAF — ' + label;
         if (isCurrent && current.present === false) label += ' — expected / not detected';
         if (choice.pilotable === false && !isExternalAltAz) label += ' — not controllable';
 
         const optionBinding = isCurrent ? current : choice;
-        const disabled = (choice.pilotable === false && !isExternalAltAz) || (isFocus && choice.present === false);
+        const disabled = (choice.pilotable === false && !isExternalAltAz) || (isEaf && choice.present === false);
         options.push(`<option value="${escapeDeviceText(encodedRigBinding(optionBinding))}"${disabled ? ' disabled' : ''}>${escapeDeviceText(label)}</option>`);
       });
-      if (isFocus) {
-        const available = focus.autofocus_available === true;
-        options.push(`<option value="@lens-af"${available || focus.mode === 'autofocus' ? '' : ' hidden'}${available ? '' : ' disabled'}>Lens autofocus${available ? '' : ' — unavailable'}</option>`);
-      }
-      const persisted = isFocus ? (focus.mode === 'autofocus' ? '@lens-af' : focus.mode === 'eaf' ? encodedRigBinding(current) : '') : encodedRigBinding(current);
-      const sectionLabel = isFocus ? 'Focus' : DEVICE_LABELS[category];
+      const persisted = encodedRigBinding(current);
+      const sectionLabel = DEVICE_LABELS[category];
       let block = `<div class="rig-device" data-rig-device="${category}">
         <div class="card-title">${sectionLabel}</div>
         <div class="field">
@@ -1298,7 +1292,6 @@ let sonyDeviceRefreshBusy = false;
 // Latest server-provided characterization snapshot, not an admission decision.
 let sonyRegisteredQualification = new Map();
 const rigOpticsPending = new Set();
-const rigFocusPending = new Set();
 
 async function sonyRequest(operation, payload) {
   const options = {cache: 'no-store'};
@@ -1912,7 +1905,6 @@ async function persistRigFocalMode(rigId, select) {
         current.devices.camera.mac_address !== mac || observation.mac_address !== mac ||
         Number(observation.rig_id) !== rigId) return;
     renderRigOpticsStatus(current, observation);
-    renderRigFocusStatus(current, observation);
     if (observation.optics?.status === 'available' && observation.optics.source === 'auto') {
       const message = `Focal length detected: ${observation.optics.focal_length_mm} mm`;
       status(message);
@@ -1927,21 +1919,6 @@ async function persistRigFocalMode(rigId, select) {
   }
 }
 
-function renderRigFocusStatus(rig, item) {
-  const rigId = Number(rig.rig_id);
-  const select = document.getElementById(`rig-${rigId}-focuser-select`);
-  if (!select || rigFocusPending.has(rigId)) return;
-  if (item && item.mac_address !== rig.devices?.camera?.mac_address) return;
-  const option = [...select.options].find(option => option.value === '@lens-af');
-  if (!option) return;
-  const available = item?.focus?.autofocus_available === true;
-  const mode = item?.focus?.mode || rig.focus?.mode || 'manual';
-  rig.focus = {mode, autofocus_available: available};
-  option.hidden = !available && mode !== 'autofocus';
-  option.disabled = !available;
-  option.textContent = available ? 'Lens autofocus' : 'Lens autofocus — unavailable';
-}
-
 // Operator-triggered device inventory/optics refresh. This is intentionally
 // separate from Camera Read Info and is never called by a timer or navigation.
 async function refreshSonyDeviceStatus() {
@@ -1954,12 +1931,10 @@ async function refreshSonyDeviceStatus() {
     for (const rig of rigDevicesState.rigs) {
       const item = statuses.get(Number(rig.rig_id));
       renderRigOpticsStatus(rig, item);
-      renderRigFocusStatus(rig, item);
     }
   } catch (_error) {
     for (const rig of rigDevicesState.rigs) {
       renderRigOpticsStatus(rig, null);
-      renderRigFocusStatus(rig, null);
     }
   } finally {
     sonyDeviceRefreshBusy = false;
@@ -2328,13 +2303,8 @@ async function selectRigDevice(rigId, category, select) {
   const persistedValue = select.dataset.persistedValue || '';
   let binding = null;
   try {
-    const lensAf = category === 'focuser' && select.value === '@lens-af';
-    binding = select.value && !lensAf ? JSON.parse(decodeURIComponent(select.value)) : null;
+    binding = select.value ? JSON.parse(decodeURIComponent(select.value)) : null;
     const patch = {rig_id: rigId, devices: {[category]: binding}};
-    if (category === 'focuser') {
-      rigFocusPending.add(Number(rigId));
-      patch.focus_mode = lensAf ? 'autofocus' : binding ? 'eaf' : 'manual';
-    }
     const response = await fetch('/api/rigs/devices', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -2348,7 +2318,6 @@ async function selectRigDevice(rigId, category, select) {
     flash(`Devices RIG : ${error.message}`, 'red');
     await loadRigDevices();
   } finally {
-    rigFocusPending.delete(Number(rigId));
     refreshSonyDeviceStatus();
   }
 }
@@ -3606,7 +3575,7 @@ socket.on('log_history', lines => {
     }).then(data => {
       if (renderResponse) displayFocuser(data);
       return data;
-    }).catch(error => flash(`Focuser : ${error.message}`, 'red'));
+    }).catch(error => flash(`EAF : ${error.message}`, 'red'));
   }
 
   function cancelAbsoluteMotion() {

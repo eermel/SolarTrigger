@@ -389,28 +389,24 @@ No PASS here grants production admission: operational end-to-end scheduler
 qualification remains mandatory. The initial reference was measured at
 short Wi-Fi range; field results may differ.
 
-## Explicit RIG focus and eclipse initialization
+## Independent EAF and eclipse initialization
 
-Devices > RIG > Focus persists a single mode: Manual, EAF (a detected,
-assigned external focuser), or Lens autofocus (fresh SDK telemetry confirming
-an autofocus-capable lens). Legacy RIGs retain EAF when a focuser is assigned,
-otherwise default to Manual; detected AF never silently changes the choice.
-Selecting Manual or Lens autofocus releases the previous EAF assignment.
-A disconnected AF lens leaves the selected mode visible but unavailable, and
-initialization rejects it rather than silently switching to MF. USB lens AF
-is not exposed until a backend supplies affirmative capability evidence.
+Devices > RIG > EAF stores only an optional external focuser binding
+(`devices.focuser`). None removes that assignment. The former RIG
+`focus_mode` field is ignored on load and omitted on save; existing EAF
+bindings are preserved, including disconnected devices. Camera selection,
+lens telemetry and EAF selection are independent.
 
-The runtime initializes the physical Sony for Wi-Fi characterization
-independently of RIG assignment. The operator's current camera focus mode
-is read from the SDK, not from a RIG's selected focus policy. Other settings:
-manual exposure, electronic shutter, RAW and maximum available lossless
-compression (full-size lossless L, lossless, or uncompressed), Daylight,
-card-only, Single initially, and TimeShift Shooting OFF on supported models.
-The operator sets the actual camera mode (MF or AF-S),
-and focuses before starting. Initialization verifies the physical mode, never changes
-FocusMode, and disables AF with shutter and Pre-AF whenever AF-S is active.
-Pre-AF OFF is resolved from the installed SDK enum. No focus command, AF trigger,
-or EAF move is scheduled. AF-S users focus using the camera AF-ON button.
+Operational Sony initialization (including Apply Eclipse Settings and the
+integrated characterization/validation in System) always requires physical
+MF. The operator sets MF and focuses before starting. The SDK guard verifies
+the mode without moving focus or changing FocusMode, and checks/disables AF
+with shutter and Pre-AF where supported. Other defaults remain manual
+exposure, electronic shutter, RAW and maximum available lossless compression,
+Daylight, card-only, Single initially, and TimeShift Shooting OFF on
+supported models. Low-level diagnostic/legacy SDK policies are retained for
+standalone experiments, not selectable by a RIG. No EAF move or AF trigger
+is scheduled.
 Actual per-model property availability, writability
 and final readback must pass. Long-exposure NR is disabled where accessible
 (electronic shutter may make it unavailable). The native capture plan binds
@@ -439,11 +435,11 @@ remain authoritative. The temporary process is stopped after completion,
 failure or cancellation; a failed stop retains ownership and blocks admission.
 Bound cameras whose sessions are not ready remain visible but disabled.
 Unowned cameras show Connect on start (availability is not yet verified).
-No RIG optics, focus selection or device assignment is changed.
+No RIG optics or device assignment is changed.
 
-Changing physical focus modes can invalidate an existing initialization
-reference: validation still requires matching initialized settings; it does
-not silently authorize a timing profile for a different configuration.
+An older reference measured in AF-S may require new characterization in MF:
+validation still requires matching initialized settings. Stored timing data
+and qualification checks are not silently rewritten.
 
 ### Phase adapter hardware qualification (offline)
 

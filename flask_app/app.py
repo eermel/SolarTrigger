@@ -1094,7 +1094,6 @@ def api_rig_device_inventory():
 @app.route("/api/rigs/devices", methods=["GET"])
 def api_rig_devices_get():
     """Return persisted rig bindings enriched from the inventory cache."""
-    from backend.lens_discovery import focus_view
     manager = get_rig_manager()
     config = load_rig_configuration()
     config_rigs = {
@@ -1133,7 +1132,6 @@ def api_rig_devices_get():
             ),
             "devices": devices,
             "optics": deepcopy(configured_rig.get("optics", {})),
-            "focus": focus_view(configured_rig),
         })
 
     for category, bindings in bindings_by_category.items():
@@ -1154,7 +1152,7 @@ def api_rig_devices_get():
     })
 
 
-_RIG_PATCH_FIELDS = frozenset(("rig_id", "enabled", "name", "devices", "optics", "focus_mode"))
+_RIG_PATCH_FIELDS = frozenset(("rig_id", "enabled", "name", "devices", "optics"))
 _RIG_PHOTO_PATCH_FIELDS = frozenset(("rig_id", "photo"))
 _RIG_DEVICE_CATEGORIES = frozenset(("camera", "mount", "focuser"))
 _RUNTIME_DEVICE_FIELDS = frozenset((
@@ -1749,7 +1747,6 @@ def api_rig_devices_post():
                     )
                 target["name"] = patch["name"]
 
-            old_camera = (target.get("devices") or {}).get("camera")
             if "devices" in patch:
                 devices_patch = patch["devices"]
                 if not isinstance(devices_patch, dict):
@@ -1792,43 +1789,6 @@ def api_rig_devices_post():
                         from backend.lens_discovery import reset_camera_optics
                         reset_camera_optics(target, (target.get("devices") or {}).get("camera"), binding)
                     target.setdefault("devices", {})[category] = deepcopy(binding)
-
-            from backend.rig_config import focus_mode, FOCUS_MODES
-            from backend.lens_discovery import focus_view
-            from backend.sony_worker_binding import is_sony_sdk
-            devices = target.setdefault("devices", {})
-            if "focus_mode" in patch:
-                mode = patch["focus_mode"]
-                if not isinstance(mode, str) or mode not in FOCUS_MODES:
-                    raise ValueError("focus_mode must be manual, eaf or autofocus")
-                if mode == "eaf":
-                    focuser = devices.get("focuser")
-                    if not isinstance(focuser, dict) or focuser.get("backend") in (None, "", "none", "external"):
-                        raise ValueError("EAF mode requires an assigned focuser")
-                    key = identity_key(focuser)
-                    if key is None or not any(identity_key(item) == key and item.get("present") is not False
-                                              and item.get("pilotable") is not False for item in inventory.get("focuser", [])):
-                        raise ValueError("EAF is not detected")
-                elif mode == "autofocus":
-                    camera = devices.get("camera")
-                    if not is_sony_sdk(camera) or identity_key(camera) != identity_key(old_camera or {}):
-                        raise ValueError("Select a connected autofocus-capable camera first")
-                    try:
-                        worker = get_camera_worker_runtime(log_fn=log.info).get_for_rig(rig_id)
-                        info = worker.read_info() if worker is not None else None
-                    except Exception:
-                        info = None
-                    if not focus_view(target, info)["autofocus_available"]:
-                        raise ValueError("Autofocus lens is not detected")
-                if mode != "eaf":
-                    devices["focuser"] = None
-                target["focus_mode"] = mode
-            elif "focuser" in patch.get("devices", {}):
-                # Compatibility with existing device-binding API clients.
-                target["focus_mode"] = focus_mode({"devices": devices})
-            elif "camera" in patch.get("devices", {}) and focus_mode(target) == "autofocus":
-                if identity_key(old_camera or {}) != identity_key(devices.get("camera") or {}):
-                    target["focus_mode"] = "manual"
 
             if "optics" in patch:
                 optics_patch = patch["optics"]

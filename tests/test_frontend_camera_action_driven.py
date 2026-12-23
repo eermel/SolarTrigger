@@ -157,7 +157,7 @@ def test_auto_focal_selection_is_one_explicit_discovery_with_feedback():
     node = shutil.which('node')
     if not node:
         return
-    source = 'async function persistRigFocalMode' + block('async function persistRigFocalMode', 'function renderRigFocusStatus')
+    source = 'async function persistRigFocalMode' + block('async function persistRigFocalMode', '// Operator-triggered device inventory/optics refresh.')
     script = r"""
 const assert = require('node:assert/strict');
 const calls=[], messages=[], pending = new Set();
@@ -170,7 +170,6 @@ let scenario='available';
 function flash(message,color){messages.push({message,color});}
 async function loadRigDevices(){calls.push('load');return true;}
 function renderRigOpticsStatus(rig,item){calls.push('render');select.value=item.optics.mode;input.disabled=item.optics.mode==='auto';}
-function renderRigFocusStatus(){}
 async function refreshSonyDeviceStatus(){calls.push('cached status');}
 async function fetch(path,opts){
   assert.equal(select.disabled,true);
@@ -215,9 +214,21 @@ def test_usb_focal_length_discovery_has_no_redundant_rig_button():
     assert 'Detect focal length' not in render
     assert 'discoverRigUsbOptics(' not in render
     assert 'persistRigFocalMode(' in render
-    change = block('async function persistRigFocalMode(', 'function renderRigFocusStatus')
+    change = block('async function persistRigFocalMode(', '// Operator-triggered device inventory/optics refresh.')
     assert "mode === 'auto' && rig?.devices?.camera?.backend !== 'sony_sdk'" in change
     assert 'await discoverRigUsbOptics(rigId, select)' in change
     refresh = block('async function refreshRigDevices(', 'const cameraAddLogState')
     assert '/api/rigs/devices/refresh' in refresh
     assert 'inventory.usb_optics_refresh' in refresh
+
+def test_eaf_selector_only_sends_device_binding():
+    assert "focuser: 'EAF'" in JS
+    assert "Lens autofocus" not in JS
+    assert "@lens-af" not in JS
+    assert "renderRigFocusStatus" not in JS
+    render = block('function renderRigDevices(', 'async function loadRigDevices(')
+    assert "const options = ['<option value=\"\">None</option>'];" in render
+    assert 'const persisted = encodedRigBinding(current);' in render
+    selection = block('async function selectRigDevice(', 'function renderCameraRigSelection(')
+    assert 'devices: {[category]: binding}' in selection
+    assert 'focus_mode' not in selection

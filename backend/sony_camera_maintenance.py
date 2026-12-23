@@ -1,7 +1,6 @@
 """Public camera settings projection and synchronized host clock reference."""
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
-from backend.rig_config import focus_mode
 from backend.sony_sdk_client import SonyBridgeError
 
 LABELS = {
@@ -82,7 +81,7 @@ def decorate_info(info, rig):
         prop = raw.get(name, {})
         value, target = prop.get('value'), prop.get('target')
         if name == 'FocusMode':
-            target = 2 if focus_mode(rig) == 'autofocus' else 1
+            target = 1  # Eclipse capture always requires physical MF.
         if name in PHASE:
             status = 'phase' if value is not None else 'unknown'
         elif value is None or target is None:

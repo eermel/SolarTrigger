@@ -98,7 +98,8 @@ class SonyCharacterizationJob(CharacterizationJob):
     def _measure(self, owner, entry, worker, validate_reference=False):
         result = {'status': 'FAILED', 'files': [], 'schema_version': 1}
         mac, model = entry['mac_address'], entry['model']
-        focus_mode = entry.get('focus_mode', 'operator')
+        # Operational characterization uses the same fixed MF policy as capture.
+        focus_mode = 'manual'
         published = False
         try:
             self.check()

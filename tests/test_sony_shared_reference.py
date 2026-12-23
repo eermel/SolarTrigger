@@ -91,7 +91,7 @@ def test_runtime_reference_job_validates_physical_camera_and_reuses_model(tmp_pa
         generation = 1
 
         def sony_characterization_plan(self, focus_mode):
-            assert focus_mode == 'operator'
+            assert focus_mode == 'manual'
             return {**plan, 'identity': {'captures': 0}, 'initialization_settings': {'FocusMode': 1}}
 
         def sony_characterization_sample(self, cell, identity, *, generation):

@@ -127,16 +127,6 @@ def fresh_sony_lens(info, mac):
     return lens if isinstance(lens, dict) else None
 
 
-def focus_view(rig, info=None):
-    """Backend reports availability; user-selected mode remains persistent."""
-    from backend.rig_config import focus_mode
-    binding = (rig.get("devices") or {}).get("camera")
-    lens = fresh_sony_lens(info, sony_binding_mac(binding)) if is_sony_sdk(binding) else None
-    return {"mode": focus_mode(rig),
-            "autofocus_available": bool(lens and lens.get("detected") is True
-                                         and lens.get("autofocus_capable") is True)}
-
-
 def optics_view(rig, info=None):
     """Public display values; the browser never chooses a focal length."""
     optics = rig.get("optics") or {}
@@ -318,8 +308,7 @@ def refresh_sony_optics(runtime, rig_id, mac, *, load_config, save_config, trigg
             changes = apply_observations(config, {rig_id: (mac, lens, time.monotonic())})
             if changes:
                 runtime.persist_optics_update(config, lambda: save_config(config))
-            return {"rig_id": rig_id, "mac_address": mac, "optics": optics_view(rig, info),
-                    "focus": focus_view(rig, info)}
+            return {"rig_id": rig_id, "mac_address": mac, "optics": optics_view(rig, info)}
         if _positive(focal):
             optics.update(focal_length_mm=focal, focal_length_source="auto", focal_length_mode="auto")
         else:
@@ -327,8 +316,7 @@ def refresh_sony_optics(runtime, rig_id, mac, *, load_config, save_config, trigg
                 optics["focal_length_mm"] = None
             optics.update(focal_length_source="manual", focal_length_mode="manual")
         runtime.persist_optics_update(config, lambda: save_config(config))
-        return {"rig_id": rig_id, "mac_address": mac, "optics": optics_view(rig, info),
-                "focus": focus_view(rig, info)}
+        return {"rig_id": rig_id, "mac_address": mac, "optics": optics_view(rig, info)}
 
     with trigger_idle_section(trigger_busy):
         return commit_guard(lambda: runtime.run_sony_optics_read(

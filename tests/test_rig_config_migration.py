@@ -338,3 +338,27 @@ def test_eqmod_indi_binding_is_not_migrated():
 
     assert migrate_indi_onstep_bindings(config) is False
     assert config["rigs"][0]["devices"]["mount"] == original
+
+@pytest.mark.parametrize("old_mode,binding", [
+    ("manual", None),
+    ("autofocus", None),
+    ("eaf", {"backend": "zwo_eaf", "serial": "EAF-1"}),
+])
+def test_retired_rig_focus_mode_does_not_change_device_binding(tmp_path, old_mode, binding):
+    config = _minimal_config()
+    rig = config["rigs"][0]
+    rig["focus_mode"] = old_mode
+    rig["devices"]["focuser"] = binding
+    rig["custom_extension"] = "preserve"
+    path = tmp_path / "legacy-rig.json"
+    path.write_text(json.dumps(config))
+    loaded = load(path)
+    assert "focus_mode" not in loaded["rigs"][0]
+    assert loaded["rigs"][0]["devices"]["focuser"] == binding
+    assert loaded["rigs"][0]["custom_extension"] == "preserve"
+    save(path, config)
+    persisted = json.loads(path.read_text())
+    assert "focus_mode" not in persisted["rigs"][0]
+    assert persisted["rigs"][0]["devices"]["focuser"] == binding
+    assert persisted["rigs"][0]["custom_extension"] == "preserve"
+    assert rig["focus_mode"] == old_mode  # save does not mutate its argument

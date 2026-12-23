@@ -38,7 +38,7 @@ def test_camera_settings_are_backend_projected_and_stale_values_hidden():
     assert rows['ExposureProgramMode']['status'] == 'manual'
     assert rows['ExposureProgramMode']['access'] == 'Manual / read only'
     assert rows['ExposureProgramMode']['target'] == 'M (manual)'
-    assert rows['FocusMode']['status'] == 'manual' and rows['FocusMode']['target'] == 'AF-S'
+    assert rows['FocusMode']['status'] == 'compliant' and rows['FocusMode']['target'] == 'MF'
     assert rows['FocusMode']['access'] == 'Manual'
     assert rows['TimeShiftShooting']['status'] == 'unknown'
     assert rows['TimeShiftShooting']['access'] == 'Unknown'

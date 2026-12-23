@@ -54,7 +54,7 @@ class FakeWorker:
     def sony_status(self):
         return self.info
     def sony_characterization_plan(self, focus_mode=None):
-        assert focus_mode == 'operator'
+        assert focus_mode == 'manual'
         from tests.test_sony_shared_reference import fixture
         _, plan = fixture()
         return {**plan, 'identity': {'captures': 0}, 'initialization_settings': {'FocusMode': 1}}
@@ -149,7 +149,7 @@ def test_confirmed_samples_publish_operational_after_timed_validation(tmp_path):
     runtime, worker, job = setup_job(tmp_path)
     worker.release.set()
     def timed(selected, focus, directory, generation):
-        assert selected is worker and focus == 'operator' and generation == 1
+        assert selected is worker and focus == 'manual' and generation == 1
         assert runtime.sony_characterization_running()
         assert load_production(MAC, 'TEST', 'pinned', tmp_path)['status'] != 'PASS'
         return report()
@@ -270,9 +270,6 @@ def test_explicit_focus_policy_and_eclipse_initialization(tmp_path, monkeypatch,
     owner = SonySessionSupervisor(registry, MAC)
     try:
         owner.tick()
-        from backend.lens_discovery import focus_view
-        view = focus_view({"focus_mode": focus_mode, "devices": {"camera": entry}}, {"sony": owner.snapshot()})
-        assert view == {"mode": focus_mode, "autofocus_available": not no_lens}
         if expected is None:
             with pytest.raises(SonyBridgeError, match="AUTOFOCUS_LENS_UNAVAILABLE"):
                 owner.characterization_plan(focus_mode)
@@ -366,7 +363,7 @@ def test_registered_bound_unavailable_is_visible_and_not_admitted(tmp_path):
         runtime.reserve_sony_characterization('sony:'+MAC, replace_existing=False)
     worker.info['diagnostic_ready'] = True
     owner, entry, selected = runtime.reserve_sony_characterization('sony:'+MAC, replace_existing=False)
-    assert selected is worker and entry['focus_mode'] == 'operator'
+    assert selected is worker and 'focus_mode' not in entry
     assert not entry.get('standalone')
     runtime.release_sony_characterization(owner)
 
@@ -470,3 +467,48 @@ def test_new_model_measurements_remain_reusable_if_timed_validation_fails(tmp_pa
     assert load_candidate(MAC, 'TEST', tmp_path)['model'] == 'TEST'
     assert load_production(MAC, 'TEST', 'pinned', tmp_path)['status'] != 'PASS'
     assert runtime.sony_characterization_candidates()[0]['reference_action'] == 'validate-reference'
+
+
+@pytest.mark.parametrize("production", [False, True])
+def test_operational_lease_uses_mf_regardless_of_legacy_focus_selector(tmp_path, production):
+    calls = []
+    worker = SimpleNamespace(
+        begin_sony_production=lambda mode, directory: calls.append(("production", mode, directory)) or True,
+        begin_sony_dry_run=lambda mode, directory: calls.append(("dryrun", mode, directory)) or True,
+    )
+    server = SimpleNamespace(
+        socket_path=tmp_path / "fake.sock",
+        start=lambda: None,
+        activate_session=lambda session_id, allowed: calls.append(("scope", allowed)),
+    )
+    runtime = CameraWorkerRuntime(
+        ipc_server_factory=lambda *a, **k: server,
+        sony_profile_directory=tmp_path,
+    )
+    binding = {"backend": "sony_sdk", "transport": "wifi", "mac_address": MAC,
+               "device_id": "sony:" + MAC, "model": "TEST"}
+    runtime._registry[1] = worker
+    runtime._camera_entries[1] = binding
+    runtime._config = {"rigs": [{"rig_id": 1, "focus_mode": "autofocus",
+                                 "devices": {"camera": binding}}]}
+    runtime.open_ipc_session([1], sony_production=production, sony_dry_run=not production)
+    assert calls == [
+        ("production" if production else "dryrun", "manual", str(tmp_path)),
+        ("scope", (1,)),
+    ]
+
+
+def test_camera_maintenance_ignores_legacy_autofocus_selector():
+    calls = []
+    runtime = CameraWorkerRuntime()
+    binding = {"backend": "sony_sdk", "transport": "wifi", "mac_address": MAC,
+               "device_id": "sony:" + MAC, "model": "TEST"}
+    runtime._camera_entries[1] = binding
+    runtime._registry[1] = SimpleNamespace(
+        sony_maintenance=lambda action, mode: calls.append((action, mode)) or {"status": "success"}
+    )
+    config = {"rigs": [{"rig_id": 1, "focus_mode": "autofocus",
+                         "devices": {"camera": binding}}]}
+    assert runtime.sony_maintenance(1, MAC, "apply", gps=lambda: {},
+        config_loader=lambda: config, trigger_busy=lambda: False)["status"] == "success"
+    assert calls == [("apply", "manual")]

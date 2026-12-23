@@ -598,21 +598,31 @@ def test_sony_manual_and_auto_modes_share_reference(persisted_rig_api, monkeypat
         {"rig_id": 1, "optics": {"focal_length_source": "auto"}}]}).status_code == 400
 
 
-def test_focus_manual_and_detected_eaf_selection(persisted_rig_api, monkeypatch):
+def test_eaf_is_an_independent_detected_device_binding(persisted_rig_api, monkeypatch):
     client, config_path, _, _, _ = persisted_rig_api
     eaf = {"backend": "indi", "model": "EAF", "device_id": "test-eaf"}
     monkeypatch.setattr(flask_module, "get_cached_inventory", lambda: {
         "camera": [], "mount": [], "focuser": [{**eaf, "present": True, "pilotable": True}]
     })
-    def set_mode(mode, binding=None):
+    def set_binding(binding):
         return client.post("/api/rigs/devices", json={"rigs": [
-            {"rig_id": 1, "focus_mode": mode, "devices": {"focuser": binding}}
+            {"rig_id": 1, "devices": {"focuser": binding}}
         ]})
-    assert set_mode("eaf", eaf).status_code == 200
+    assert set_binding(eaf).status_code == 200
     rig = json.loads(config_path.read_text())["rigs"][0]
-    assert rig["focus_mode"] == "eaf" and rig["devices"]["focuser"] == eaf
-    assert set_mode("manual").status_code == 200
+    assert "focus_mode" not in rig and rig["devices"]["focuser"] == eaf
+    public = client.get("/api/rigs/devices").get_json()["rigs"][0]
+    assert "focus" not in public
+    assert public["devices"]["focuser"]["device_id"] == eaf["device_id"]
+    # A camera change is independent of the EAF association.
+    response = client.post("/api/rigs/devices", json={"rigs": [
+        {"rig_id": 1, "devices": {"camera": {"backend": "gphoto2", "serial": "NEW-CAMERA"}}}
+    ]})
+    assert response.status_code == 200
+    assert json.loads(config_path.read_text())["rigs"][0]["devices"]["focuser"] == eaf
+    assert client.post("/api/rigs/devices", json={"rigs": [
+        {"rig_id": 1, "focus_mode": "autofocus"}
+    ]}).status_code == 400
+    assert set_binding(None).status_code == 200
     rig = json.loads(config_path.read_text())["rigs"][0]
-    assert rig["focus_mode"] == "manual" and rig["devices"]["focuser"] is None
-    assert set_mode("eaf", {**eaf, "device_id": "missing"}).status_code == 400
-    assert set_mode("autofocus").status_code == 400
+    assert "focus_mode" not in rig and rig["devices"]["focuser"] is None
