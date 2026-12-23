@@ -35,7 +35,7 @@ def test_d850_capabilities_and_profile_targets(monkeypatch):
     monkeypatch.setattr(usb, "_write_confirm", write)
     usb.apply_settings(None, commands)
     assert written == [(items[0]["path"], "M"), (items[1]["path"], "NEF (Raw)")]
-    assert rows()["RAWResolution"]["status"] == "manual"
+    assert "RAWResolution" not in rows()
     assert rows()["ExposureProgramMode"]["status"] == "compliant"
     assert rows()["FocusMode"]["status"] == "manual"
 
@@ -54,6 +54,8 @@ def test_functional_discovery_restores_and_requires_real_transition(monkeypatch)
     from types import SimpleNamespace
     items = [widget("whitebalance", "Daylight", ["Daylight", "Auto"]),
              widget("rawimagesize", "4128x2752", ["4128x2752", "8256x5504"]),
+             widget("autoiso", "On", ["Off", "On"]),
+             widget("highisonr", "High", ["Off", "High"]),
              widget("autofocus", "On", ["On", "Off"]),
              widget("focusmode", "AF-S", readonly=True)]
     monkeypatch.setattr(usb, "_walk", lambda _: items)
@@ -66,15 +68,17 @@ def test_functional_discovery_restores_and_requires_real_transition(monkeypatch)
     functional = usb.characterize_settings(None, {}, job)
     assert items[0]["value"] == "Daylight" and items[1]["value"] == "4128x2752"
     assert functional["settings"]["WhiteBalance"]["set_proven"]
-    assert functional["settings"]["RAWResolution"]["set_proven"]
+    from backend.camera_info_contract import PARAMETERS
+    assert tuple(functional["settings"]) == tuple(name for name, _ in PARAMETERS)
+    assert len(functional["settings"]) == 11
     assert not functional["settings"]["AFWithShutter"]["set_proven"]
     assert not functional["settings"]["FocusMode"]["set_proven"]
     assert "timing_defaults" not in functional
-    assert writes == [(items[0]["path"], "Auto"), (items[0]["path"], "Daylight"),
-                      (items[1]["path"], "8256x5504"), (items[1]["path"], "4128x2752")]
+    assert writes == [(items[0]["path"], "Auto"), (items[0]["path"], "Daylight")]
     writes.clear()
     usb.apply_settings(None, {}, functional)
-    assert writes == [(items[1]["path"], "8256x5504")]
+    assert writes == []
+    assert [item["value"] for item in items[1:4]] == ["4128x2752", "On", "High"]
 
 
 def test_failed_restore_fails_functional_probe(monkeypatch):
@@ -124,3 +128,65 @@ def test_enrichment_preserves_timing_and_capture_commands(tmp_path, monkeypatch)
     assert usb.functional_complete(updated)
     assert updated["capabilities"]["maintenance"]["focal_length_readable"]
     assert "timing_defaults" not in updated["capabilities"]["maintenance"]
+
+def test_legacy_extra_settings_are_not_defaults_or_written(monkeypatch):
+    from backend.camera_info_contract import PARAMETERS
+    items = [
+        widget("autoiso", "On", ["Off", "On"]),
+        widget("highisonr", "High", ["Off", "High"]),
+        widget("rawimagesize", "4128x2752", ["4128x2752", "8256x5504"]),
+        widget("whitebalance", "Auto", ["Auto", "Daylight"]),
+    ]
+    baseline = {
+        name: {"path": item["path"], "value": target, "set_proven": True}
+        for name, item, target in zip(
+            ("AutoISO", "HighISONR", "RAWResolution", "WhiteBalance"),
+            items, ("Off", "Off", "8256x5504", "Daylight"))
+    }
+    functional = {"version": usb.VERSION, "settings": {
+        **{name: {} for name, _ in PARAMETERS}, **baseline}}
+    assert usb.functional_complete({"capabilities": {"maintenance": functional}})
+    assert usb.timing_defaults(functional, {}) == {"WhiteBalance": baseline["WhiteBalance"]}
+    monkeypatch.setattr(usb, "_walk", lambda _: items)
+    writes = []
+
+    def write(_, path, value):
+        writes.append((path, value))
+        next(item for item in items if item["path"] == path)["value"] = value
+
+    monkeypatch.setattr(usb, "_write_confirm", write)
+    assert usb.apply_settings(None, {}, functional) == ["WhiteBalance"]
+    assert writes == [(items[3]["path"], "Daylight")]
+    assert [item["value"] for item in items[:3]] == ["On", "High", "4128x2752"]
+    assert tuple(row["name"] for row in usb.read_settings(None, {}, functional)) == tuple(
+        name for name, _ in PARAMETERS)
+
+
+def test_legacy_measured_baseline_is_read_only_at_initialization(monkeypatch):
+    import pytest
+    from plugins.camera.profile import ProfilePlugin
+    items = [
+        widget("autoiso", "Off", ["Off", "On"]),
+        widget("highisonr", "Off", ["Off", "High"]),
+        widget("rawimagesize", "8256x5504", ["4128x2752", "8256x5504"]),
+    ]
+    baseline = {name: {"path": item["path"], "value": item["value"], "set_proven": True}
+                for name, item in zip(("AutoISO", "HighISONR", "RAWResolution"), items)}
+    plugin = object.__new__(ProfilePlugin)
+    plugin.commands = {"iso": {"value": "100"}}
+    plugin.profile = {"capabilities": {"maintenance": {"timing_defaults": baseline}}}
+    plugin.camera = object()
+    plugin.clear_runtime_state = lambda: None
+    plugin.preflight = lambda required: required
+    monkeypatch.setattr(usb, "_walk", lambda _: items)
+    def unexpected(*args):
+        raise AssertionError("Excluded legacy properties must never be written")
+    monkeypatch.setattr(usb, "_write_confirm", unexpected)
+
+    assert plugin.init_settings()["iso"] == 100
+    for name, item, other in zip(baseline, items, ("On", "High", "4128x2752")):
+        original = item["value"]
+        item["value"] = other
+        with pytest.raises(RuntimeError, match=f"Legacy timing setting not verified: {name}"):
+            plugin.init_settings()
+        item["value"] = original

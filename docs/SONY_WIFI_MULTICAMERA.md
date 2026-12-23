@@ -841,7 +841,7 @@ The Camera tab uses a single display projection (`camera_display` in
 `POST /api/rigs/<id>/camera/read_info` and maintenance readback). The portal
 normalizes both Sony SDK and USB information in `backend/camera_info_contract.py`.
 The original worker response and capture/qualification policies are unchanged.
-The display schema fixes metadata and all 14 configuration rows in the same
+The display schema fixes metadata and all 11 configuration rows in the same
 order for every camera. ISO, aperture, exposure speed and drive mode are
 intentionally excluded because they vary during execution. An unavailable
 observation is `Unknown`; a target that was not established by the adapter is
@@ -851,3 +851,11 @@ access reflects SDK writability and operator focus policy; USB remote access
 continues to require the existing functional SET evidence. A display match
 never implies production qualification. Read information and maintenance remain
 operator-triggered; displaying this schema does not send camera commands.
+
+Auto ISO, high ISO noise reduction and RAW resolution are not part of the
+Camera tab or Eclipse settings. USB functional characterization does not probe
+or change them. Previously saved functional records are accepted without
+recharacterization; old full timing baselines containing these properties are
+checked read-only at initialization and never applied by SET. If a legacy
+timing baseline cannot be verified, restore the measured value manually or
+repeat full timing characterization. Existing timing files are not changed.

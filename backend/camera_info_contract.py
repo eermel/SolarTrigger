@@ -18,9 +18,6 @@ PARAMETERS = (
     ('FocusMode', 'Focus mode'),
     ('AFWithShutter', 'AF with shutter'),
     ('PreAF', 'Pre-AF'),
-    ('AutoISO', 'Auto ISO'),
-    ('HighISONR', 'High ISO NR'),
-    ('RAWResolution', 'RAW resolution'),
 )
 
 

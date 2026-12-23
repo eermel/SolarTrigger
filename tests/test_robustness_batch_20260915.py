@@ -146,7 +146,7 @@ def test_profile_init_applies_only_timing_qualified_defaults(monkeypatch):
     plugin = object.__new__(ProfilePlugin)
     plugin.camera = object()
     plugin.commands = {"iso": {"value": "100"}, "raw": {"value": "RAW"}}
-    baseline = {"AutoISO": {"path": "/main/capturesettings/autoiso",
+    baseline = {"LongExposureNR": {"path": "/main/capturesettings/longexpnr",
                             "set_proven": True, "value": "Off"}}
     plugin.profile = {"capabilities": {"maintenance": {
         "settings": {**baseline, "PreAF": {"set_proven": True, "value": "Off"}},
@@ -159,7 +159,7 @@ def test_profile_init_applies_only_timing_qualified_defaults(monkeypatch):
         assert camera is plugin.camera
         assert commands is plugin.commands
         assert functional == {"settings": baseline}
-        assert set(only) == {"AutoISO"}
+        assert set(only) == {"LongExposureNR"}
         assert strict is True
         calls.append("apply")
 

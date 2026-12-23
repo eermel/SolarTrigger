@@ -1,5 +1,4 @@
 """USB functional characterization and maintenance. Never fires the shutter."""
-import re
 from copy import deepcopy
 from datetime import datetime, timezone
 
@@ -22,18 +21,18 @@ SPECS = (
     ("FocusMode", None, ("focusmode",), ("MF", "Manual", "Manual Focus")),
     ("AFWithShutter", None, ("afwithshutter",), ("Off",)),
     ("PreAF", None, ("preaf",), ("Off",)),
-    ("AutoISO", None, ("autoiso",), ("Off",)),
-    ("HighISONR", None, ("highisonr",), ("Off",)),
-    ("RAWResolution", None, ("rawimagesize",), ()),
 )
-EXTRA_LABELS = {"AutoISO": "Auto ISO", "HighISONR": "High ISO NR", "RAWResolution": "RAW resolution"}
+# Older full timing characterizations may have measured these settings.
+# They are no longer operator defaults and must never be written by maintenance.
+LEGACY_TIMING_SETTINGS = {"AutoISO": "autoiso", "HighISONR": "highisonr",
+                          "RAWResolution": "rawimagesize"}
 # Only an explicitly understood alternative may be used for a round-trip proof.
 ALTERNATES = {
     "ExposureProgramMode": ("P", "A", "S", "Program", "Aperture priority"),
     "ShutterType": ("Mechanical", "Electronic Front Curtain"),
     "TimeShiftShooting": ("On",), "RAW_FileCompressionType": ("Compressed", "Uncompressed"),
     "WhiteBalance": ("Auto",), "LongExposureNR": ("On",), "AFWithShutter": ("On",),
-    "PreAF": ("On",), "AutoISO": ("On",), "HighISONR": ("On", "Normal", "Low", "High"),
+    "PreAF": ("On",),
     "FocusMode": ("AF-S", "AF-C", "AF"),
 }
 
@@ -42,13 +41,6 @@ def _target(choices, options):
     matched = [choice for choice in choices if isinstance(choice, str)
                and choice.casefold() in {v.casefold() for v in options}]
     return matched[0] if len(matched) == 1 else None
-
-
-def _resolution(choices):
-    sizes = [re.fullmatch(r"(\d+)\s*x\s*(\d+)", str(c), re.I) for c in choices]
-    if not sizes or not all(sizes):
-        return None
-    return max(zip(choices, sizes), key=lambda pair: int(pair[1][1]) * int(pair[1][2]))[0]
 
 
 def _candidate(items, name, spec, names, options):
@@ -61,8 +53,6 @@ def _candidate(items, name, spec, names, options):
     actual = item.get("value")
     if path:
         target = spec.get("value")
-    elif name == "RAWResolution":
-        target = _resolution(choices)
     elif name == "ShutterType":
         electronic = [c for c in choices if _classify_shutter_choice(c) == "electronic"]
         target = electronic[0] if len(electronic) == 1 else None
@@ -99,7 +89,7 @@ def _plan(items, commands, functional=None):
                   "compliant" if _same(actual, target) else
                   "adjustable" if writable else "manual")
         yield {
-            "name": name, "label": LABELS.get(name, EXTRA_LABELS.get(name, name)),
+            "name": name, "label": LABELS.get(name, name),
             "actual": str(actual) if actual is not None else "Not reported",
             "target": str(target) if target is not None else "Not established",
             "status": status,
@@ -128,6 +118,20 @@ def apply_settings(camera, commands, functional=None, *, only=None, strict=False
             verified = next(r for r, _, _ in _plan(items, commands, functional) if r["name"] == name)
             if verified["status"] != "compliant":
                 raise RuntimeError(f"Characterized setting not verified: {name}")
+    if strict and only is not None:
+        # Legacy timing evidence remains valid only at its measured baseline.
+        # Check it read-only; never restore these removed settings by SET.
+        records = (functional or {}).get("settings", {})
+        for name in LEGACY_TIMING_SETTINGS:
+            if name not in only:
+                continue
+            record = records.get(name, {})
+            matches = [item for item in items if item.get("path") == record.get("path")]
+            target = record.get("value")
+            if (not record.get("path") or len(matches) != 1 or target is None or
+                    matches[0].get("value") is None or not _same(matches[0]["value"], target)):
+                raise RuntimeError(f"Legacy timing setting not verified: {name}; "
+                                   "restore manually or recharacterize timing")
     return changed
 
 
@@ -159,9 +163,6 @@ def characterize_settings(camera, commands, job):
         alternate = None
         if not _same(actual, target):
             alternate = target
-        elif name == "RAWResolution":
-            alternate = next((v for v in record["choices"] if v != actual and
-                              re.fullmatch(r"\d+\s*x\s*\d+", str(v), re.I)), None)
         elif item.get("name") == "electronicshutter" and type(actual) in (bool, int):
             alternate = type(actual)(0)
         else:
@@ -172,7 +173,8 @@ def characterize_settings(camera, commands, job):
         # Only the allowlisted widget is written. Check known photographic
         # state after restoration; unexpected side effects stop publication.
         watched_paths = {i.get("path") for i in items
-                         if i.get("name") in {n for _, _, ns, _ in SPECS for n in ns}
+                         if i.get("name") in ({n for _, _, ns, _ in SPECS for n in ns}
+                                               | set(LEGACY_TIMING_SETTINGS.values()))
                          or any(c.get("path") == i.get("path") for k, c in commands.items()
                                 if k in {"iso", "shutter", "aperture", "capture_mode", "manual_mode", "raw", "capture_target"})}
         before = {i["path"]: i.get("value") for i in items if i["path"] in watched_paths}
@@ -200,11 +202,12 @@ def characterize_settings(camera, commands, job):
 
 def functional_complete(profile):
     document = (profile.get("capabilities") or {}).get("maintenance") or {}
-    return document.get("version") == VERSION and set(document.get("settings", {})) == {s[0] for s in SPECS}
+    return (document.get("version") == VERSION and
+            {s[0] for s in SPECS}.issubset(document.get("settings", {})))
 
 
 def timing_defaults(functional, commands):
     """Only supplementary, proven settings; core preflight remains unchanged."""
-    return {name: deepcopy(record) for name, record in functional["settings"].items()
-            if record.get("set_proven") is True and
-            not commands.get(next(command for key, command, *_ in SPECS if key == name))}
+    return {name: deepcopy(functional["settings"][name]) for name, command, *_ in SPECS
+            if functional["settings"].get(name, {}).get("set_proven") is True
+            and not commands.get(command)}

@@ -283,22 +283,22 @@ renderRigEclipseSettings(column,projection([
   ...['IsoSensitivity','FNumber','ShutterSpeed','DriveMode'].map(name=>({name,label:name,actual:'1',target:'1',status:'compliant'})),
   {name:'FuturePhaseSetting',label:'Future phase setting',actual:'1',target:'Per phase',status:'phase'}
 ]));
-assert.equal(list.children.length,14);
+assert.equal(list.children.length,11);
 assert.deepEqual(list.children[0].children.slice(0,3).map(x=>x.textContent),['Exposure mode','SDK value 2','M (manual)']);
 assert.deepEqual(list.children[0].children[3].children.map(x=>x.textContent),['⚠','Set manually on camera']);
 const settings=[{name:'ShutterType',label:'Shutter',actual:'Electronic',target:'Electronic',status:'compliant'}];
 renderRigEclipseSettings(column,projection(settings));
-assert.equal(list.children.length,14);
+assert.equal(list.children.length,11);
 const stableRow=list.children[1];
 renderRigEclipseSettings(column,projection(settings));
 assert.equal(list.children[1],stableRow);
 renderRigEclipseSettings(column,projection(settings),true);
-assert.equal(list.children.length,14);
+assert.equal(list.children.length,11);
 assert.equal(list.children[1].children[1].textContent,'Electronic');
 assert.equal(list.children[1].children[3].children[0].textContent,'Stale');
 assert.ok(list.children[1].className.includes('sony-setting-stale-row'));
 renderRigEclipseSettings(column,null,true);
-assert.equal(list.children.length,14);
+assert.equal(list.children.length,11);
 assert.equal(list.children[1].children[1].textContent,'Unknown');
 assert.equal(list.children[1].children[3].children[0].textContent,'?');
 '''

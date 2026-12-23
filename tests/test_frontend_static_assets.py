@@ -142,7 +142,7 @@ def test_camera_settings_schema_is_inert_and_round_trips_as_json():
 
     assert HTML.count('<div id="camera-settings-schema" hidden>[]</div>') == 1
     rows = settings_rows()
-    assert len(rows) == 14
+    assert len(rows) == 11
     # Include markup-like data to verify that it cannot escape the hidden div.
     rows[0]["label"] = '</div><script>alert("test")</script>&'
     rendered = version_index(embed_camera_settings_schema(HTML, rows), ROOT / "flask_app" / "static")

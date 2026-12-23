@@ -18,6 +18,7 @@ class CameraInfoContractTests(unittest.TestCase):
                  'eclipse_settings': [row('ExposureProgramMode', 'M', 'M'),
                                       row('FocusMode', 'AF-S', 'Manual', 'manual', 'Manual / read only'),
                                       row('AutoISO', 'Off', 'Off'),
+                                      row('HighISONR', 'Off', 'Off'),
                                       row('RAWResolution', '8256x5504', '8256x5504')]}
         a6600 = {'model': 'Sony Alpha-A6600 (PC Control)', 'battery': 73,
                  'storage_info': {'supported': True, 'media_count': 0},
@@ -62,10 +63,16 @@ class CameraInfoContractTests(unittest.TestCase):
         self.assertEqual(settings(usb_sony)['FocusMode']['actual'], 'MF')
         self.assertEqual(settings(usb_sony)['FocusMode']['access'], 'Manual / SET not proven')
         self.assertEqual(settings(usb_sony)['StillImageStoreDestination']['actual'], 'Memory card + SDRAM')
-        self.assertEqual(settings(wifi_sony)['AutoISO']['actual'], 'Unknown')
-        self.assertEqual(settings(wifi_sony)['AutoISO']['target'], 'Not established')
-        self.assertEqual(settings(wifi_sony)['AutoISO']['status'], 'unknown')
-        self.assertEqual(settings(wifi_sony)['AutoISO']['access'], 'Unknown')
+        expected = (
+            'ExposureProgramMode', 'ShutterType', 'TimeShiftShooting', 'FileType',
+            'RAW_FileCompressionType', 'StillImageStoreDestination', 'WhiteBalance',
+            'LongExposureNR', 'FocusMode', 'AFWithShutter', 'PreAF',
+        )
+        for display in results:
+            self.assertEqual(tuple(settings(display)), expected)
+            self.assertNotIn('AutoISO', settings(display))
+            self.assertNotIn('HighISONR', settings(display))
+            self.assertNotIn('RAWResolution', settings(display))
 
     def test_no_evidence_is_not_a_supported_or_current_setting(self):
         unknown = settings_rows()

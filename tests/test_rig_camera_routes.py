@@ -182,7 +182,7 @@ def test_read_info_updates_runtime_cache_without_persistence(monkeypatch, tmp_pa
     assert display["transport"] == "USB"
     assert display["ip_address"] == "N/A"
     assert display["battery"] == expected["battery"]
-    assert len(display["settings"]) == 14
+    assert len(display["settings"]) == 11
     assert not display["settings_available"]
     assert runtime.reconciled_config is not None
     cached = state_store.snapshot("camera_info")["1"]
