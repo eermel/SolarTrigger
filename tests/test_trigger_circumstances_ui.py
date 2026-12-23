@@ -14,51 +14,37 @@ def test_trigger_partial_eclipse_accepts_missing_c2_c3():
     assert 'missing.append("C2/C3 pair")' in APP
 
 
-def test_trigger_partial_circumstances_show_only_required_contacts():
-    assert "if (isPartialTrigger)" in UI
-    assert "contacts.find(c => c.key === 'TSTART')" in UI
-    assert "contacts.find(c => c.key === 'C1')" in UI
-    assert "key: 'TMAX'" in UI
-    assert "contacts.find(c => c.key === 'C4')" in UI
-    assert "contacts.find(c => c.key === 'TEND')" in UI
+def test_trigger_partial_circumstances_use_runtime_events():
+    assert "timeline.events.map(event => ({...event, ms: Date.parse(event.utc)}))" in UI
+    assert "const c1 = events.find(e => e.name === 'C1').ms;" in UI
+    assert "const c4 = events.find(e => e.name === 'C4').ms;" in UI
 
 
-def test_trigger_total_eclipse_shows_two_diamond_ring_boundaries():
-    assert "state.triggerDiamondDurationS" in UI
-    assert "key: 'DR_C2'" in UI
-    assert "key: 'DR_C3'" in UI
-    assert UI.count("label: 'DIAMOND RING'") == 2
-
-    assert "_toSec(c2Value) - diamondDuration" in UI
-    assert "_toSec(c3Value) + diamondDuration" in UI
+def test_trigger_total_eclipse_shows_runtime_diamond_ring_boundaries():
+    backend = (ROOT / "backend/trigger_operator.py").read_text()
+    assert '("DR BEFORE", schedule.windows[1].start)' in backend
+    assert '("DR AFTER", schedule.windows[3].end)' in backend
 
 
 def test_trigger_diamond_duration_comes_from_selected_photo_setup():
-    assert "/api/configs/load_photo/" in UI
-    assert "data?.phases?.diamond_ring?.duration_s" in UI
-    assert 'onchange="refreshTriggerCircumstancesForPhoto()"' in UI
+    backend = (ROOT / "backend/trigger_operator.py").read_text()
+    assert "photo = json.loads(photo_raw)" in backend
+    assert "display_timeline(generated, photo)" in backend
+    assert "timeline, photo, honor_timeline_bounds=" in backend
 
 
-def test_trigger_dryrun_countdown_ignores_source_calendar_date():
-    assert "const clockOnlyCountdown = !triggerButtonIsRealDate();" in UI
-    assert "if (!clockOnlyCountdown && eclipseDateUtc)" in UI
-    assert "DRY-RUN (and legacy date-less JSON): compare UTC clock time only." in UI
+def test_trigger_dryrun_countdown_uses_rebased_absolute_utc():
+    backend = (ROOT / "backend/trigger_operator.py").read_text()
+    assert "generate_dryrun_today(generated, now)" in backend
+    assert "Date.parse(event.utc)" in UI
+    assert "_nowAdjustedUtcMs()" in UI
 
 
-def test_trigger_start_reloads_diamond_duration_before_preflight():
-    start = UI.index("async function startTrigger()")
-    end = UI.index("async function startDebug()", start)
-    source = UI[start:end]
-
-    load_index = source.index(
-        "await loadTriggerDiamondDuration(inputs.photo_file);"
-    )
-    preflight_index = source.index(
-        "const preflightTokens = await preflightTriggerRigs(rigIds, inputs);"
-    )
-
-    assert load_index < preflight_index
-    assert "renderContacts(state.triggerCircumstances);" in source
+def test_start_uses_applied_snapshot_not_reloaded_browser_inputs():
+    source = UI.split("async function startOperatorRig(rigId)", 1)[1].split("async function overrideOperatorRig", 1)[0]
+    assert "operatorStatus.prepared.id" in source
+    assert "applied_id: appliedId" in source
+    assert "loadTriggerDiamondDuration" not in source
 
 
 def test_trigger_countdown_timer_prefers_trigger_circumstances():

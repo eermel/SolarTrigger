@@ -27,7 +27,10 @@ def test_force_bit_is_carried_end_to_end_and_runtime_shutdown_forces():
     assert 'force = payload.get("force", False)' in daemon
     assert 'self.trigger.stop(rig_id=rig_id, force=True)' in daemon
     assert 'force = payload.get("force", False)' in app
-    assert '_trigger_service.stop(rig_id=rig_id, force=force)' in app
+    assert 'owner.stop(rig_id=rig_id, force=force)' in app
+    assert '(operator or self.trigger).stop(' in daemon
+    operator = source("backend/trigger_operator.py")
+    assert 'self.trigger.stop(rig_id=rig_id, force=force)' in operator
 
 
 def test_trigger_initialization_log_is_preflight_not_fake_set():

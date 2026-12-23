@@ -18,7 +18,7 @@ def _clean_photo_function():
 
 def test_photo_setup_clean_button_is_unique():
     assert INDEX.count('onclick="cleanCameraConfigs()"') == 1
-    assert "🧹 CLEAN" in INDEX
+    assert "Delete saved photo setups" in INDEX
 
 
 def test_photo_setup_clean_uses_only_photo_cfg_namespace():

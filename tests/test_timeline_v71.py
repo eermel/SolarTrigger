@@ -71,7 +71,7 @@ def test_frontend_preserves_decimal_contacts_and_unified_start_route():
     assert "hms.split(':').map(Number)" in html
     assert "sec.toFixed(3)" in html
 
-    assert '/api/trigger/start' in html
+    assert '/api/trigger/operator/start' in html
     assert '/api/trigger/dryrun' not in html
     assert '@app.route("/api/trigger/start"' in app
     assert '@app.route("/api/trigger/dryrun"' not in app

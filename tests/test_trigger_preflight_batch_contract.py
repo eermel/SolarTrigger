@@ -33,38 +33,23 @@ def test_batch_preflight_route_checks_gps_before_rig_validation():
     assert "Do not issue any token until every RIG has passed" in source
 
 
-def test_normal_trigger_preflights_all_rigs_before_first_start_request():
-    source = _function_source("startTrigger", "startDebug")
-
-    preflight = source.index(
-        "await preflightTriggerRigs(rigIds, inputs)"
-    )
-    start_request = source.index("fetch('/api/trigger/start'")
-
-    assert preflight < start_request
-    assert "preflight_token: preflightTokens[String(rigId)]" in source
+def test_operator_reserves_one_rig_before_preflight_and_commits_afterward():
+    source = APP.split("def api_trigger_operator_action(action):", 1)[1].split('@app.route("/api/trigger/preflight"', 1)[0]
+    assert source.index('_operator_command(reserve_action') < source.index('_operator_command("check"') < source.index('_run_trigger_hardware_preflight(rig_id, reservation["selected"], reserved=True)') < source.index('_operator_command("commit"')
+    assert '_operator_command("release"' in source
+    assert "finally:" in source
 
 
-def test_debug_creates_shared_anchor_only_after_all_rigs_preflight():
-    source = _function_source("startDebug", "stopTrigger")
-
-    preflight = source.index(
-        "await preflightTriggerRigs(rigIds, inputs)"
-    )
-    anchor = source.index("const debugAnchorUtc = new Date().toISOString();")
-    debug_request = source.index("fetch('/api/trigger/debug'")
-
-    assert preflight < anchor < debug_request
-    assert "preflight_token: preflightTokens[String(rigId)]" in source
+def test_debug_creates_shared_anchor_once_at_apply():
+    source = (ROOT / "backend/trigger_operator.py").read_text()
+    assert source.count("generate_debug_now(now)") == 1
+    assert 'selected = deepcopy(self._prepared["effective"])' in source
 
 
 def test_unified_start_uses_one_hardware_preflight_contract_for_all_dates():
-    source = _function_source("startTrigger", "startDebug")
-
-    assert "await preflightTriggerRigs(rigIds, inputs)" in source
-    assert "fetch('/api/trigger/start'" in source
-    assert "preflight_token: preflightTokens[String(rigId)]" in source
-    assert "startDryRun" not in JS
+    source = JS.split("async function startOperatorRig", 1)[1].split("async function overrideOperatorRig", 1)[0]
+    assert "operatorPost('/api/trigger/operator/start'" in source
+    assert "/api/trigger/preflight" not in source
     assert "/api/trigger/dryrun" not in JS
 
 

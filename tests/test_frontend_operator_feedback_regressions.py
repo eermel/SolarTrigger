@@ -73,7 +73,7 @@ def test_camera_validation_ui_does_not_describe_plan_runtime():
 
     validation_js = _between(
         "// CAMERA VALIDATION — end-to-end real camera run",
-        "// DEBUG TAB — UI adapter over the existing Trigger functionality",
+        "// END CAMERA VALIDATION",
     )
     assert "The validation report and run log will be kept for debugging." in validation_js
 

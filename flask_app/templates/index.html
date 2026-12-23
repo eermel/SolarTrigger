@@ -157,6 +157,7 @@
           </div>
         </div>
 
+        <details class="system-advanced"><summary>Advanced settings</summary>
         <div class="system-section system-update-group" data-system-section="update">
           <div class="system-section-title">Update</div>
           <div class="system-section-content">
@@ -221,7 +222,7 @@
           </div>
         </div>
 
-        <details class="system-advanced"><summary>Advanced settings</summary>
+
         <div class="card devices-reset-card">
           <div class="card-title">Eclipse data</div>
           <button
@@ -1362,70 +1363,56 @@
     <!-- ═══════════════ PAGE 4 : TRIGGER ═══════════════ -->
     <div class="page" id="page-4">
 
-      <!-- ── START / STOP + Fichiers config ── -->
-      <div class="trigger-command-layout">
-
-        <!-- Boutons DEBUG / CLEAN / START / STOP -->
-        <div class="trigger-action-stack">
-          <div class="trigger-debug-actions">
-            <button class="btn trigger-action-button trigger-debug-action-button"
-                    id="btn-debug"
-                    onclick="startDebug()"
-                    style="background:rgba(0,140,200,.30);border:1px solid rgba(0,180,255,.7);color:#9addff"
-                    title="Generate the short DEBUG scenario and start it immediately on all active RIGs.">🧪 DEBUG</button>
-            <button class="btn btn-secondary trigger-action-button trigger-debug-action-button"
-                    id="btn-debug-clean"
-                    onclick="cleanDebugGeneratedFiles()"
-                    title="Delete generated DEBUG circumstances files only.">🧹 CLEAN</button>
+      <div class="card trigger-config-card">
+        <div class="card-title">Sequence configuration</div>
+        <div class="trigger-file-grid">
+          <div class="field">
+            <label for="trigger-circumstances-select">Eclipse circumstances</label>
+            <select id="trigger-circumstances-select" class="config-file-select file-select-chevron" onchange="triggerSelectionChanged()"></select>
           </div>
-          <button class="btn btn-success trigger-action-button"
-                  id="btn-start"
-                  onclick="startTrigger()">▶ START</button>
-          <button class="btn trigger-action-button"
-                  id="btn-totality-only" type="button"
-                  onclick="startTotalityOnly()"
-                  style="background:rgba(245,166,35,.2);border:1px solid rgba(245,166,35,.5);color:var(--accent);font-size:11px"
-                  title="Emergency Totality: fixed emergency capture sequence, independent of selected files; timing audio continues if already running">⚠ Override for Totality Sequence</button>
-          <button class="btn btn-danger trigger-action-button"
-                  id="btn-stop" type="button"
-                  onclick="stopTrigger()">■ STOP</button>
+          <div class="field">
+            <label for="trigger-photo-select">Photo Setup</label>
+            <select id="trigger-photo-select" class="config-file-select file-select-chevron" onchange="triggerSelectionChanged()"></select>
+          </div>
+          <div class="field">
+            <label for="trigger-exposure-opt-select">Exposure Optimization</label>
+            <select id="trigger-exposure-opt-select" class="config-file-select file-select-chevron" onchange="triggerSelectionChanged()"></select>
+          </div>
         </div>
-
-        <!-- Config + sélecteur JSON -->
-        <div class="card trigger-config-card" style="flex:1;margin:0;padding:12px">
-          <div class="card-title" style="margin-bottom:8px">Active configuration</div>
-
-          <label for="trigger-circumstances-select" style="font-size:10px;color:var(--text-dim)">Eclipse circumstances</label>
-          <select id="trigger-circumstances-select" class="config-file-select file-select-chevron" onchange="loadTriggerCircumstances(this.value)" style="width:100%;margin:3px 0 8px"></select>
-          <label for="trigger-photo-select" style="font-size:10px;color:var(--text-dim)">Photo Setup</label>
-          <select id="trigger-photo-select" class="config-file-select file-select-chevron" onchange="refreshTriggerCircumstancesForPhoto()" style="width:100%;margin:3px 0 8px"></select>
-          <label for="trigger-exposure-opt-select" style="font-size:10px;color:var(--text-dim)">Exposure Optimization</label>
-          <select id="trigger-exposure-opt-select" class="config-file-select file-select-chevron" style="width:100%;margin:3px 0 8px"></select>
-
+        <div class="trigger-prepare-row">
+          <div class="field">
+            <label for="trigger-mode-select">Sequence mode</label>
+            <select id="trigger-mode-select" class="config-file-select" onchange="triggerSelectionChanged()">
+              <option value="debug">DEBUG</option>
+              <option value="dry-run">DRY-RUN</option>
+              <option value="d-day" selected>D-DAY</option>
+            </select>
+          </div>
+          <button class="btn btn-primary" id="trigger-apply" type="button" onclick="applyTriggerConfiguration()">APPLY</button>
+          <button class="btn btn-secondary" id="btn-debug-clean" type="button" onclick="cleanOperatorTriggerFiles()">CLEAN</button>
         </div>
+        <div id="trigger-applied-status" class="trigger-applied-status" role="status">No applied configuration</div>
       </div>
 
-      <!-- ── Circonstances de l'éclipse ── -->
-      <div class="card">
-        <div class="card-title"
-             style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+      <div class="card trigger-timeline-card">
+        <div class="card-title trigger-timeline-heading">
           <span>Eclipse circumstances</span>
-          <span style="font-size:11px;font-family:var(--mono);font-weight:normal;color:var(--text-dim)">
-            Type:
-            <span id="trig-eclipse-type2" style="color:var(--text)">--</span>
-          </span>
-          <span style="font-size:11px;font-family:var(--mono);font-weight:normal;color:var(--text-dim)">
-            GPS position type:
-            <span id="trig-eclipse-type-gps" style="color:var(--orange)">--</span>
-          </span>
+          <span class="timeline-meta">Type: <span id="trig-eclipse-type2">—</span></span>
+          <span class="timeline-meta">GPS position type: <span id="trig-eclipse-type-gps">—</span></span>
+          <span class="timeline-meta">Totality: <span id="trigger-totality-duration">—</span></span>
         </div>
-        <!-- Contacts C1..C4 + countdown -->
-        <div id="trigger-contacts">
-          <div style="color:var(--text-dim);font-size:11px;font-family:var(--mono)">Waiting for calculation…</div>
+        <div class="trigger-timeline-status">
+          <strong id="trigger-timeline-phase">Not applied</strong>
+          <div><span id="trigger-timeline-next-label">Next event</span>
+            <strong id="trigger-timeline-next">—</strong></div>
+        </div>
+        <div id="trigger-contacts" class="trigger-timeline-scroll">
+          <div class="timeline-empty">Apply a configuration to display its timeline.</div>
         </div>
       </div>
 
-      <div id="trigger-rig-overview" class="trigger-rig-overview" aria-label="RIG sequence status"></div>
+      <div id="trigger-rig-overview" class="trigger-rig-overview" aria-label="RIG sequence controls"></div>
+      <button class="btn btn-danger btn-full" id="trigger-stop-all" type="button" onclick="stopAllTriggerRigs()">■ STOP ALL</button>
       <!-- Trigger RIG selection -->
       <div class="controls-rig-selector" role="group" aria-label="Trigger RIG">
         <button class="btn btn-primary"
@@ -1448,6 +1435,7 @@
                 data-trigger-rig-id="4"
                 onclick="selectTriggerRig(4)"
                 disabled hidden>RIG 4</button>
+        <button class="btn btn-primary" id="trigger-rig-global" type="button" onclick="selectTriggerRig(0)">General</button>
       </div>
 
       <div class="controls-target-label"

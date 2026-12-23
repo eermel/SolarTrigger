@@ -1012,6 +1012,13 @@ class TriggerService:
             if role in {"circumstances", "photo", "exposure_opt"}
             and path is not None
         }
+        expected = (selected or {}).get("_expected_input_digests")
+        if expected is not None and expected != {
+            role: hashlib.sha256(raw).hexdigest() for role, raw in raw_inputs.items()
+        }:
+            raise TriggerValidationError(
+                "Applied files changed before START.", "TRIGGER_INPUTS_CHANGED"
+            )
         filename = circumstances_path.name
 
         try:
@@ -1245,10 +1252,9 @@ class TriggerService:
                     self._clear_active_inputs(rig_id)
                     if not _recovery:
                         self._discard_run_snapshot(snapshot_id)
-                    self.log(
+                    self._log_rig(rig_id,
                         f"Trigger start configuration ERROR: {type(exc).__name__}: {exc}",
                         "error",
-                        "trigger",
                     )
                     raise TriggerValidationError(
                         "RIG/capture configuration is invalid or unreadable.",
@@ -1259,10 +1265,9 @@ class TriggerService:
                     self._clear_active_inputs(rig_id)
                     if not _recovery:
                         self._discard_run_snapshot(snapshot_id)
-                    self.log(
+                    self._log_rig(rig_id,
                         f"Trigger start preparation ERROR: {type(exc).__name__}: {exc}",
                         "error",
-                        "trigger",
                     )
                     raise
 
@@ -1285,10 +1290,9 @@ class TriggerService:
                         self._clear_active_inputs(rig_id)
                         if not _recovery:
                             self._discard_run_snapshot(snapshot_id)
-                        self.log(
+                        self._log_rig(rig_id,
                             f"Trigger camera preparation ERROR: {type(exc).__name__}: {exc}",
                             "error",
-                            "trigger",
                         )
                         raise
             if not _recovery and (
@@ -1300,10 +1304,9 @@ class TriggerService:
                 gen = ecl.get("_generated_utc", "")
                 today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                 if gen and today not in gen:
-                    self.log(
+                    self._log_rig(rig_id,
                         f"⚠️ todayeclipse.json generated on {gen[:10]} — eclipse not today?",
                         "warning",
-                        "trigger",
                     )
                 if mode == "real" and not _recovery:
                     run_id = self._journal_begin(
@@ -2080,10 +2083,9 @@ class TriggerService:
                 signal_error = exc
 
         if signal_error is not None:
-            self.log(
+            self._log_rig(rig_id,
                 f"Totality override error: {signal_error}",
                 "error",
-                "trigger",
             )
             return False
 
@@ -2100,10 +2102,9 @@ class TriggerService:
             },
         )
 
-        self.log(
+        self._log_rig(rig_id,
             f"🌑 RIG {rig_id} — Totality override sent to the photo scheduler — audio preserved.",
             "warning",
-            "trigger",
         )
 
         return True
@@ -2441,7 +2442,7 @@ class TriggerService:
                 pass
 
             still = proc.poll() is None
-            self.log(
+            self._log_rig(rig_id,
                 (
                     f"⚠️ RIG {rig_id} — FORCE STOP requested (SIGKILL); "
                     "process still active."
@@ -2449,7 +2450,6 @@ class TriggerService:
                     else f"■ RIG {rig_id} — FORCE STOP requested (SIGKILL)."
                 ),
                 "error" if still else "warning",
-                "trigger",
             )
             return {
                 "status": "stopping" if still else "stopped",
@@ -2461,10 +2461,9 @@ class TriggerService:
         try:
             proc.terminate()
         except Exception as exc:
-            self.log(
+            self._log_rig(rig_id,
                 f"⚠️ RIG {rig_id} — Graceful STOP signal failed: {exc}",
                 "error",
-                "trigger",
             )
 
         # Crucial P0 contract: never impose a wall-clock timeout on an atomic
@@ -2472,7 +2471,7 @@ class TriggerService:
         # operator can explicitly press FORCE STOP if aborting the group is
         # preferable to waiting for a safe boundary.
         still = proc.poll() is None
-        self.log(
+        self._log_rig(rig_id,
             (
                 f"■ RIG {rig_id} — Graceful STOP requested; waiting for the "
                 "current atomic PHOTO to finish."
@@ -2480,7 +2479,6 @@ class TriggerService:
                 else f"■ RIG {rig_id} — Graceful STOP completed."
             ),
             "warning",
-            "trigger",
         )
         return {
             "status": "stopping" if still else "stopped",

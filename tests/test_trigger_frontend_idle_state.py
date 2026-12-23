@@ -1,24 +1,15 @@
-from pathlib import Path
+from tests.frontend_source import frontend_source
 
 
-JS = Path("flask_app/static/js/solartrigger.js")
+def test_start_lock_uses_per_rig_authoritative_running_state():
+    source = frontend_source()
+    assert "Boolean(reservation || observed.running)" in source
+    assert "!operatorCanStart() || running || pending || stopPending" in source
+    assert "stop.disabled = stopPending;" in source
 
 
 def test_trigger_phase_event_synchronizes_running_state():
-    source = JS.read_text(encoding="utf-8")
-
-    handler_start = source.index("socket.on('trigger_phase', d => {")
-    handler_end = source.index("\n});", handler_start) + len("\n});")
-    handler = source[handler_start:handler_end]
-
+    handler = frontend_source().split("socket.on('trigger_phase', d => {", 1)[1].split("\n});", 1)[0]
     assert "const nextPhase = d.phase || 'idle';" in handler
     assert "phase: nextPhase" in handler
     assert "running: nextPhase !== 'idle'" in handler
-
-
-def test_start_lock_uses_running_state():
-    source = JS.read_text(encoding="utf-8")
-
-    assert "function anyActiveTriggerRunning()" in source
-    assert "rigState.running === true" in source
-    assert "if (btnStart) btnStart.disabled = triggerStartLocked;" in source

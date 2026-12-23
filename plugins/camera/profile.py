@@ -669,9 +669,11 @@ class ProfilePlugin(CameraPlugin):
             self._known_settings[key] = actual
             if str(actual) == str(target):
                 return False
-            raise CameraPhysicalPreflightError(
+            error = CameraPhysicalPreflightError(
                 self._manual_instruction(key, target, actual)
             )
+            error.setting = "capture_mode"
+            raise error
 
         if spec.get("writer") == "single_config":
             if spec.get("set") is False:

@@ -1395,3 +1395,56 @@ header {
 @media (max-width: 350px) {
   .photo-exposure-grid, .photo-timing-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Trigger console: configuration, real-time timeline, independent commands. */
+#page-4 { max-width: 1320px; }
+#page-4 .trigger-config-card { order: initial; }
+.trigger-file-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
+.trigger-file-grid select, .trigger-prepare-row select { width: 100%; }
+.trigger-file-grid .field, .trigger-prepare-row .field { min-width: 0; margin-bottom: 0; }
+.trigger-prepare-row { display: grid; grid-template-columns: minmax(0,1fr) repeat(2,minmax(100px,0.5fr)); gap: 10px; align-items: end; margin-top: 12px; }
+.trigger-prepare-row .btn { min-height: 44px; }
+.trigger-applied-status { font: 12px var(--mono); color: var(--text-dim); min-height: 1.6em; margin-top: 10px; overflow-wrap: anywhere; }
+.trigger-applied-status.applied { color: var(--green); }
+.trigger-timeline-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; }
+.timeline-meta { color: var(--text-dim); font-size: 11px; font-weight: normal; }
+.timeline-meta span { color: var(--text); }
+.trigger-timeline-status { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0 0; font-family: var(--mono); }
+#trigger-timeline-phase { color: var(--accent); font-size: 14px; }
+#trigger-timeline-next-label { color: var(--text-dim); font-size: 11px; margin-right: 8px; }
+#trigger-timeline-next { color: var(--text); font-size: 23px; font-variant-numeric: tabular-nums; }
+.trigger-timeline-scroll { overflow-x: auto; padding: 5px 0; }
+.timeline-empty { padding: 18px 0; color: var(--text-dim); font-size: 12px; }
+.eclipse-timeline { position: relative; min-width: 920px; height: 133px; padding: 0 42px; }
+.eclipse-timeline-plot { position: relative; height: 100%; }
+.eclipse-track { position: absolute; top: 24px; height: 12px; border-radius: 6px; overflow: hidden; width: 100%; background: #414958; }
+.eclipse-track-segment { position: absolute; top: 0; bottom: 0; }
+.eclipse-track-segment.margin { background: #52677e; }
+.eclipse-track-segment.partial { background: #d3a543; }
+.eclipse-track-segment.diamond_ring { background: #f18638; }
+.eclipse-track-segment.totality { background: #4a5063; }
+.eclipse-track-muted { opacity: .38; }
+.eclipse-track-elapsed { clip-path: inset(0 100% 0 0); }
+.eclipse-cursor { position: absolute; top: 13px; width: 2px; height: 29px; z-index: 3; background: #f4f6fb; box-shadow: 0 0 7px #dce5ff; transform: translateX(-50%); }
+.eclipse-milestone { position: absolute; top: 26px; width: 8px; height: 8px; border: 1px solid #d5dbea; background: #1b202b; border-radius: 50%; transform: translateX(-50%); z-index: 2; }
+.eclipse-milestone.past { background: var(--text); }
+.eclipse-timeline-connectors { position: absolute; width: 100%; height: 36px; top: 34px; overflow: visible; pointer-events: none; }
+.eclipse-event-label { position: absolute; top: 72px; width: 88px; transform: translateX(-50%); text-align: center; display: grid; gap: 2px; font: 11px var(--mono); white-space: nowrap; }
+.eclipse-event-label .event-name { color: var(--text); font-size: 10px; font-weight: bold; }
+.eclipse-event-label .event-utc { color: var(--blue); }
+.eclipse-event-label .event-local { color: var(--orange); }
+.eclipse-event-label.next .event-name { color: var(--accent); }
+#page-4 .trigger-rig-overview { grid-template-columns: repeat(auto-fit,minmax(min(100%,205px),1fr)); }
+#page-4 .trigger-rig-status { gap: 8px; padding: 12px; background: var(--bg2); }
+.trigger-rig-status .rig-camera-label { min-height: 2.8em; overflow-wrap: anywhere; }
+.trigger-rig-status .rig-state-label { color: var(--text); font: bold 13px var(--mono); min-height: 1.5em; }
+.trigger-rig-status .rig-count-label { color: var(--blue); min-height: 1.5em; }
+.trigger-rig-status .btn { min-height: 42px; width: 100%; white-space: normal; font-size: 12px; }
+.trigger-rig-status .rig-override { color: var(--accent); border: 1px solid var(--accent); background: rgba(245,166,35,.12); }
+#trigger-stop-all { margin: 8px 0 12px; min-height: 42px; }
+@media (max-width: 720px) {
+  .trigger-file-grid { grid-template-columns: 1fr; }
+  .trigger-prepare-row { grid-template-columns: 1fr 1fr; }
+  .trigger-prepare-row .field { grid-column: 1 / -1; }
+  #trigger-timeline-next { font-size: 18px; }
+}

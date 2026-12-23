@@ -272,6 +272,7 @@ from backend.trigger_start_preflight import (
 from backend.runtime_rpc import (
     RemoteTriggerService,
     RuntimeOutcomeUnknownError,
+    RuntimeRpcError,
     runtime_client_enabled,
 )
 from backend.timezone_service import calculate_timezone_from_coords as _backend_timezone
@@ -4387,6 +4388,8 @@ def api_configs_list_eclipse():
         files_by_name = {}
 
         def add_file(path, source_dir, allowed_root):
+            if path.name.startswith(("debug_operator_", "dryrun_operator_", "debug_rig_", "debug_sony_", "trigger_runtime_rig_")):
+                return
             try:
                 resolved = path.resolve()
                 if (resolved.parent != allowed_root
@@ -5719,7 +5722,7 @@ def _validate_sequence_gps_first():
     )
 
 
-def _run_trigger_hardware_preflight(rig_id, selected):
+def _run_trigger_hardware_preflight(rig_id, selected, *, reserved=False):
     """GPS-first hardware preparation shared by every Trigger launch."""
     return prepare_trigger_hardware(
         rig_id=rig_id,
@@ -5733,7 +5736,7 @@ def _run_trigger_hardware_preflight(rig_id, selected):
         camera_required_state_loader=lambda: (
             _camera_preflight_state_from_selection(selected)
         ),
-        trigger_active_fn=_trigger_active_or_starting,
+        trigger_active_fn=None if reserved else _trigger_active_or_starting,
         log_fn=lambda log_rig_id, message: _append_log(
             message,
             "success",
@@ -5886,6 +5889,89 @@ def _start_trigger_with_hardware_preflight(
         rig_id=rig_id,
     )
     return started
+
+
+# The runtime owns prepared inputs and START reservations. The portal retains
+# its existing mount ownership, so it performs the hardware preflight between
+# reservation and handoff, never asking the browser to coordinate that work.
+_local_trigger_operator = None
+
+
+def _operator_command(action, payload=None):
+    global _local_trigger_operator
+    payload = payload or {}
+    remote = getattr(_trigger_service, "operator_command", None)
+    if callable(remote):
+        return remote(action, payload)
+    from backend.trigger_operator import TriggerOperator
+    if _local_trigger_operator is None or _local_trigger_operator.trigger is not _trigger_service:
+        _local_trigger_operator = TriggerOperator(_trigger_service, _append_log)
+    operator = _local_trigger_operator
+    if action == "status":
+        return {**operator.snapshot(), "trigger": _state_store.snapshot("trigger"),
+                "gps": _state_store.snapshot("gps")}
+    if action in ("clean", "stop_all"):
+        return getattr(operator, action)()
+    return getattr(operator, action)(payload)
+
+
+@app.route("/api/trigger/operator", methods=["GET"])
+def api_trigger_operator_status():
+    try:
+        return jsonify(_operator_command("status"))
+    except RuntimeRpcError as exc:
+        return jsonify({"error": str(exc)}), 503
+
+
+@app.route("/api/trigger/operator/<action>", methods=["POST"])
+def api_trigger_operator_action(action):
+    if action not in {"apply", "start", "override", "clean", "stop_all"}:
+        return jsonify({"error": "Unknown Trigger command"}), 404
+    payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Invalid Trigger command"}), 400
+    rig_id = payload.get("rig_id")
+    try:
+        if action not in ("start", "override"):
+            if action == "stop_all":
+                return jsonify(_operator_command(action))
+            return jsonify(_trigger_start_guarded(lambda: _operator_command(action, payload)))
+
+        import uuid
+        token = uuid.uuid4().hex
+        error = None
+        try:
+            # Reserve BEFORE waiting for the global portal maintenance lock:
+            # STOP ALL must see even a START queued behind another preflight.
+            reserve_action = "reserve" if action == "start" else "reserve_override"
+            reservation = _operator_command(reserve_action, {**payload, "token": token})
+            def run():
+                _operator_command("check", {"rig_id": rig_id, "token": token})
+                if action == "start":
+                    _run_trigger_hardware_preflight(rig_id, reservation["selected"], reserved=True)
+                return _operator_command("commit", {"rig_id": rig_id, "token": token})
+            return jsonify(_trigger_start_guarded(run))
+        except Exception as exc:
+            error = str(exc)
+            raise
+        finally:
+            # A successful COMMIT consumed the reservation. A cancelled or
+            # failed preflight releases it without launching any capture.
+            try:
+                _operator_command("release", {"rig_id": rig_id, "token": token, "error": error})
+            except RuntimeRpcError:
+                app.logger.exception("Unable to release Trigger START reservation")
+    except TriggerValidationError as exc:
+        if action in ("start", "override") and type(rig_id) is int and 1 <= rig_id <= 4:
+            _append_log(f"{action.upper()} rejected [{exc.code}]: {exc}", "error", "trigger", rig_id=rig_id)
+        return jsonify({"error": str(exc), "code": exc.code, "rig_id": rig_id}), 409
+    except RuntimeOutcomeUnknownError as exc:
+        return _runtime_outcome_unknown_response(exc, rig_id=rig_id)
+    except RuntimeRpcError as exc:
+        return jsonify({"error": str(exc)}), 503
+    except Exception as exc:
+        app.logger.exception("Trigger operator command %s failed", action)
+        return jsonify({"error": str(exc), "code": "TRIGGER_OPERATOR_FAILED"}), 500
 
 
 @app.route("/api/trigger/preflight", methods=["POST"])
@@ -6093,55 +6179,13 @@ def api_trigger_simulate():
 
 @app.route("/api/trigger/debug/clean", methods=["POST"])
 def api_trigger_debug_clean():
-    """Delete only generated DEBUG circumstances files.
-
-    Reference/user circumstances are never touched.
-    """
-    base_dir = CONFIGS_DIR / "circumstances"
-    deleted = 0
-    errors = []
-
-    if not base_dir.exists():
-        return jsonify({
-            "status": "ok",
-            "deleted": 0,
-            "files": [],
-        })
-
-    deleted_files = []
-
-    for path in sorted(base_dir.glob("debug_rig_*.json")):
-        try:
-            if (
-                not path.is_file()
-                or path.is_symlink()
-                or path.parent != base_dir
-            ):
-                continue
-
-            path.unlink()
-            deleted += 1
-            deleted_files.append(path.name)
-
-        except OSError as exc:
-            errors.append({
-                "filename": path.name,
-                "error": str(exc),
-            })
-
-    if errors:
-        return jsonify({
-            "error": "Unable to delete all generated DEBUG files",
-            "deleted": deleted,
-            "files": deleted_files,
-            "errors": errors,
-        }), 500
-
-    return jsonify({
-        "status": "ok",
-        "deleted": deleted,
-        "files": deleted_files,
-    })
+    """Compatibility entrypoint: use the same safe generated-file cleanup."""
+    try:
+        return jsonify(_operator_command("clean"))
+    except TriggerValidationError as exc:
+        return jsonify({"error": str(exc), "code": exc.code}), 409
+    except RuntimeRpcError as exc:
+        return jsonify({"error": str(exc)}), 503
 
 
 @app.route("/api/trigger/debug", methods=["POST"])
@@ -6265,7 +6309,7 @@ def api_trigger_debug():
         circumstances = _state_store.update_section("circumstances", {"loaded": True, "active_file": filename, "meta": {"_date": generated["_date"], "_date_utc": generated["_date_utc"], "title": generated["title"], "_type": generated["_type"], "_debug_scenario": True}}, persist=True)
         socketio.emit("eclipse_calculated", {"status": "success", "data": generated})
         socketio.emit("status_update", _status_update_payload({"circumstances": circumstances}))
-        _append_log(f"🧪 DEBUG started on RIG {rig_id}: {filename}", "warning", "trigger")
+        _append_log(f"🧪 DEBUG started on RIG {rig_id}: {filename}", "warning", "trigger", rig_id=rig_id)
         return jsonify({"status": "started", "mode": "debug", "rig_id": rig_id, "filename": filename, "circumstances": generated})
     except TriggerValidationError as exc:
         if destination_path is not None: destination_path.unlink(missing_ok=True)
@@ -6300,7 +6344,9 @@ def api_trigger_stop():
     if not isinstance(force, bool):
         return jsonify({"error": "force must be boolean"}), 400
     try:
-        return jsonify(_trigger_service.stop(rig_id=rig_id, force=force))
+        operator = globals().get("_local_trigger_operator")
+        owner = operator if operator is not None and operator.trigger is _trigger_service else _trigger_service
+        return jsonify(owner.stop(rig_id=rig_id, force=force))
     except RuntimeOutcomeUnknownError as exc:
         return _runtime_outcome_unknown_response(exc, rig_id=rig_id)
 

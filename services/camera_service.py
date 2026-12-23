@@ -515,7 +515,17 @@ class CameraService:
             raise RuntimeError("camera is not connected")
         method = getattr(self.plugin, "preflight", None)
         if callable(method):
-            return method(required_state or {})
+            from plugins.camera.profile import CameraPhysicalPreflightError
+            try:
+                return method(required_state or {})
+            except CameraPhysicalPreflightError as exc:
+                if getattr(exc, "setting", None) != "capture_mode":
+                    raise
+                # A physical release dial can be stale on a persistent PTP
+                # session. One fresh session, no capture and no dial SET.
+                self.log("Read-only capture mode mismatch; rechecking on fresh USB session")
+                self.reconnect()
+                return self.plugin.preflight(required_state or {})
 
         # Compatibility path for legacy non-profile plugins.  Characterized
         # profile backends use the GET-first implementation above.  The

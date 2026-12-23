@@ -16,6 +16,15 @@ const state = {
   currentSound:  null,
 };
 
+let operatorStatus = null;
+let operatorPolling = false;
+let operatorDraftEdited = false;
+let operatorRestoredId = null;
+let operatorApplyPending = false;
+let operatorStopAllPending = false;
+const operatorPendingRigs = new Set();
+const operatorPendingStops = new Set();
+
 const DEVICE_CATEGORIES = ['camera', 'gps', 'focuser', 'mount'];
 const DEVICE_LABELS = { camera: 'Camera', gps: 'GPS', focuser: 'EAF', mount: 'Mount' };
 const DEVICE_PLUGIN_OPTIONS = {
@@ -696,6 +705,7 @@ function triggerLogIcon(level) {
 
 
 const triggerLogEntries = {
+  0: [],
   1: [],
   2: [],
   3: [],
@@ -706,10 +716,9 @@ const triggerLogEntries = {
 function triggerLogRigId(entry) {
   let rigId = Number(entry && entry.rig_id);
 
-  // Historical entries written before multi-RIG log ownership existed
-  // belong to the legacy RIG 1 stream.
+  // An unscoped event is a general event, never an RIG 1 event.
   if (!Number.isInteger(rigId) || rigId < 1 || rigId > 4) {
-    rigId = 1;
+    rigId = 0;
   }
 
   return rigId;
@@ -721,12 +730,10 @@ function triggerLogLineElement(entry, rigId) {
   div.className = `log-line ${entry.level || 'info'}`;
 
   const timestamp = entry.timestamp || '--:--:--';
-  const icon =
-    triggerAstronomicalIcon(entry.timestamp) ||
-    triggerLogIcon(entry.level);
+  const icon = triggerLogIcon(entry.level);
 
   div.textContent =
-    `[${timestamp}][RIG${rigId}][${icon}] ${entry.text || ''}`;
+    `[${timestamp}][${rigId ? 'RIG' + rigId : 'GENERAL'}][${icon}] ${entry.text || ''}`;
 
   return div;
 }
@@ -737,7 +744,7 @@ function renderTriggerLog() {
   const title = document.getElementById('trigger-log-title');
 
   if (title) {
-    title.textContent = `Trigger log — RIG ${selectedTriggerRigId}`;
+    title.textContent = selectedTriggerRigId ? `Trigger log — RIG ${selectedTriggerRigId}` : "Trigger log — General";
   }
 
   if (!container) return;
@@ -759,7 +766,7 @@ function renderTriggerLog() {
 function clearTriggerRigLog(rigId = selectedTriggerRigId) {
   const numericRigId = Number(rigId);
 
-  if (!Number.isInteger(numericRigId) || numericRigId < 1 || numericRigId > 4) {
+  if (!Number.isInteger(numericRigId) || numericRigId < 0 || numericRigId > 4) {
     return;
   }
 
@@ -802,26 +809,12 @@ function appendTriggerRigLog(entry) {
 }
 
 
-function renderDebugButtonLabel() {
-  const debugButton = document.getElementById('btn-debug');
-  if (!debugButton) return;
-
-  const pending = Boolean(window._triggerDebugPending);
-  debugButton.textContent = pending
-    ? '⏳ DEBUG…'
-    : activeTriggerRigIds().length > 1
-      ? '🧪 DEBUG ALL'
-      : '🧪 DEBUG';
-  debugButton.setAttribute('aria-busy', String(pending));
-}
-
 function renderTriggerRigSelection() {
   renderTriggerLog();
-  renderDebugButtonLabel();
 
   let selectedRig = selectedTriggerRig();
 
-  if (!selectedRig) {
+  if (!selectedRig && selectedTriggerRigId !== 0) {
     selectedTriggerRigId = firstOperationalRigId();
     selectedRig = selectedTriggerRig();
   }
@@ -868,6 +861,7 @@ function renderTriggerRigSelection() {
     );
   });
 
+  document.getElementById('trigger-rig-global')?.classList.toggle('active', selectedTriggerRigId === 0);
   const targetLabel = document.getElementById(
     'trigger-target-label'
   );
@@ -877,7 +871,7 @@ function renderTriggerRigSelection() {
   const rig = selectedTriggerRig();
 
   if (!rig) {
-    targetLabel.textContent = 'No RIG selected';
+    targetLabel.textContent = selectedTriggerRigId === 0 ? 'General Trigger events' : 'No RIG selected';
     return;
   }
 
@@ -895,12 +889,11 @@ function selectTriggerRig(rigId) {
     candidate => Number(candidate.rig_id) === numericRigId
   );
 
-  if (!rigIsOperationallyActive(rig)) return;
+  if (numericRigId !== 0 && !rigIsOperationallyActive(rig)) return;
 
   selectedTriggerRigId = numericRigId;
   renderTriggerRigSelection();
   updateSelectedTriggerPhase();
-  loadTriggerConfigList();
 }
 
 
@@ -3240,9 +3233,7 @@ socket.on('status_update', payload => {
   if (d.trigger && d.trigger.rigs) {
     state.triggerRigs = d.trigger.rigs;
     updateSelectedTriggerPhase();
-    restoreActiveTriggerInputs().catch(error => {
-      console.warn('Unable to restore active Trigger inputs:', error);
-    });
+    if (state.currentPage === 8) void refreshTriggerStatus();
   }
   if (d.eclipse) updateEclipseSaveFilename(d.eclipse);
   // Restaurer le fichier config caméra sélectionné depuis l'état backend
@@ -3380,7 +3371,7 @@ socket.on('log_history', lines => {
     if (source === 'gps_sync') containerId = 'log-container-gps_sync';
     else if (source === 'calculator') containerId = 'log-container-calculator';
     else if (source === 'trigger') {
-      for (let rigId = 1; rigId <= 4; rigId += 1) {
+      for (let rigId = 0; rigId <= 4; rigId += 1) {
         triggerLogEntries[rigId] = [];
       }
 
@@ -4219,7 +4210,7 @@ function _tickClock() {
   const utcH = fmt(now.getUTCHours()), utcM = fmt(now.getUTCMinutes()), utcS = fmt(now.getUTCSeconds());
   const utcTime = `${utcH}:${utcM}:${utcS}`;
   const utcDate = now.toISOString().slice(0,10);
-  updateTriggerStartButtonMode();
+  updateOperatorControls();
   const localMs = _nowAdjustedLocalMs();
   const hasLocalAnchor = Number.isFinite(localMs);
   const localDateObj = hasLocalAnchor ? new Date(localMs) : null;
@@ -4391,27 +4382,57 @@ const PHASE_LABELS = {
 function renderTriggerRigOverview() {
   const overview = document.getElementById('trigger-rig-overview');
   if (!overview) return;
-  const items = activeTriggerRigIds().map(rigId => {
-    const rig = rigDevicesState.rigs.find(item => Number(item.rig_id) === rigId);
-    const observed = state.triggerRigs[String(rigId)];
-    const item = document.createElement('div');
-    item.className = 'trigger-rig-status';
-    const name = document.createElement('strong');
-    name.textContent = rig?.name || `RIG ${rigId}`;
-    const status = document.createElement('span');
-    const phase = observed?.phase;
-    status.textContent = phase ? (PHASE_LABELS[phase] || phase) : 'Not reported';
-    item.classList.toggle('running', observed?.running === true);
-    item.append(name, status);
-    if (Number.isInteger(observed?.frames_reported)) {
-      const count = document.createElement('span');
-      count.textContent = (observed.frames_simulated ? 'Simulated frames' : 'Reported photos')
-        + `: ${observed.frames_reported} (current process)`;
-      item.append(count);
+  const rigIds = activeTriggerRigIds();
+  for (const id of Object.keys(state.triggerRigs)) {
+    if (state.triggerRigs[id]?.running && !rigIds.includes(Number(id))) rigIds.push(Number(id));
+  }
+  const signature = rigIds.join(',');
+  if (overview.dataset.rigIds !== signature) {
+    overview.dataset.rigIds = signature;
+    overview.replaceChildren();
+    for (const rigId of rigIds) {
+      const item = document.createElement('div');
+      item.className = 'trigger-rig-status';
+      item.dataset.rigId = String(rigId);
+      item.innerHTML = '<strong class="rig-name"></strong><span class="rig-camera-label"></span>'
+        + '<span class="rig-state-label"></span><span class="rig-count-label"></span>'
+        + '<button class="btn btn-success rig-start" type="button">▶ START</button>'
+        + '<button class="btn rig-override" type="button">⚠ OVERRIDE TOTALITY</button>'
+        + '<button class="btn btn-danger rig-stop" type="button">■ STOP</button>';
+      item.querySelector('.rig-start').addEventListener('click', () => startOperatorRig(rigId));
+      item.querySelector('.rig-override').addEventListener('click', () => overrideOperatorRig(rigId));
+      item.querySelector('.rig-stop').addEventListener('click', () => stopOperatorRig(rigId));
+      overview.appendChild(item);
     }
-    return item;
-  });
-  overview.replaceChildren(...items);
+  }
+  for (const item of overview.children) {
+    const rigId = Number(item.dataset.rigId);
+    const rig = rigDevicesState.rigs.find(candidate => Number(candidate.rig_id) === rigId);
+    const observed = state.triggerRigs[String(rigId)] || {};
+    const reservation = operatorStatus?.reservations?.[String(rigId)];
+    const outcome = operatorStatus?.outcomes?.[String(rigId)];
+    const running = Boolean(reservation || observed.running);
+    const phase = reservation || (running ? observed.phase : outcome?.phase || observed.phase);
+    const pending = operatorPendingRigs.has(rigId);
+    const stopPending = operatorPendingStops.has(rigId);
+    item.querySelector('.rig-name').textContent = rig?.name || `RIG ${rigId}`;
+    item.querySelector('.rig-camera-label').textContent = rig?.devices?.camera
+      ? rigDeviceDisplayLabel('camera', rig.devices.camera) : 'No camera';
+    item.querySelector('.rig-state-label').textContent = phase
+      ? (PHASE_LABELS[phase] || phase.toUpperCase()) : 'Not reported';
+    item.querySelector('.rig-state-label').title = outcome?.error || '';
+    item.querySelector('.rig-count-label').textContent = Number.isInteger(observed.frames_reported)
+      ? `${observed.frames_simulated ? 'Simulated frames' : 'Reported photos'}: ${observed.frames_reported}`
+      : 'Reported photos: —';
+    item.classList.toggle('running', running);
+    item.querySelector('.rig-start').disabled = !operatorCanStart() || running || pending || stopPending;
+    item.querySelector('.rig-override').disabled = pending || stopPending || Boolean(reservation);
+    const stop = item.querySelector('.rig-stop');
+    // STOP always remains available even if a status update was lost.
+    stop.disabled = stopPending;
+    stop.textContent = stopPending ? 'STOP requested…' : phase === 'stopping' && !reservation ? '■ FORCE STOP' : '■ STOP';
+  }
+  updateOperatorControls();
 }
 
 function updateSelectedTriggerPhase() {
@@ -4448,41 +4469,7 @@ function updatePhase(phase) {
   if (ring)  { ring.classList.toggle('active', phase === 'totality' || phase === 'totality_override' || phase === 'diamond_ring'); }
   if (dot)   { dot.className = phase !== 'idle' ? 'dot on' : 'dot off'; }
 
-  const btnStart      = document.getElementById('btn-start');
-  const btnDebug      = document.getElementById('btn-debug');
-  const btnDebugClean = document.getElementById('btn-debug-clean');
-  const btnStop       = document.getElementById('btn-stop');
-  const btnTot       = document.getElementById('btn-totality-only');
-
-  const triggerStartLocked = anyActiveTriggerRunning() || Boolean(window._triggerDebugPending);
-
-  // Trigger START and DEBUG are global multi-RIG actions.
-  if (btnStart) btnStart.disabled = triggerStartLocked;
-  if (btnDebug) btnDebug.disabled = triggerStartLocked;
-  if (btnDebugClean) btnDebugClean.disabled = triggerStartLocked;
-  renderDebugButtonLabel();
-
-  // STOP / Totality override remain targeted at the selected RIG only.
-  const selectedRigState =
-    state.triggerRigs[String(selectedTriggerRigId)] || {};
-  if (btnStop) {
-    const stopPending = Boolean(
-      window._triggerStopPendingRigs &&
-      window._triggerStopPendingRigs.has(selectedTriggerRigId)
-    );
-    const selectedRigStopping = selectedRigState.phase === 'stopping';
-    // STOP is an idempotent backend command; stale browser state must never
-    // prevent an operator from requesting a graceful stop.
-    btnStop.disabled = !selectedTriggerRigId || stopPending;
-    btnStop.textContent = stopPending
-      ? (selectedRigStopping ? '⏳ Force stopping…' : '⏳ Stopping…')
-      : (selectedRigStopping ? '■ FORCE STOP' : '■ STOP');
-  }
-
-  if (btnTot) {
-    btnTot.style.opacity = '1';
-    btnTot.disabled = !selectedTriggerRigId || Boolean(window._triggerTotalityPending);
-  }
+  renderTriggerRigOverview();
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -4656,19 +4643,6 @@ function renderContacts(data) {
   // Compatibilité — champ eclipse-type (non visible mais utilisé ailleurs)
   document.getElementById('eclipse-type') && (document.getElementById('eclipse-type').textContent = typeGps);
 
-  // Trigger — display global eclipse type and GPS-position type together.
-  const lbl2 = document.getElementById('trig-eclipse-type2');
-  if (lbl2) {
-    lbl2.textContent = `${gsty.icon} ${_displayEclipseType(typeGlobal)}`;
-    lbl2.style.color = gsty.color;
-  }
-
-  const lbl3 = document.getElementById('trig-eclipse-type-gps');
-  if (lbl3) {
-    lbl3.textContent = `${lsty.icon} ${_displayEclipseType(typeGps)}`;
-    lbl3.style.color = lsty.color;
-  }
-
   // TMAX toujours recalculé — le TMAX Jubier (magnitude max) ≠ milieu totalité
   // Totale → C2 + (C3-C2)/2  |  Partielle → C1 + (C4-C1)/2
   const tmilieu = _calcTmax(data.C1 || data.c1, data.C2 || data.c2,
@@ -4739,110 +4713,8 @@ function renderContacts(data) {
       if (tzEl) tzEl.textContent = state.gps.timezone;
     });
   }
-  // Contacts onglet Trigger — design compact
-  const tlist = document.getElementById('trigger-contacts');
-
-  const circumstancesType = (
-    data._type || data._type_global || ''
-  ).toLowerCase();
-
-  const c2Value = data.C2 || data.c2 || null;
-  const c3Value = data.C3 || data.c3 || null;
-
-  const isPartialTrigger = (
-    circumstancesType.includes('partielle')
-    || circumstancesType.includes('partial')
-    || !c2Value
-    || !c3Value
-  );
-
-  let triggerContacts;
-
-  if (isPartialTrigger) {
-    triggerContacts = [
-      contacts.find(c => c.key === 'TSTART'),
-      contacts.find(c => c.key === 'C1'),
-      {
-        key: 'TMAX',
-        utc: data.TMAX || tmilieu,
-        local: _utcToLocal(data.TMAX || tmilieu),
-        label: 'TMAX'
-      },
-      contacts.find(c => c.key === 'C4'),
-      contacts.find(c => c.key === 'TEND'),
-    ].filter(Boolean);
-  } else {
-    const diamondDuration = _triggerDiamondDurationFor(data);
-
-    const diamondBefore = Number.isFinite(diamondDuration)
-      ? _fromSec(_toSec(c2Value) - diamondDuration)
-      : null;
-
-    const diamondAfter = Number.isFinite(diamondDuration)
-      ? _fromSec(_toSec(c3Value) + diamondDuration)
-      : null;
-
-    triggerContacts = [
-      contacts.find(c => c.key === 'TSTART'),
-      contacts.find(c => c.key === 'C1'),
-      {
-        key: 'DR_C2',
-        utc: diamondBefore,
-        local: diamondBefore ? _utcToLocal(diamondBefore) : null,
-        label: 'DIAMOND RING'
-      },
-      contacts.find(c => c.key === 'C2'),
-      contacts.find(c => c.key === 'TMILIEU'),
-      contacts.find(c => c.key === 'C3'),
-      {
-        key: 'DR_C3',
-        utc: diamondAfter,
-        local: diamondAfter ? _utcToLocal(diamondAfter) : null,
-        label: 'DIAMOND RING'
-      },
-      contacts.find(c => c.key === 'C4'),
-      contacts.find(c => c.key === 'TEND'),
-    ].filter(Boolean);
-  }
-
-  const _triggerDisplayHms = value => {
-    if (!value || value === '--') return value || '--';
-
-    const match = String(value).match(
-      /^(\d{1,2}):(\d{2}):(\d{2})(?:\.\d+)?$/
-    );
-
-    if (!match) return value;
-
-    return [
-      String(match[1]).padStart(2, '0'),
-      match[2],
-      match[3]
-    ].join(':');
-  };
-
-  const _buildContactsHtml = () => {
-    return triggerContacts.map(c => {
-      const isTmax  = c.key === 'TMILIEU';
-      const isBound = c.key === 'TSTART' || c.key === 'TEND';
-      const labelColor = isTmax ? 'var(--accent)' : isBound ? 'var(--green)' : 'var(--text-dim)';
-      const rowBorder  = isTmax ? 'border-color:rgba(245,166,35,.3)'
-                       : isBound ? 'border-color:rgba(61,220,132,.2)' : '';
-      return `<div class="contact-row" id="${c.key}"
-          style="display:flex;justify-content:space-between;align-items:center;${rowBorder}">
-        <span class="trigger-contact-label" style="font-family:var(--mono);font-size:11px;color:${labelColor}">${c.label}</span>
-        <span style="font-family:var(--mono);font-size:13px;color:var(--blue);flex:1;text-align:center">${_triggerDisplayHms(c.utc)}</span>
-        <span style="font-family:var(--mono);font-size:11px;color:var(--accent);flex:1;text-align:center">${_triggerDisplayHms(c.local)}</span>
-        <span class="contact-countdown" id="td-${c.key}" style="font-family:var(--mono);font-size:11px;min-width:72px;text-align:right">--</span>
-      </div>`;
-    }).join('');
-  };
-  if (tlist) {
-    tlist.innerHTML = _buildContactsHtml();
-    // Never expose the "--" placeholders between two one-second ticks when
-    // runtime/status resynchronization rebuilds the circumstances table.
-    updateCountdowns(data);
-  }
+  // The Trigger tab renders only the runtime's applied timeline.
+  renderOperatorTimeline();
 
   // Mettre à jour les timezones
   if (state.gps && state.gps.timezone) {
@@ -4897,7 +4769,7 @@ function updateCountdowns(data) {
   // START uses the real calendar date. DRY-RUN deliberately reuses the
   // selected eclipse clock times on the current day, so its UI countdown must
   // compare HH:MM:SS only and must never include the source eclipse date.
-  const clockOnlyCountdown = !triggerButtonIsRealDate();
+  const clockOnlyCountdown = !eclipseDateUtc;
 
   let nextKey  = null;
   let nextDiff = Infinity;
@@ -5163,234 +5035,10 @@ async function loadTriggerConfigList() {
       }
     });
 
-    await restoreActiveTriggerInputs();
+    restoreOperatorSelection();
+    renderTriggerRigOverview();
   } catch (e) {
     flash(`Trigger input list: ${e.message}`, 'red');
-  }
-}
-
-let _activeTriggerInputsRestoreKey = '';
-
-
-function _clearRuntimeActiveTriggerOptions() {
-  [
-    'trigger-circumstances-select',
-    'trigger-photo-select',
-    'trigger-exposure-opt-select'
-  ].forEach(selectId => {
-    const select = document.getElementById(selectId);
-    if (!select) return;
-
-    select
-      .querySelectorAll('option[data-runtime-active="true"]')
-      .forEach(option => option.remove());
-  });
-}
-
-
-function _selectRuntimeActiveTriggerInput(selectId, filename) {
-  const select = document.getElementById(selectId);
-  if (!select || !filename) return false;
-
-  let option = Array.from(select.options).find(
-    candidate => candidate.value === filename
-  );
-
-  if (!option) {
-    // Generated DEBUG circumstances are deliberately absent from list_eclipse.
-    // During a live run the autonomous runtime owns the exact input filename,
-    // so expose that file as a transient selected option after reconnect.
-    option = document.createElement('option');
-    option.value = filename;
-    option.textContent = filename;
-    option.dataset.runtimeActive = 'true';
-    select.appendChild(option);
-  }
-
-  const changed = select.value !== filename;
-  select.value = filename;
-  return changed;
-}
-
-
-async function restoreActiveTriggerInputs() {
-  const rigState = state.triggerRigs[String(selectedTriggerRigId)] || {};
-  const inputs = rigState.inputs;
-
-  if (!inputs || typeof inputs !== 'object') return false;
-
-  const signature = [
-    selectedTriggerRigId,
-    inputs.circumstances_file || '',
-    inputs.photo_file || '',
-    inputs.exposure_opt_file || ''
-  ].join('|');
-
-  if (
-    !inputs.circumstances_file
-    && !inputs.photo_file
-    && !inputs.exposure_opt_file
-  ) {
-    _clearRuntimeActiveTriggerOptions();
-    _activeTriggerInputsRestoreKey = '';
-    return false;
-  }
-
-  const mappings = [
-    ['circumstances_file', 'trigger-circumstances-select'],
-    ['photo_file', 'trigger-photo-select'],
-    ['exposure_opt_file', 'trigger-exposure-opt-select']
-  ];
-
-  let restored = false;
-
-  for (const [field, selectId] of mappings) {
-    const filename = inputs[field];
-    if (!filename) continue;
-
-    restored = (
-      _selectRuntimeActiveTriggerInput(selectId, filename)
-      || restored
-    );
-  }
-
-  const diamondMissing = (
-    Boolean(inputs.photo_file)
-    && !Number.isFinite(state.triggerDiamondDurationS)
-  );
-
-  if (
-    _activeTriggerInputsRestoreKey === signature
-    && !restored
-    && !diamondMissing
-  ) {
-    return false;
-  }
-
-  if (inputs.photo_file) {
-    await loadTriggerDiamondDuration();
-  }
-
-  const circumstances = state.triggerCircumstances || state.eclipse;
-  if (circumstances) {
-    state.triggerCircumstances = circumstances;
-    renderContacts(circumstances);
-  }
-
-  _activeTriggerInputsRestoreKey = signature;
-  syncDebugUiFromTrigger();
-  return true;
-}
-
-async function loadTriggerCircumstances(filename) {
-  if (!filename) return;
-  try {
-    const r = await fetch(`/api/configs/load_circumstances/${encodeURIComponent(filename)}`);
-    const d = await r.json();
-    if (!r.ok || d.error) {
-      throw new Error(d.error || `HTTP error ${r.status}`);
-    }
-
-    state.triggerCircumstances = d;
-    state.selectedTriggerCircumstancesDate = (
-      d?._date || d?._date_utc || null
-    );
-    updateTriggerStartButtonMode();
-    await loadTriggerDiamondDuration();
-    renderContacts(d);
-  } catch (e) {
-    flash(`Circumstances: ${e.message}`, 'red');
-  }
-}
-
-async function loadTriggerDiamondDuration(filenameOverride = '') {
-  const filename = (
-    filenameOverride
-    || document.getElementById('trigger-photo-select')?.value
-    || ''
-  );
-
-  if (!filename) {
-    state.triggerDiamondDurationS = null;
-    return;
-  }
-
-  // Do not clear the current valid value before the asynchronous read:
-  // renderContacts() could otherwise briefly render DIAMOND RING as "--".
-  let nextDuration = null;
-
-  try {
-    const r = await fetch(`/api/configs/load_photo/${encodeURIComponent(filename)}`);
-    const data = await r.json();
-
-    if (r.ok && !data.error) {
-      const value = Number(data?.phases?.diamond_ring?.duration_s);
-      if (Number.isFinite(value) && value >= 0) {
-        nextDuration = value;
-      }
-    }
-  } catch (_error) {
-    nextDuration = null;
-  }
-
-  state.triggerDiamondDurationS = nextDuration;
-}
-
-async function refreshTriggerCircumstancesForPhoto() {
-  await loadTriggerDiamondDuration();
-
-  if (state.triggerCircumstances) {
-    renderContacts(state.triggerCircumstances);
-  }
-}
-
-function currentUtcDateIso() {
-  if (
-    !Number.isFinite(_clockAnchorUtcMs) ||
-    !Number.isFinite(_clockAnchorPerfMs)
-  ) {
-    return null;
-  }
-  return new Date(_nowAdjustedUtcMs()).toISOString().slice(0, 10);
-}
-
-function selectedEclipseDateIso() {
-  const raw = state.selectedTriggerCircumstancesDate;
-  if (typeof raw !== 'string') return null;
-  const value = raw.trim().slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
-}
-
-function triggerButtonIsRealDate() {
-  const eclipseDate = selectedEclipseDateIso();
-  return Boolean(eclipseDate && eclipseDate === currentUtcDateIso());
-}
-
-function updateTriggerStartButtonMode() {
-  const isRealDate = triggerButtonIsRealDate();
-  const label = isRealDate ? '▶ START' : '🧪 DRY-RUN';
-  const title = isRealDate
-    ? 'Selected eclipse date matches the current UTC system date.'
-    : 'Selected eclipse date differs from the current UTC system date. Execution is identical; only the label is different.';
-
-  for (const id of ['btn-start', 'btn-debug-start']) {
-    const button = document.getElementById(id);
-    if (!button) continue;
-
-    button.textContent = label;
-    button.title = title;
-
-    if (isRealDate) {
-      button.classList.add('btn-success');
-      button.style.background = '';
-      button.style.border = '';
-      button.style.color = '';
-    } else {
-      button.classList.remove('btn-success');
-      button.style.background = 'rgba(0,140,200,.20)';
-      button.style.border = '1px solid rgba(0,140,200,.5)';
-      button.style.color = '#70c8ff';
-    }
   }
 }
 
@@ -5402,276 +5050,351 @@ function selectedTriggerInputs() {
   };
 }
 
-async function preflightTriggerRigs(rigIds, inputs) {
-  try {
-    const response = await fetch('/api/trigger/preflight', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        rig_ids: rigIds,
-        ...inputs
-      })
-    });
-    const data = await response.json();
-
-    if (!response.ok || data.error) {
-      const code = data.code;
-      const detail = data.message || data.error || ('HTTP error ' + response.status);
-      flash(
-        'Preflight: ' + detail,
-        code === 'RPC_OUTCOME_UNKNOWN' ? 'yellow' : 'red'
-      );
-
-      if (
-        code === 'GPS_NOT_SYNCED' ||
-        code === 'GPS_SYNC_STALE' ||
-        code === 'GPS_SYNC_TIME_INVALID' ||
-        code === 'GPS_SYNC_IN_PROGRESS'
-      ) {
-        setTimeout(() => showTab(1), 1500);
-      }
-      return null;
-    }
-
-    const tokens = data.tokens || {};
-    if (rigIds.some(rigId => !tokens[String(rigId)])) {
-      flash('Preflight did not return a token for every active RIG.', 'red');
-      return null;
-    }
-
-    return tokens;
-  } catch (error) {
-    flash('Preflight: ' + (error.message || 'Network error'), 'red');
-    return null;
-  }
+function operatorSelection() {
+  const mode = document.getElementById('trigger-mode-select')?.value || 'd-day';
+  const selected = selectedTriggerInputs();
+  if (mode === 'debug') selected.circumstances_file = '';
+  return {mode, ...selected};
 }
 
-async function startTrigger() {
-  const rigIds = activeTriggerRigIds();
-  const inputs = selectedTriggerInputs();
-
-  if (!rigIds.length) {
-    flash('No active RIG.', 'red');
-    return;
-  }
-
-  // Guarantee that the Trigger circumstances table has the two Diamond Ring
-  // boundaries before START/DRY-RUN. The duration belongs to Photo Setup, not
-  // to the circumstances JSON.
-  await loadTriggerDiamondDuration(inputs.photo_file);
-  if (state.triggerCircumstances) {
-    renderContacts(state.triggerCircumstances);
-  }
-
-  const preflightTokens = await preflightTriggerRigs(rigIds, inputs);
-  if (!preflightTokens) return;
-
-  const failures = [];
-
-  for (const rigId of rigIds) {
-    try {
-      const r = await fetch('/api/trigger/start', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          rig_id: rigId,
-          ...inputs,
-          preflight_token: preflightTokens[String(rigId)]
-        })
-      });
-
-      const d = await r.json();
-
-      if (!r.ok || d.error) {
-        failures.push({
-          rigId,
-          error: d.message || d.error || `HTTP error ${r.status}`,
-          code: d.code
-        });
-      }
-    } catch (error) {
-      failures.push({
-        rigId,
-        error: error.message || 'Network error'
-      });
-    }
-  }
-
-  if (failures.length) {
-    const codes = new Set(failures.map(item => item.code));
-    flash(
-      failures
-        .map(item => `RIG ${item.rigId}: ${item.error}`)
-        .join(' | '),
-      codes.has('RPC_OUTCOME_UNKNOWN') ? 'yellow' : 'red'
-    );
-
-
-    if (
-      codes.has('GPS_NOT_SYNCED') ||
-      codes.has('GPS_SYNC_STALE') ||
-      codes.has('GPS_SYNC_TIME_INVALID')
-    ) {
-      setTimeout(() => showTab(1), 1500);
-    } else if (codes.has('JSON_INVALID')) {
-      setTimeout(() => showTab(2), 1500);
-    }
-
-    return;
-  }
-
-  flash(
-    rigIds.length > 1
-      ? `Trigger started on ${rigIds.length} RIGs ▶`
-      : `Trigger started on RIG ${rigIds[0]} ▶`,
-    triggerButtonIsRealDate() ? 'green' : 'blue'
-  );
+function operatorSelectionMatches() {
+  const applied = operatorStatus?.prepared;
+  const draft = operatorSelection();
+  return Boolean(applied && applied.valid && applied.mode === draft.mode &&
+    Object.keys(applied.selected).every(key => applied.selected[key] === draft[key]));
 }
 
-
-async function startDebug() {
-  if (window._triggerDebugPending) return;
-
-  const rigIds = activeTriggerRigIds();
-  const inputs = selectedTriggerInputs();
-
-  if (!rigIds.length) {
-    flash('No active RIG.', 'red');
-    return;
-  }
-
-  const targetText = rigIds.length > 1
-    ? `${rigIds.length} active RIGs`
-    : `RIG ${rigIds[0]}`;
-
-  if (!await confirmTriggerCommand(
-    `🧪 DEBUG MODE — ${targetText}`,
-    'This will generate one short DEBUG circumstances file per active RIG,\n' +
-    'load it for that RIG and START all sequences immediately.\n' +
-    'The currently selected Photo Setup and Exposure Optimization will be used.',
-    'START DEBUG'
-  )) return;
-
-  window._triggerDebugPending = true;
-  try {
-    updateSelectedTriggerPhase();
-    flash('DEBUG: checking hardware…', 'blue');
-
-    // Test every active RIG before creating the common DEBUG time anchor.
-    // If one camera or mount fails, no DEBUG sequence has started yet.
-    const preflightTokens = await preflightTriggerRigs(rigIds, inputs);
-    if (!preflightTokens) return;
-
-    // DEBUG circumstances do not carry the Photo Setup diamond-ring duration.
-    // Load it before /api/trigger/debug can emit eclipse_calculated.
-    await loadTriggerDiamondDuration(inputs.photo_file);
-
-    const failures = [];
-    const results = [];
-    // One absolute UTC anchor is shared by every RIG in this DEBUG ALL run.
-    // The requests remain sequential for generated-state safety, but their
-    // eclipse circumstances are now bit-for-bit time aligned.
-    const debugAnchorUtc = new Date().toISOString();
-
-    // Deliberately sequential: /debug updates generated circumstances state.
-    // Running these requests concurrently would introduce a race.
-    for (const rigId of rigIds) {
-      try {
-        const r = await fetch('/api/trigger/debug', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({
-            rig_id: rigId,
-            debug_anchor_utc: debugAnchorUtc,
-            photo_file: inputs.photo_file,
-            exposure_opt_file: inputs.exposure_opt_file,
-            preflight_token: preflightTokens[String(rigId)]
-          })
-        });
-
-        const d = await r.json();
-
-        if (!r.ok || d.error) {
-          failures.push({
-            rigId,
-            error: d.message || d.error || `HTTP error ${r.status}`,
-            code: d.code
-          });
-        } else {
-          results.push(d);
-        }
-      } catch (error) {
-        failures.push({
-          rigId,
-          error: error.message || 'Network error'
-        });
-      }
-    }
-
-    // Display the generated DEBUG circumstances without changing any of the
-    // operator's normal Trigger selections.  DEBUG is temporary execution
-    // state; Circumstances / Photo Setup / Exposure Optimization remain the
-    // prepared inputs for the next normal START.
-    const displayed = (
-      results.find(item => Number(item.rig_id) === selectedTriggerRigId)
-      || results[0]
-    );
-
-    if (displayed && displayed.circumstances) {
-      state.triggerCircumstances = displayed.circumstances;
-      renderContacts(displayed.circumstances);
-    }
-
-    if (failures.length) {
-      const codes = new Set(failures.map(item => item.code));
-      flash(
-        failures
-          .map(item => `RIG ${item.rigId}: ${item.error}`)
-          .join(' | '),
-        codes.has('RPC_OUTCOME_UNKNOWN') ? 'yellow' : 'red'
-      );
-
-      if (
-        codes.has('GPS_NOT_SYNCED') ||
-        codes.has('GPS_SYNC_STALE') ||
-        codes.has('GPS_SYNC_TIME_INVALID')
-      ) {
-        setTimeout(() => showTab(1), 1500);
-      }
-
-      return;
-    }
-
-    flash(
-      rigIds.length > 1
-        ? `DEBUG started on ${rigIds.length} RIGs`
-        : `DEBUG started on RIG ${rigIds[0]}`,
-      'blue'
-    );
-  } catch (error) {
-    flash('DEBUG: ' + (error.message || 'Unexpected error'), 'red');
-  } finally {
-    window._triggerDebugPending = false;
-    updateSelectedTriggerPhase();
-    await refreshTriggerStatus();
-  }
+function operatorCanStart() {
+  return operatorSelectionMatches() && operatorStatus.prepared.start_allowed && !operatorApplyPending && !operatorStopAllPending;
 }
 
+function restoreOperatorSelection() {
+  const prepared = operatorStatus?.prepared;
+  if (!prepared || operatorDraftEdited) return;
+  const specs = {
+    circumstances_file: 'trigger-circumstances-select',
+    photo_file: 'trigger-photo-select',
+    exposure_opt_file: 'trigger-exposure-opt-select'
+  };
+  document.getElementById('trigger-mode-select').value = prepared.mode;
+  for (const [field, id] of Object.entries(specs)) {
+    if (prepared.mode === 'debug' && field === 'circumstances_file') continue;
+    const select = document.getElementById(id);
+    const value = prepared.selected[field] || '';
+    if (select && Array.from(select.options).some(option => option.value === value)) select.value = value;
+  }
+  operatorRestoredId = prepared.id;
+}
+
+function triggerSelectionChanged() {
+  operatorDraftEdited = true;
+  renderTriggerRigOverview();
+}
+
+function updateOperatorControls() {
+  const mode = document.getElementById('trigger-mode-select');
+  if (!mode) return;
+  const busy = Boolean(operatorStatus?.busy || operatorPendingRigs.size || operatorStopAllPending);
+  const lock = busy || operatorApplyPending;
+  mode.disabled = lock;
+  const inputs = operatorSelection();
+  document.getElementById('trigger-circumstances-select').disabled = lock || inputs.mode === 'debug';
+  document.getElementById('trigger-photo-select').disabled = lock;
+  document.getElementById('trigger-exposure-opt-select').disabled = lock;
+  document.getElementById('trigger-apply').disabled = !operatorStatus || lock ||
+    !inputs.photo_file || !inputs.exposure_opt_file || (inputs.mode !== 'debug' && !inputs.circumstances_file);
+  document.getElementById('btn-debug-clean').disabled = !operatorStatus || lock;
+  document.getElementById('trigger-stop-all').disabled = operatorStopAllPending;
+  const status = document.getElementById('trigger-applied-status');
+  const prepared = operatorStatus?.prepared;
+  const matches = operatorSelectionMatches();
+  status.classList.toggle('applied', matches);
+  status.textContent = !operatorStatus ? 'Runtime status unavailable'
+    : !prepared ? 'No applied configuration'
+    : matches ? `${prepared.mode.toUpperCase()} applied · ${prepared.start_allowed ? 'Ready for individual START' : (prepared.start_block_reason || 'START unavailable')}`
+    : 'Selection or files changed · APPLY required before START';
+}
+
+async function operatorPost(path, payload = {}) {
+  const response = await fetch(path, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload)
+  });
+  const result = await response.json();
+  if (result.code === 'RPC_OUTCOME_UNKNOWN') {
+    throw new Error('Runtime acknowledgement lost — check runtime state before retrying.');
+  }
+  if (!response.ok || result.error) throw new Error(result.error || `HTTP ${response.status}`);
+  return result;
+}
 
 async function refreshTriggerStatus() {
+  if (operatorPolling) return;
+  operatorPolling = true;
   try {
-    const response = await fetch('/api/status');
-    if (!response.ok) return;
+    const response = await fetch('/api/trigger/operator', {cache: 'no-store'});
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
-    if (data.trigger?.rigs) {
-      state.triggerRigs = data.trigger.rigs;
-      updateSelectedTriggerPhase();
-    }
+    operatorStatus = data;
+    if (data.trigger?.rigs) state.triggerRigs = data.trigger.rigs;
+    if (data.prepared?.id !== operatorRestoredId) restoreOperatorSelection();
+    renderTriggerRigOverview();
+    renderOperatorTimeline();
   } catch (error) {
+    operatorStatus = null;
+    renderTriggerRigOverview();
+    renderOperatorTimeline();
     console.warn('Unable to refresh Trigger status:', error);
+  } finally {
+    operatorPolling = false;
   }
 }
 
+async function applyTriggerConfiguration() {
+  if (operatorApplyPending) return;
+  operatorApplyPending = true;
+  renderTriggerRigOverview();
+  try {
+    const result = await operatorPost('/api/trigger/operator/apply', operatorSelection());
+    operatorStatus = {...operatorStatus, ...result};
+    operatorDraftEdited = false;
+    restoreOperatorSelection();
+    renderOperatorTimeline();
+    flash('Configuration applied. No RIG started.', 'green');
+  } catch (error) {
+    flash('APPLY: ' + error.message, 'red');
+  } finally {
+    operatorApplyPending = false;
+    await refreshTriggerStatus();
+    renderTriggerRigOverview();
+  }
+}
+
+async function startOperatorRig(rigId) {
+  if (!operatorCanStart() || operatorPendingRigs.has(rigId)) return;
+  const appliedId = operatorStatus.prepared.id;
+  operatorPendingRigs.add(rigId);
+  renderTriggerRigOverview();
+  try {
+    await operatorPost('/api/trigger/operator/start', {rig_id: rigId, applied_id: appliedId});
+    flash(`RIG ${rigId} — START accepted`, 'green');
+  } catch (error) {
+    flash(`RIG ${rigId} — ${error.message}`, 'red');
+  } finally {
+    operatorPendingRigs.delete(rigId);
+    await refreshTriggerStatus();
+    renderTriggerRigOverview();
+  }
+}
+
+async function overrideOperatorRig(rigId) {
+  if (operatorPendingRigs.has(rigId)) return;
+  if (!await confirmTriggerCommand(`Emergency Totality — RIG ${rigId}`,
+    'Start the emergency sequence immediately, independently of the applied files and GPS. If this RIG is running, preserve timing audio.',
+    'START TOTALITY')) return;
+  operatorPendingRigs.add(rigId);
+  renderTriggerRigOverview();
+  try {
+    await operatorPost('/api/trigger/operator/override', {rig_id: rigId});
+    flash(`RIG ${rigId} — Emergency Totality accepted`, 'orange');
+  } catch (error) {
+    flash(`RIG ${rigId} — ${error.message}`, 'red');
+  } finally {
+    operatorPendingRigs.delete(rigId);
+    await refreshTriggerStatus();
+    renderTriggerRigOverview();
+  }
+}
+
+async function stopOperatorRig(rigId) {
+  if (operatorPendingStops.has(rigId)) return;
+  const force = state.triggerRigs[String(rigId)]?.phase === 'stopping' && !operatorStatus?.reservations?.[String(rigId)];
+  const confirmed = await confirmTriggerCommand(
+    force ? `Force STOP — RIG ${rigId}` : `STOP — RIG ${rigId}`,
+    force ? 'SIGKILL can interrupt the current atomic PHOTO.' : 'Allow the current atomic PHOTO to finish; cancel any pending START.',
+    force ? 'FORCE STOP' : 'STOP', true);
+  if (!confirmed) return;
+  operatorPendingStops.add(rigId);
+  renderTriggerRigOverview();
+  try {
+    const result = await operatorPost('/api/trigger/stop', {rig_id: rigId, force});
+    flash(`RIG ${rigId} — ${result.status === 'stopping' ? 'STOP requested; waiting for completion' : result.status}`, 'yellow');
+  } catch (error) {
+    flash(`RIG ${rigId} — STOP: ${error.message}`, 'red');
+  } finally {
+    operatorPendingStops.delete(rigId);
+    await refreshTriggerStatus();
+    renderTriggerRigOverview();
+  }
+}
+
+async function stopAllTriggerRigs() {
+  if (operatorStopAllPending) return;
+  if (!await confirmTriggerCommand('STOP ALL RIGs',
+    'Cancel every pending START and gracefully stop every RIG after its current atomic PHOTO.', 'STOP ALL', true)) return;
+  operatorStopAllPending = true;
+  renderTriggerRigOverview();
+  try {
+    const result = await operatorPost('/api/trigger/operator/stop_all');
+    const errors = Object.values(result.rigs || {}).some(rig => rig.status === 'error');
+    flash(errors ? 'STOP ALL — at least one RIG returned an error; check logs'
+      : result.status === 'stopped' ? 'All RIGs stopped' : `STOP ALL requested — waiting for RIGs ${result.pending_rigs.join(', ')}`, errors ? 'red' : 'yellow');
+  } catch (error) {
+    flash('STOP ALL: ' + error.message, 'red');
+  } finally {
+    operatorStopAllPending = false;
+    await refreshTriggerStatus();
+    renderTriggerRigOverview();
+  }
+}
+
+async function cleanOperatorTriggerFiles() {
+  if (operatorApplyPending) return;
+  if (!await confirmTriggerCommand('CLEAN temporary circumstances',
+    'Delete unused generated DEBUG and DRY-RUN files. Applied configuration and original files are retained.', 'CLEAN', true)) return;
+  operatorApplyPending = true;
+  renderTriggerRigOverview();
+  try {
+    const result = await operatorPost('/api/trigger/operator/clean');
+    flash(`${result.deleted} generated file(s) deleted`, 'green');
+  } catch (error) {
+    flash('CLEAN: ' + error.message, 'red');
+  } finally {
+    operatorApplyPending = false;
+    await loadTriggerConfigList();
+    await refreshTriggerStatus();
+    renderTriggerRigOverview();
+  }
+}
+
+function operatorClockText(instant, local = false) {
+  const date = new Date(instant);
+  if (!Number.isFinite(date.getTime())) return '—';
+  if (!local) return date.toISOString().slice(11, 19);
+  const gps = operatorStatus?.gps || {};
+  if (gps.timezone_name) {
+    try {
+      return new Intl.DateTimeFormat('en-GB', {timeZone: gps.timezone_name, hour: '2-digit',
+        minute: '2-digit', second: '2-digit', hourCycle: 'h23'}).format(date);
+    } catch (_) {}
+  }
+  if (typeof gps.utc_offset_minutes !== 'number') return '—';
+  return new Date(date.getTime() + gps.utc_offset_minutes * 60000).toISOString().slice(11, 19);
+}
+
+function operatorDuration(seconds) {
+  const n = Math.max(0, Math.ceil(seconds));
+  return `${fmt(Math.floor(n / 3600))}:${fmt(Math.floor(n / 60) % 60)}:${fmt(n % 60)}`;
+}
+
+function renderOperatorTimeline() {
+  const root = document.getElementById('trigger-contacts');
+  if (!root) return;
+  const prepared = operatorStatus?.prepared;
+  const timeline = prepared?.timeline;
+  if (!timeline || timeline.events.length < 2) {
+    if (root.dataset.timelineKey) {
+      root.dataset.timelineKey = '';
+      root.innerHTML = '<div class="timeline-empty">Apply a configuration to display its timeline.</div>';
+    }
+    for (const id of ['trig-eclipse-type2', 'trig-eclipse-type-gps', 'trigger-totality-duration', 'trigger-timeline-next']) {
+      document.getElementById(id).textContent = '—';
+    }
+    document.getElementById('trigger-timeline-phase').textContent = 'Not applied';
+    document.getElementById('trigger-timeline-next-label').textContent = 'Next event';
+    return;
+  }
+  const events = timeline.events.map(event => ({...event, ms: Date.parse(event.utc)}));
+  const start = events[0].ms, end = events[events.length - 1].ms;
+  const position = ms => Math.max(0, Math.min(100, 100 * (ms - start) / (end - start)));
+  const zone = operatorStatus?.gps?.timezone_name || operatorStatus?.gps?.utc_offset_minutes;
+  const key = prepared.id + '|' + zone + '|' + prepared.valid;
+  if (root.dataset.timelineKey !== key) {
+    root.dataset.timelineKey = key;
+    document.getElementById('trig-eclipse-type2').textContent = timeline.type || '—';
+    document.getElementById('trig-eclipse-type-gps').textContent = timeline.position_type || '—';
+    document.getElementById('trigger-totality-duration').textContent = timeline.totality_s == null ? '—' : operatorDuration(timeline.totality_s);
+    const chart = document.createElement('div');
+    chart.className = 'eclipse-timeline';
+    const plot = document.createElement('div');
+    plot.className = 'eclipse-timeline-plot';
+    chart.appendChild(plot);
+    const c1 = events.find(e => e.name === 'C1').ms;
+    const c4 = events.find(e => e.name === 'C4').ms;
+    for (const className of ['eclipse-track-muted', 'eclipse-track-elapsed']) {
+      const track = document.createElement('div');
+      track.className = 'eclipse-track ' + className;
+      const segments = [{phase: 'margin', start, end: c1}, ...timeline.windows.map(w => ({
+        phase: w.phase, start: Math.max(c1, Date.parse(w.start)), end: Math.min(c4, Date.parse(w.end))
+      })), {phase: 'margin', start: c4, end}];
+      for (const segment of segments) {
+        if (segment.end <= segment.start) continue;
+        const el = document.createElement('div');
+        el.className = 'eclipse-track-segment ' + segment.phase;
+        el.style.left = position(segment.start) + '%';
+        el.style.width = (position(segment.end) - position(segment.start)) + '%';
+        track.appendChild(el);
+      }
+      plot.appendChild(track);
+    }
+    const cursor = document.createElement('div');
+    cursor.className = 'eclipse-cursor';
+    cursor.setAttribute('aria-hidden', 'true');
+    plot.appendChild(cursor);
+    // Keep true milestone positions. Spread the text labels only, then draw
+    // a leader line to each actual milestone; no temporal distortion.
+    const spacing = 11.6;
+    const labels = events.map(e => position(e.ms));
+    const minimum = Math.min(spacing, 100 / (events.length - 1));
+    for (let i = 1; i < labels.length; i++) labels[i] = Math.max(labels[i], labels[i-1] + minimum);
+    labels[labels.length - 1] = Math.min(100, labels[labels.length - 1]);
+    for (let i = labels.length - 2; i >= 0; i--) labels[i] = Math.min(labels[i], labels[i+1] - minimum);
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 100 36');
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.setAttribute('class', 'eclipse-timeline-connectors');
+    svg.setAttribute('aria-hidden', 'true');
+    events.forEach((event, i) => {
+      const point = document.createElement('span');
+      point.className = 'eclipse-milestone';
+      point.style.left = position(event.ms) + '%';
+      point.title = event.name;
+      plot.appendChild(point);
+      const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      for (const [name, value] of Object.entries({x1: position(event.ms), y1: 0, x2: labels[i], y2: 36,
+        stroke: '#64738b', 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke'})) line.setAttribute(name, value);
+      svg.appendChild(line);
+      const label = document.createElement('div');
+      label.className = 'eclipse-event-label';
+      label.style.left = labels[i] + '%';
+      for (const [cls, content] of [['event-name', event.name], ['event-utc', operatorClockText(event.ms)], ['event-local', operatorClockText(event.ms, true)]]) {
+        const span = document.createElement('span');
+        span.className = cls;
+        span.textContent = content;
+        label.appendChild(span);
+      }
+      plot.appendChild(label);
+    });
+    plot.appendChild(svg);
+    root.replaceChildren(chart);
+  }
+  if (!Number.isFinite(_clockAnchorUtcMs) || !Number.isFinite(_clockAnchorPerfMs)) return;
+  const now = _nowAdjustedUtcMs();
+  if (!Number.isFinite(now)) return;
+  const elapsed = position(now);
+  root.querySelector('.eclipse-track-elapsed').style.clipPath = `inset(0 ${100 - elapsed}% 0 0)`;
+  const cursor = root.querySelector('.eclipse-cursor');
+  cursor.style.left = elapsed + '%';
+  cursor.hidden = now < start || now > end;
+  const next = events.findIndex(event => event.ms > now);
+  root.querySelectorAll('.eclipse-event-label').forEach((label, index) => label.classList.toggle('next', index === next));
+  root.querySelectorAll('.eclipse-milestone').forEach((dot, index) => dot.classList.toggle('past', events[index].ms <= now));
+  const window = timeline.windows.find(w => Date.parse(w.start) <= now && now < Date.parse(w.end));
+  document.getElementById('trigger-timeline-phase').textContent = now < start ? 'WAITING'
+    : now >= end ? 'COMPLETE' : (window?.phase || 'waiting').replaceAll('_', ' ').toUpperCase();
+  document.getElementById('trigger-timeline-next-label').textContent = next < 0 ? 'Sequence ended' : 'NEXT · ' + events[next].name;
+  document.getElementById('trigger-timeline-next').textContent = next < 0 ? '—' : operatorDuration((events[next].ms - now) / 1000);
+}
 
 function requestConfigFilename(title, initial, append = false) {
   const dialog = document.getElementById('config-save-dialog');
@@ -5726,151 +5449,6 @@ function confirmTriggerCommand(title, message, acceptLabel, danger = false) {
   });
 }
 
-
-async function stopTrigger() {
-  const rigId = selectedTriggerRigId;
-  if (!rigId) return;
-  const rigKey = String(rigId);
-  const rigState = state.triggerRigs[rigKey] || {};
-  const force = rigState.phase === 'stopping';
-  const btn = document.getElementById('btn-stop');
-  const debugBtn = document.getElementById('btn-debug-stop');
-  const pending = window._triggerStopPendingRigs || new Set();
-  window._triggerStopPendingRigs = pending;
-
-  if (pending.has(rigId)) {
-    flash(force ? 'Force stop already in progress' : 'Trigger stop already in progress', 'yellow');
-    return;
-  }
-
-  const confirmed = await confirmTriggerCommand(
-    force ? `Force STOP — RIG ${rigId}` : `STOP — RIG ${rigId}`,
-    force
-      ? 'This sends SIGKILL immediately and can interrupt the atomic PHOTO currently in progress.\n' +
-        'Use only when you explicitly want to abort the current camera operation.'
-      : 'Any atomic PHOTO already in progress is allowed to finish safely.\n' +
-        'If it does not finish, the STOP button will become FORCE STOP.',
-    force ? 'FORCE STOP' : 'STOP', true
-  );
-  if (!confirmed) return;
-
-  pending.add(rigId);
-  const pendingLabel = force ? '⏳ Force stopping…' : '⏳ Stopping…';
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = pendingLabel;
-  }
-  if (debugBtn) {
-    debugBtn.disabled = true;
-    debugBtn.textContent = pendingLabel;
-  }
-
-  try {
-    const r = await fetch('/api/trigger/stop', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({rig_id: rigId, force})
-    });
-    const d = await r.json();
-
-    if (d.code === 'RPC_OUTCOME_UNKNOWN') {
-      flash(
-        'STOP acknowledgement lost — runtime state is being resynchronized',
-        'yellow'
-      );
-      return;
-    }
-    if (!r.ok || d.error) {
-      flash(d.error || `HTTP error ${r.status}`, 'red');
-      return;
-    }
-
-    if (d.status === 'not_running') {
-      state.triggerRigs[rigKey] = {
-        ...rigState,
-        running: false,
-        phase: 'idle'
-      };
-      flash('Trigger not active', 'yellow');
-    } else if (d.status === 'stopping') {
-      state.triggerRigs[rigKey] = {
-        ...rigState,
-        running: true,
-        phase: 'stopping'
-      };
-      flash(
-        force
-          ? '⚠️ FORCE STOP sent — process exit pending'
-          : '■ Graceful STOP requested — waiting for current atomic PHOTO',
-        force ? 'red' : 'yellow'
-      );
-    } else {
-      state.triggerRigs[rigKey] = {
-        ...rigState,
-        running: Boolean(d.still_running),
-        phase: d.still_running ? 'stopping' : 'idle'
-      };
-      flash(force ? '■ Trigger force-stopped' : '■ Trigger stopped', 'yellow');
-    }
-  } catch(e) {
-    flash('Network error while stopping', 'red');
-  } finally {
-    pending.delete(rigId);
-    updateSelectedTriggerPhase();
-    syncDebugActionState();
-    await refreshTriggerStatus();
-  }
-}
-
-async function startTotalityOnly() {
-  const rigId = selectedTriggerRigId;
-  if (!rigId || window._triggerTotalityPending) return;
-  if (!await confirmTriggerCommand(
-    `Emergency Totality — RIG ${rigId}`,
-    'Start the emergency capture sequence now, without selected files.\n' +
-    'If active, the current PHOTO sequence is replaced. Press STOP to stop this RIG.',
-    'START TOTALITY'
-  )) return;
-
-  window._triggerTotalityPending = true;
-  updateSelectedTriggerPhase();
-  try {
-    const r = await fetch('/api/trigger/totality_only', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({rig_id: rigId})
-    });
-
-    const d = await r.json();
-
-    if (d.code === 'RPC_OUTCOME_UNKNOWN') {
-      flash(
-        'Totality acknowledgement lost — runtime state is being resynchronized',
-        'yellow'
-      );
-    } else if (r.ok && d.status === 'ok') {
-      flash(
-        d.action === 'preempted'
-          ? '🌑 Totality override active — timing audio continues'
-          : '🌑 Emergency Totality sequence started immediately',
-        'orange'
-      );
-      // Render acknowledged backend activity even if a Socket.IO event was missed.
-      state.triggerRigs[String(rigId)] = {
-        ...state.triggerRigs[String(rigId)], running: true, phase: 'totality_override'
-      };
-      updateSelectedTriggerPhase();
-    } else {
-      flash(d.error || 'Totality override failed', 'red');
-    }
-  } catch(e) {
-    flash('Network error', 'red');
-  } finally {
-    window._triggerTotalityPending = false;
-    updateSelectedTriggerPhase();
-    await refreshTriggerStatus();
-  }
-}
 
 async function testSound(_file) {
   // One TEST action validates both outputs. The backend owns the Pi playback
@@ -7672,7 +7250,11 @@ async function loadCameraStatus() {
 setInterval(() => {
   const countdownCircumstances = state.triggerCircumstances || state.eclipse;
   if (countdownCircumstances) updateCountdowns(countdownCircumstances);
+  if (state.currentPage === 8) renderOperatorTimeline();
 }, 1000);
+setInterval(() => {
+  if (state.currentPage === 8 && !document.hidden) void refreshTriggerStatus();
+}, 2000);
 setInterval(() => { if (state.currentPage === 9) void pollCameraCharacterization(); }, 5000);
 // Camera toutes les 10s
 // Camera status is refreshed by Socket.IO status_update.  Keep the explicit
@@ -8074,330 +7656,6 @@ if (document.readyState === 'loading') {
   installUiConfiguration();
 }
 
-
-// ════════════════════════════════════════════════════════════════
-// DEBUG TAB — UI adapter over the existing Trigger functionality
-// ════════════════════════════════════════════════════════════════
-
-function copySelectState(sourceId, targetId) {
-  const source = document.getElementById(sourceId);
-  const target = document.getElementById(targetId);
-
-  if (!source || !target) return;
-
-  const previous = target.value;
-  target.innerHTML = source.innerHTML;
-
-  if (Array.from(target.options).some(option => option.value === source.value)) {
-    target.value = source.value;
-  } else if (
-    previous
-    && Array.from(target.options).some(option => option.value === previous)
-  ) {
-    target.value = previous;
-  }
-}
-
-
-function syncDebugRigSelection() {
-  for (let rigId = 1; rigId <= 4; rigId += 1) {
-    const source = document.getElementById(`trigger-rig-${rigId}`);
-    const target = document.getElementById(`debug-rig-${rigId}`);
-
-    if (!source || !target) continue;
-
-    target.hidden = source.hidden;
-    target.disabled = source.disabled;
-    target.classList.toggle(
-      'active',
-      source.classList.contains('active')
-    );
-  }
-
-  const triggerTarget = document.getElementById('trigger-target-label');
-  const debugTarget = document.getElementById('debug-target-label');
-
-  if (triggerTarget && debugTarget) {
-    debugTarget.textContent = triggerTarget.textContent;
-  }
-}
-
-
-function syncDebugLog() {
-  const source = document.getElementById('log-container-trigger');
-  const target = document.getElementById('log-container-debug');
-
-  if (source && target) {
-    const followTail = _logNearBottom(target);
-    const previousScrollTop = target.scrollTop;
-
-    target.innerHTML = source.innerHTML;
-
-    if (followTail) {
-      target.scrollTop = target.scrollHeight;
-    } else {
-      target.scrollTop = Math.min(
-        previousScrollTop,
-        Math.max(0, target.scrollHeight - target.clientHeight)
-      );
-    }
-  }
-
-  syncDebugLogTitle();
-}
-
-
-function syncDebugLogTitle() {
-  const sourceTitle = document.getElementById('trigger-log-title');
-  const targetTitle = document.getElementById('debug-log-title');
-
-  if (sourceTitle && targetTitle) {
-    targetTitle.textContent = sourceTitle.textContent.replace(
-      /^Trigger log/,
-      'Debug log'
-    );
-  }
-}
-
-
-function syncDebugCircumstances() {
-  const contacts = document.getElementById('trigger-contacts');
-  const debugContacts = document.getElementById('debug-contacts');
-
-  if (contacts && debugContacts) {
-    // Mirror the structure once, but never duplicate DOM IDs. Live countdown
-    // values are updated independently by updateCountdowns().
-    const mirror = contacts.cloneNode(true);
-    mirror.querySelectorAll('[id]').forEach(node => {
-      node.id = `debug-${node.id}`;
-    });
-    debugContacts.replaceChildren(...Array.from(mirror.childNodes));
-  }
-
-  const mappings = [
-    ['trig-eclipse-type2', 'debug-eclipse-type'],
-    ['trig-eclipse-type-gps', 'debug-eclipse-type-gps']
-  ];
-
-  mappings.forEach(([sourceId, targetId]) => {
-    const source = document.getElementById(sourceId);
-    const target = document.getElementById(targetId);
-
-    if (!source || !target) return;
-
-    target.textContent = source.textContent;
-    target.style.color = source.style.color;
-  });
-}
-
-
-function syncDebugActionState() {
-  const mappings = [
-    ['btn-start', 'btn-debug-start'],
-    ['btn-totality-only', 'btn-debug-totality-only'],
-    ['btn-stop', 'btn-debug-stop']
-  ];
-
-  mappings.forEach(([sourceId, targetId]) => {
-    const source = document.getElementById(sourceId);
-    const target = document.getElementById(targetId);
-
-    if (!source || !target) return;
-
-    target.disabled = source.disabled;
-  });
-}
-
-
-function syncDebugUiFromTrigger() {
-  copySelectState(
-    'trigger-circumstances-select',
-    'debug-circumstances-select'
-  );
-  copySelectState(
-    'trigger-photo-select',
-    'debug-photo-select'
-  );
-  copySelectState(
-    'trigger-exposure-opt-select',
-    'debug-exposure-opt-select'
-  );
-
-  syncDebugCircumstances();
-  syncDebugRigSelection();
-  syncDebugLog();
-  syncDebugActionState();
-  updateTriggerStartButtonMode();
-}
-
-
-async function setDebugTriggerInput(kind, value) {
-  const mapping = {
-    circumstances: 'trigger-circumstances-select',
-    photo: 'trigger-photo-select',
-    exposure_opt: 'trigger-exposure-opt-select'
-  };
-
-  const sourceId = mapping[kind];
-  const source = sourceId
-    ? document.getElementById(sourceId)
-    : null;
-
-  if (!source) return;
-
-  source.value = value;
-
-  if (kind === 'circumstances') {
-    await loadTriggerCircumstances(value);
-  } else if (kind === 'photo') {
-    await refreshTriggerCircumstancesForPhoto();
-  }
-
-  syncDebugUiFromTrigger();
-}
-
-
-function syncTriggerInputsFromDebug() {
-  const mappings = [
-    ['debug-circumstances-select', 'trigger-circumstances-select'],
-    ['debug-photo-select', 'trigger-photo-select'],
-    ['debug-exposure-opt-select', 'trigger-exposure-opt-select']
-  ];
-
-  mappings.forEach(([debugId, triggerId]) => {
-    const debugControl = document.getElementById(debugId);
-    const triggerControl = document.getElementById(triggerId);
-
-    if (debugControl && triggerControl) {
-      triggerControl.value = debugControl.value;
-    }
-  });
-}
-
-
-function selectDebugTriggerRig(rigId) {
-  selectTriggerRig(rigId);
-  syncDebugUiFromTrigger();
-}
-
-
-async function startDebugFromDebugTab() {
-  syncTriggerInputsFromDebug();
-  await startDebug();
-  syncDebugUiFromTrigger();
-}
-
-
-async function startTriggerFromDebugTab() {
-  syncTriggerInputsFromDebug();
-  await startTrigger();
-  syncDebugUiFromTrigger();
-}
-
-
-async function startTotalityOnlyFromDebugTab() {
-  syncTriggerInputsFromDebug();
-  await startTotalityOnly();
-  syncDebugUiFromTrigger();
-}
-
-
-async function stopTriggerFromDebugTab() {
-  await stopTrigger();
-  syncDebugUiFromTrigger();
-}
-
-
-async function cleanDebugGeneratedFiles() {
-  if (typeof anyActiveTriggerRunning === 'function' && anyActiveTriggerRunning()) {
-    flash('Stop the active Trigger/Debug run before CLEAN.', 'red');
-    return;
-  }
-
-  if (!confirm(
-    'Delete all generated DEBUG circumstances files?\n\n'
-    + 'Reference eclipse circumstances files are not affected.'
-  )) {
-    return;
-  }
-
-  try {
-    const response = await fetch('/api/trigger/debug/clean', {
-      method: 'POST'
-    });
-
-    const payload = await response.json();
-
-    if (!response.ok) {
-      throw new Error(
-        payload.error || `HTTP error ${response.status}`
-      );
-    }
-
-    flash(
-      `${payload.deleted || 0} generated DEBUG file(s) deleted`,
-      'yellow'
-    );
-
-    await loadTriggerConfigList();
-
-  } catch (error) {
-    flash(`DEBUG CLEAN: ${error.message}`, 'red');
-  }
-}
-
-
-function _observeDebugMirror(id, callback, options = {}) {
-  const node = document.getElementById(id);
-  if (!node) return;
-
-  const observer = new MutationObserver(callback);
-  observer.observe(node, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-    attributes: true,
-    ...options
-  });
-}
-
-
-function installDebugUiMirror() {
-  _observeDebugMirror(
-    'trigger-contacts',
-    syncDebugCircumstances,
-    {subtree: false, characterData: false, attributes: false}
-  );
-  _observeDebugMirror('trig-eclipse-type2', syncDebugCircumstances);
-  _observeDebugMirror('trig-eclipse-type-gps', syncDebugCircumstances);
-
-  _observeDebugMirror('trigger-target-label', syncDebugRigSelection);
-  _observeDebugMirror('trigger-log-title', syncDebugLogTitle);
-
-  _observeDebugMirror(
-    'log-container-trigger',
-    syncDebugLog,
-    {attributes: false}
-  );
-
-  _observeDebugMirror('btn-start', syncDebugActionState);
-  _observeDebugMirror('btn-totality-only', syncDebugActionState);
-  _observeDebugMirror('btn-stop', syncDebugActionState);
-
-  syncDebugUiFromTrigger();
-  setInterval(updateTriggerStartButtonMode, 30000);
-}
-
-
-if (document.readyState === 'loading') {
-  document.addEventListener(
-    'DOMContentLoaded',
-    installDebugUiMirror,
-    {once: true}
-  );
-} else {
-  installDebugUiMirror();
-}
 
 // ════════════════════════════════════════════════════════════════
 // CAMERA RE-CHARACTERIZATION / SYSTEM MAINTENANCE

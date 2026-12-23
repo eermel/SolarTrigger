@@ -15,25 +15,22 @@ def _slice(source, start_marker, end_marker):
     return source[start:end]
 
 
-def test_start_and_dryrun_are_one_cosmetic_button():
-    assert 'id="btn-start"' in HTML
-    assert 'id="btn-dryrun"' not in HTML
-    assert "startDryRun" not in UI
+def test_modes_share_individual_start_button():
+    assert 'value="dry-run"' in HTML
+    assert 'value="d-day"' in HTML
+    assert 'value="debug"' in HTML
+    assert "startOperatorRig(rigId)" in UI
     assert "/api/trigger/dryrun" not in UI
     assert "/api/trigger/dryrun" not in APP
-    assert "const label = isRealDate ? '▶ START' : '🧪 DRY-RUN';" in UI
+    operator = (ROOT / "backend/trigger_operator.py").read_text()
+    assert "self.trigger.start(rig_id=rig_id, selected=selected)" in operator
 
 
-def test_button_mode_uses_pi_authoritative_utc_clock():
-    block = _slice(
-        UI,
-        "function currentUtcDateIso()",
-        "function selectedEclipseDateIso()",
-    )
+def test_timeline_uses_pi_authoritative_utc_clock():
+    block = _slice(UI, "function renderOperatorTimeline()", "function requestConfigFilename(")
     assert "_clockAnchorUtcMs" in block
     assert "_clockAnchorPerfMs" in block
     assert "_nowAdjustedUtcMs()" in block
-    assert "new Date().toISOString()" not in block
 
 
 def test_normal_start_only_prepares_date_then_calls_shared_engine_handoff():

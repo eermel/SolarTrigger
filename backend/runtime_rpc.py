@@ -472,6 +472,11 @@ class RemoteTriggerService:
         self.sync_state(best_effort=True)
         return result
 
+    def operator_command(self, action, payload=None):
+        if action == "status":
+            return self._client.call("trigger.operator.status", timeout=5.0)
+        return self._trigger_call("trigger.operator." + action, payload or {})
+
     def start(self, rig_id=1, simulate=False, speed=60.0, dry_run=False, selected=None):
         return self._trigger_call(
             "trigger.start",

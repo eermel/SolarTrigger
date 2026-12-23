@@ -44,6 +44,7 @@ from backend.runtime_rpc import (
 )
 from backend.state_store import StateStore
 from backend.trigger_service import TriggerService, TriggerValidationError
+from backend.trigger_operator import TriggerOperator
 from backend.trigger_run_journal import (
     TriggerRunJournal,
     TriggerRunJournalInvalid,
@@ -260,6 +261,7 @@ class RuntimeController:
             run_journal=self.run_journal,
             failure_alert_fn=self._trigger_failure_alert,
         )
+        self.trigger_operator = TriggerOperator(self.trigger, self._runtime_log)
         self._shutdown_lock = threading.Lock()
         self._shutdown = False
         # Sessions created through portal RPC are diagnostic/validation leases.
@@ -547,6 +549,12 @@ class RuntimeController:
             )
             rig_state["inputs"] = active_inputs.get(key, {})
             active = self.trigger.is_active_or_starting(rig_id)
+            operator = getattr(self, "trigger_operator", None)
+            if operator is not None:
+                reservation = operator.reservation_phase(rig_id)
+                if reservation:
+                    active = True
+                    rig_state.update(running=True, phase=reservation)
             if active:
                 any_active = True
                 # The private starting window precedes state publication.
@@ -626,27 +634,60 @@ class RuntimeController:
                 ),
             }
 
+        operator = getattr(self, "trigger_operator", None)
+        if operation.startswith("trigger.operator."):
+            if operator is None:
+                raise RuntimeError("Trigger operator unavailable")
+            action = operation.rsplit(".", 1)[1]
+            if action == "status":
+                self._refresh_persisted_state()
+                return {**operator.snapshot(), "trigger": self._trigger_snapshot(),
+                        "gps": self.state.snapshot("gps")}
+            if action == "apply":
+                return operator.apply(payload)
+            if action == "reserve":
+                self._refresh_persisted_state()
+                return operator.reserve(payload)
+            if action == "reserve_override":
+                return operator.reserve_override(payload)
+            if action == "check":
+                return operator.check(payload)
+            if action == "commit":
+                self._refresh_persisted_state()
+                return operator.commit(payload)
+            if action == "release":
+                return operator.release(payload)
+            if action == "clean":
+                return operator.clean()
+            if action == "stop_all":
+                return operator.stop_all()
+            raise ValueError("Invalid Trigger operator action")
+
         if operation == "trigger.is_active_or_starting":
-            return self.trigger.is_active_or_starting(payload.get("rig_id"))
+            return (operator or self.trigger).is_active_or_starting(payload.get("rig_id"))
 
         if operation == "trigger.any_active_or_starting":
-            return self.trigger.any_active_or_starting()
+            return (operator or self.trigger).any_active_or_starting()
 
         if operation == "trigger.start":
             self._refresh_persisted_state()
-            return self.trigger.start(
-                rig_id=payload.get("rig_id", 1),
-                simulate=payload.get("simulate", False),
-                speed=payload.get("speed", 60.0),
-                dry_run=payload.get("dry_run", False),
-                selected=payload.get("selected"),
-            )
+            rig_id = payload.get("rig_id", 1)
+            def run():
+                return self.trigger.start(
+                    rig_id=rig_id,
+                    simulate=payload.get("simulate", False),
+                    speed=payload.get("speed", 60.0),
+                    dry_run=payload.get("dry_run", False),
+                    selected=payload.get("selected"),
+                )
+            return operator.legacy_start(rig_id, run) if operator else run()
 
         if operation == "trigger.totality_only":
             self._refresh_persisted_state()
-            return self.trigger.start_totality_only(
-                rig_id=payload.get("rig_id", 1)
-            )
+            rig_id = payload.get("rig_id", 1)
+            def run():
+                return self.trigger.start_totality_only(rig_id=rig_id)
+            return operator.legacy_start(rig_id, run) if operator else run()
 
         if operation == "trigger.override_totality":
             return self.trigger.override_totality(
@@ -657,7 +698,7 @@ class RuntimeController:
             force = payload.get("force", False)
             if not isinstance(force, bool):
                 raise ValueError("force must be boolean")
-            return self.trigger.stop(
+            return (operator or self.trigger).stop(
                 rig_id=payload.get("rig_id", 1),
                 force=force,
             )
@@ -676,7 +717,7 @@ class RuntimeController:
                         raise RuntimeError('System maintenance active')
                     job.start(payload['locator'], replace_existing=payload['replace_existing'],
                               validate_reference=payload.get('validate_reference', False))
-                self.trigger.run_camera_diagnostic(start)
+                (operator or self.trigger).run_camera_diagnostic(start)
                 return {'status': 'started'}
             if action == 'answer' and set(payload) == {'question_id', 'answer'}:
                 job.respond(payload['question_id'], payload['answer'])
@@ -696,7 +737,7 @@ class RuntimeController:
             from backend.runtime_interlock import TriggerActiveError
             try:
                 return operate(operation.split(".", 1)[1], payload,
-                               trigger_busy=lambda: (self.trigger.any_active_or_starting() or self.camera_runtime.sony_characterization_running()),
+                               trigger_busy=lambda: ((operator or self.trigger).any_active_or_starting() or self.camera_runtime.sony_characterization_running()),
                                config_loader=load_rig_configuration, runtime=self.camera_runtime)
             except (SonyRegistryError, SonyBridgeError, TriggerActiveError):
                 raise
@@ -713,8 +754,8 @@ class RuntimeController:
             return refresh_sony_optics(
                 self.camera_runtime, payload["rig_id"], payload["mac_address"],
                 load_config=load_rig_configuration, save_config=_persist_rig_config,
-                trigger_busy=self.trigger.any_active_or_starting,
-                commit_guard=self.trigger.run_camera_diagnostic,
+                trigger_busy=(operator or self.trigger).any_active_or_starting,
+                commit_guard=(operator or self.trigger).run_camera_diagnostic,
             )
 
         if operation == "camera.sony_optics_refresh_all":
@@ -724,8 +765,8 @@ class RuntimeController:
                 raise ValueError("Invalid optics refresh request")
             return refresh_auto_sony_optics(
                 self.camera_runtime, load_config=load_rig_configuration,
-                save_config=_persist_rig_config, trigger_busy=self.trigger.any_active_or_starting,
-                commit_guard=self.trigger.run_camera_diagnostic,
+                save_config=_persist_rig_config, trigger_busy=(operator or self.trigger).any_active_or_starting,
+                commit_guard=(operator or self.trigger).run_camera_diagnostic,
             )
 
         if operation == "camera.usb_optics_refresh":
@@ -735,8 +776,8 @@ class RuntimeController:
                 raise ValueError("Invalid optics request")
             return refresh_usb_optics(
                 self.camera_runtime, payload["rig_id"], select_auto=payload.get("select_auto", True), load_config=load_rig_configuration,
-                save_config=_persist_rig_config, trigger_busy=self.trigger.any_active_or_starting,
-                commit_guard=self.trigger.run_camera_diagnostic,
+                save_config=_persist_rig_config, trigger_busy=(operator or self.trigger).any_active_or_starting,
+                commit_guard=(operator or self.trigger).run_camera_diagnostic,
             )
 
         if operation == "camera.reconcile":
@@ -763,18 +804,18 @@ class RuntimeController:
         if operation == "camera.usb_maintenance":
             if set(payload) != {"rig_id", "binding"}:
                 raise ValueError("Invalid USB maintenance request")
-            return self.trigger.run_camera_diagnostic(lambda: self.camera_runtime.usb_maintenance(
+            return (operator or self.trigger).run_camera_diagnostic(lambda: self.camera_runtime.usb_maintenance(
                 payload["rig_id"], payload["binding"], config_loader=load_rig_configuration,
-                trigger_busy=self.trigger.any_active_or_starting,
+                trigger_busy=(operator or self.trigger).any_active_or_starting,
             ))
 
         if operation == "camera.sony_maintenance":
             if set(payload) != {"rig_id", "mac_address", "action"} or payload["action"] not in ("apply", "sync"):
                 raise ValueError("Invalid Sony maintenance request")
-            return self.trigger.run_camera_diagnostic(lambda: self.camera_runtime.sony_maintenance(
+            return (operator or self.trigger).run_camera_diagnostic(lambda: self.camera_runtime.sony_maintenance(
                 payload["rig_id"], payload["mac_address"], payload["action"],
                 gps=lambda: self.state.snapshot("gps") or {}, config_loader=load_rig_configuration,
-                trigger_busy=self.trigger.any_active_or_starting,
+                trigger_busy=(operator or self.trigger).any_active_or_starting,
             ))
 
         if operation == "camera.sony_test_photo":
@@ -782,9 +823,9 @@ class RuntimeController:
                 raise ValueError("Invalid Sony diagnostic request")
             if not isinstance(payload["speed"], str):
                 raise ValueError("Invalid exposure speed")
-            return self.trigger.run_camera_diagnostic(lambda: self.camera_runtime.sony_test_photo(
+            return (operator or self.trigger).run_camera_diagnostic(lambda: self.camera_runtime.sony_test_photo(
                 payload["rig_id"], payload["mac_address"], payload["speed"],
-                trigger_busy=self.trigger.any_active_or_starting,
+                trigger_busy=(operator or self.trigger).any_active_or_starting,
             ))
 
         if operation == "camera.worker_call":

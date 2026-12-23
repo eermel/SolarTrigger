@@ -73,52 +73,18 @@ import flask_app.app as flask_module
 
 
 def test_trigger_ui_is_simplified_and_ordered(monkeypatch):
-    monkeypatch.setattr(
-        flask_module,
-        "send_from_directory",
-        lambda directory, filename: (Path(directory) / filename).read_text(
-            encoding="utf-8"
-        ),
-    )
+    monkeypatch.setattr(flask_module, "send_from_directory",
+        lambda directory, filename: (Path(directory) / filename).read_text(encoding="utf-8"))
     response = flask_module.app.test_client().get("/")
-
     assert response.status_code == 200
-    if hasattr(response, "get_data"):
-        html = response.get_data(as_text=True)
-    else:
-        html = response.get_json()
-
-    for removed_button_id in (
-        "btn-debug-gen",
-        "btn-debug-realistic",
-        "btn-usb",
-    ):
-        assert removed_button_id not in html
-
-    trigger_start = html.index(
-        '<div class="page" id="page-4">'
-    )
-    trigger_end = html.index(
-        '</div><!-- /page-4 TRIGGER -->',
-        trigger_start,
-    )
-    trigger_panel = html[trigger_start:trigger_end]
-
-    assert 'id="btn-dryrun"' not in trigger_panel
-    assert 'id="btn-debug"' in trigger_panel
-    assert 'id="btn-debug-clean"' in trigger_panel
-    assert 'id="btn-start"' in trigger_panel
-    assert 'id="btn-stop"' in trigger_panel
-    assert 'id="btn-stop"' in html
-    assert 'id="btn-totality-only"' in html
-
-    for removed_handler in (
-        "generateDebug(",
-        "generateDebugRealistic(",
-        "toggleUsb(",
-        "clearDebugFiles(",
-    ):
-        assert removed_handler not in html
+    html = response.get_data(as_text=True)
+    panel = html.split('<div class="page" id="page-4">', 1)[1].split('</div><!-- /page-4 TRIGGER -->', 1)[0]
+    ids = ("trigger-mode-select", "trigger-apply", "btn-debug-clean", "trigger-contacts",
+           "trigger-rig-overview", "trigger-stop-all", "trigger-log-title")
+    positions = [panel.index(f'id="{identifier}"') for identifier in ids]
+    assert positions == sorted(positions)
+    for old in ("btn-debug", "btn-start", "btn-stop", "btn-totality-only", "btn-dryrun"):
+        assert f'id="{old}"' not in panel
 
 def test_trigger_log_clear_uses_standard_single_panel_button():
     html = (
@@ -159,18 +125,8 @@ def test_trigger_rig_selector_is_immediately_before_log_section():
 
 
 def test_trigger_active_configuration_has_no_redundant_eclipse_metadata():
-    html = (
-        Path(__file__).resolve().parents[1]
-        / "flask_app"
-        / "templates"
-        / "index.html"
-    ).read_text(encoding="utf-8")
-
-    active_start = html.index("Active configuration")
-    active_end = html.index("Eclipse circumstances", active_start)
-    active = html[active_start:active_end]
-
-    assert "trig-eclipse-label" not in active
+    html = (Path(__file__).resolve().parents[1] / "flask_app/templates/index.html").read_text()
+    active = html.split('class="card trigger-config-card"', 1)[1].split('class="card trigger-timeline-card"', 1)[0]
     assert "trig-eclipse-type2" not in active
     assert "trig-eclipse-type-gps" not in active
 
@@ -271,17 +227,9 @@ def test_workflow_tabs_have_visual_arrows_only():
 
 
 def test_trigger_stop_is_graceful_then_explicit_force_stop():
-    js = (
-        Path(__file__).resolve().parents[1]
-        / "flask_app"
-        / "static"
-        / "js"
-        / "solartrigger.js"
-    ).read_text(encoding="utf-8")
-
-    assert "const force = rigState.phase === 'stopping';" in js
-    assert "JSON.stringify({rig_id: rigId, force})" in js
+    js = (Path(__file__).resolve().parents[1] / "flask_app/static/js/solartrigger.js").read_text()
+    assert "?.phase === 'stopping' && !operatorStatus?.reservations" in js
+    assert "operatorPost('/api/trigger/stop', {rig_id: rigId, force})" in js
     assert "■ FORCE STOP" in js
-    assert "SIGKILL immediately" in js
-    assert "Any atomic PHOTO already in progress is allowed to finish safely." in js
-    assert "Stop / force-stop the trigger?" not in js
+    assert "SIGKILL can interrupt the current atomic PHOTO" in js
+    assert "Allow the current atomic PHOTO to finish" in js
