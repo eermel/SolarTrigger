@@ -339,6 +339,19 @@ model file exists. Multiple distinct legacy candidates require an explicit
 new characterization. A new full characterization atomically publishes
 the model reference and invalidates earlier checks by reference digest.
 
+The fresh-install and update ZIPs ship the measured A7 V (SDK model
+`ILCE-7M5`, Wi-Fi) reference from 2026-12-20, including its 70 cells, 210
+confirmed capture operations (426 RAW frames), original evidence and exact
+reference digest `b1130e81d956634b4a7f282de467edafcadfa884d860124155b1f052e51b64a5`.
+It is stored in the immutable release under
+`configs/sony_wifi_references/models/`, not in a physical-camera registry.
+Resolution prefers the locally characterized model, then a unique valid
+legacy per-MAC reference, then the shipped model reference. The shipped
+reference is never written by characterization or deleted by eclipse-data
+cleanup. It does not import any camera registration, credential, per-camera
+reference PASS or operational validation. An explicit local re-characterization
+remains authoritative and does not change the shipped reference.
+
 System > Camera offers **Validate reference** for a connected camera whose
 model already has a reference. **Re-characterize reference** explicitly
 repeats the complete measurement campaign. The runtime, not the browser,

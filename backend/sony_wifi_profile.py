@@ -16,10 +16,11 @@ import time
 from backend.camera_timing_contract import (SAFETY_POLICY, budget_ms, derive_bracket_components,
     validate_timing_contract_v3, single_photo_duration_ms, bracket_photo_duration_ms)
 from backend.sony_exposure_planner import SONY_SPEEDS
-from backend.runtime_paths import CAMERA_PROFILE_DIR
+from backend.runtime_paths import CAMERA_PROFILE_DIR, CONFIGS_DIR
 from backend.sony_sdk_client import normalize_mac, SonyBridgeError
 
 DIRECTORY = CAMERA_PROFILE_DIR / 'sony_wifi'
+SHIPPED_REFERENCE_DIRECTORY = CONFIGS_DIR / 'sony_wifi_references'
 BRACKET_DRIVE = {3: 0x4030a, 5: 0x4030b, 7: 0x4031c, 9: 0x4030c}
 MAX_PHOTOS = 500
 
@@ -347,7 +348,11 @@ def _read_reference(path, model):
 
 
 def load_candidate(mac, model, directory=DIRECTORY):
-    """Resolve the model reference, retaining the original measured MAC."""
+    """Resolve local model/legacy measurements first, then the shipped model law.
+
+    The shipped reference is immutable release data, not a local registration
+    or admission. Temporary qualification stores must remain self-contained.
+    """
     normalize_mac(mac)
     try:
         return _read_reference(reference_path(model, directory), model)
@@ -367,6 +372,14 @@ def load_candidate(mac, model, directory=DIRECTORY):
         return matches[0]
     if matches:
         raise ValueError('Multiple legacy references; explicitly characterize the model')
+    # Only the normal persistent profile store can fall back to product data.
+    # An explicit local characterization has precedence; do not mask it (or
+    # change old reference/validation digests) when installing a release.
+    if Path(directory).resolve() == DIRECTORY.resolve():
+        try:
+            return _read_reference(reference_path(model, SHIPPED_REFERENCE_DIRECTORY), model)
+        except FileNotFoundError:
+            pass
     raise FileNotFoundError('No Sony Wi-Fi model reference')
 
 

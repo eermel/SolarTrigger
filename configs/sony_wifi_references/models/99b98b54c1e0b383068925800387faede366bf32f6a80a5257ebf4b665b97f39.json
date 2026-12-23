@@ -1,0 +1,4673 @@
+{
+  "schema_version": 2,
+  "config_type": "sony_wifi_profile",
+  "transport": "wifi",
+  "backend": "sony_sdk",
+  "mac_address": "0C:80:2F:6E:FC:CF",
+  "model": "ILCE-7M5",
+  "created_at_utc": "2026-12-20T19:08:33.842194+00:00",
+  "evidence_scope": "SDK_CALLBACK_AND_CARD_IDLE",
+  "qualification": "CANDIDATE",
+  "timing_contract": {
+    "version": 3,
+    "safety_policy": {
+      "basis": "maximum_observed",
+      "relative_margin_percent": 10,
+      "fixed_margin_ms": 50,
+      "rounding_ms": 50,
+      "order": [
+        "maximum_observed",
+        "multiply_by_1.10",
+        "add_50_ms",
+        "round_up_to_50_ms"
+      ],
+      "formula": "ceil50(max_observed_ms * 1.10 + 50)",
+      "version": 3
+    },
+    "set_overhead_ms": 1000,
+    "prepare_lead_ms": 1000,
+    "single_overhead_ms": 3950,
+    "supported_bracket_frames": [
+      3,
+      5,
+      7,
+      9
+    ],
+    "bracket_overhead_ms": 1750,
+    "bracket_inter_image_ms": 200
+  },
+  "cells": [
+    {
+      "shutter": 65539,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 1900
+    },
+    {
+      "shutter": 65540,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 1850
+    },
+    {
+      "shutter": 65541,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 400,
+      "photo_budget_ms": 1950
+    },
+    {
+      "shutter": 65542,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 500,
+      "photo_budget_ms": 1750
+    },
+    {
+      "shutter": 65544,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 400,
+      "photo_budget_ms": 1700
+    },
+    {
+      "shutter": 65546,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 1700
+    },
+    {
+      "shutter": 65549,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 1600
+    },
+    {
+      "shutter": 65551,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 1550
+    },
+    {
+      "shutter": 65556,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 500,
+      "photo_budget_ms": 1600
+    },
+    {
+      "shutter": 65561,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 450,
+      "photo_budget_ms": 1800
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 1600
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 450,
+      "photo_budget_ms": 1850,
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 2200,
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 400,
+      "photo_budget_ms": 2700,
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.004,
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125,
+        0.25
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 400,
+      "photo_budget_ms": 3300,
+      "frames": 9,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.002,
+        0.004,
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125,
+        0.25,
+        0.5
+      ]
+    },
+    {
+      "shutter": 65576,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 500,
+      "photo_budget_ms": 1600
+    },
+    {
+      "shutter": 65586,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 500,
+      "photo_budget_ms": 1650
+    },
+    {
+      "shutter": 65596,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 1000,
+      "photo_budget_ms": 1550
+    },
+    {
+      "shutter": 65616,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 450,
+      "photo_budget_ms": 1550
+    },
+    {
+      "shutter": 65636,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 500,
+      "photo_budget_ms": 1550
+    },
+    {
+      "shutter": 65661,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 1650
+    },
+    {
+      "shutter": 65696,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 700,
+      "photo_budget_ms": 1550
+    },
+    {
+      "shutter": 65736,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 700,
+      "photo_budget_ms": 1550
+    },
+    {
+      "shutter": 65786,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 400,
+      "photo_budget_ms": 1600
+    },
+    {
+      "shutter": 65856,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 400,
+      "photo_budget_ms": 1500
+    },
+    {
+      "shutter": 65936,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 500,
+      "photo_budget_ms": 1500
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 1600
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 2000,
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.001,
+        0.002,
+        0.004
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 500,
+      "photo_budget_ms": 2050,
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 750,
+      "photo_budget_ms": 2250,
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.00025,
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008,
+        0.016666666666666666
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 2500,
+      "frames": 9,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333
+      ]
+    },
+    {
+      "shutter": 66176,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 400,
+      "photo_budget_ms": 1600
+    },
+    {
+      "shutter": 66336,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 1550
+    },
+    {
+      "shutter": 66536,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 1500
+    },
+    {
+      "shutter": 66536,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 700,
+      "photo_budget_ms": 2200,
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008
+      ]
+    },
+    {
+      "shutter": 66786,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 1500
+    },
+    {
+      "shutter": 67136,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 800,
+      "photo_budget_ms": 1600
+    },
+    {
+      "shutter": 67536,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 1550
+    },
+    {
+      "shutter": 67536,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 650,
+      "photo_budget_ms": 1950,
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005,
+        0.001,
+        0.002
+      ]
+    },
+    {
+      "shutter": 68036,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 400,
+      "photo_budget_ms": 1600
+    },
+    {
+      "shutter": 68736,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 400,
+      "photo_budget_ms": 1550
+    },
+    {
+      "shutter": 69536,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 1550
+    },
+    {
+      "shutter": 69536,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 800,
+      "photo_budget_ms": 1800,
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005
+      ]
+    },
+    {
+      "shutter": 70536,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 800,
+      "photo_budget_ms": 1500
+    },
+    {
+      "shutter": 71936,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 1950
+    },
+    {
+      "shutter": 73536,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 1000,
+      "photo_budget_ms": 1650
+    },
+    {
+      "shutter": 262154,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 500,
+      "photo_budget_ms": 2100
+    },
+    {
+      "shutter": 327690,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 650,
+      "photo_budget_ms": 2150
+    },
+    {
+      "shutter": 327690,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 450,
+      "photo_budget_ms": 19600,
+      "frames": 9,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125,
+        0.25,
+        0.5,
+        1.0,
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 393226,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 500,
+      "photo_budget_ms": 2250
+    },
+    {
+      "shutter": 524298,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 2500
+    },
+    {
+      "shutter": 655370,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 500,
+      "photo_budget_ms": 2700
+    },
+    {
+      "shutter": 655370,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 19350,
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.125,
+        0.25,
+        0.5,
+        1.0,
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 851978,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 3200
+    },
+    {
+      "shutter": 1048586,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 500,
+      "photo_budget_ms": 3400
+    },
+    {
+      "shutter": 1310730,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 3750
+    },
+    {
+      "shutter": 1310730,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 500,
+      "photo_budget_ms": 18800,
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.5,
+        1.0,
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 1638410,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 4450
+    },
+    {
+      "shutter": 2097162,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 800,
+      "photo_budget_ms": 5100
+    },
+    {
+      "shutter": 2621450,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 6000
+    },
+    {
+      "shutter": 2621450,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 17050,
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 3276810,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 7100
+    },
+    {
+      "shutter": 3932170,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 8600
+    },
+    {
+      "shutter": 5242890,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 550,
+      "photo_budget_ms": 10500
+    },
+    {
+      "shutter": 6553610,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 13050
+    },
+    {
+      "shutter": 8519690,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 15650
+    },
+    {
+      "shutter": 9830410,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 19300
+    },
+    {
+      "shutter": 13107210,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 750,
+      "photo_budget_ms": 23850
+    },
+    {
+      "shutter": 16384010,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 650,
+      "photo_budget_ms": 29700
+    },
+    {
+      "shutter": 19660810,
+      "iso": 100,
+      "aperture": 0,
+      "samples": 3,
+      "prepare_budget_ms": 600,
+      "photo_budget_ms": 36950
+    }
+  ],
+  "observations": [
+    {
+      "shutter": 73536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 263.772935,
+      "photo_ms": 1413.171101,
+      "first_ms": 257.867079,
+      "last_ms": 257.867079,
+      "ready_ms": 1351.92408,
+      "command_ms": 0.02651,
+      "events_ms": [
+        257.867079
+      ]
+    },
+    {
+      "shutter": 71936,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 392.237518,
+      "photo_ms": 1690.754952,
+      "first_ms": 615.492905,
+      "last_ms": 615.492905,
+      "ready_ms": 1651.084588,
+      "command_ms": 0.02375,
+      "events_ms": [
+        615.492905
+      ]
+    },
+    {
+      "shutter": 70536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 661.92412,
+      "photo_ms": 1276.453852,
+      "first_ms": 255.028397,
+      "last_ms": 255.028397,
+      "ready_ms": 1233.791681,
+      "command_ms": 0.018906,
+      "events_ms": [
+        255.028397
+      ]
+    },
+    {
+      "shutter": 69536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 310.551959,
+      "photo_ms": 1320.517006,
+      "first_ms": 265.569904,
+      "last_ms": 265.569904,
+      "ready_ms": 1253.840899,
+      "command_ms": 0.073333,
+      "events_ms": [
+        265.569904
+      ]
+    },
+    {
+      "shutter": 68736,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 236.98219,
+      "photo_ms": 1309.854249,
+      "first_ms": 240.229517,
+      "last_ms": 240.229517,
+      "ready_ms": 1243.154444,
+      "command_ms": 0.029219,
+      "events_ms": [
+        240.229517
+      ]
+    },
+    {
+      "shutter": 68036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 279.404049,
+      "photo_ms": 1302.412414,
+      "first_ms": 268.647856,
+      "last_ms": 268.647856,
+      "ready_ms": 1262.329239,
+      "command_ms": 0.02302,
+      "events_ms": [
+        268.647856
+      ]
+    },
+    {
+      "shutter": 67536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 263.750851,
+      "photo_ms": 1330.55362,
+      "first_ms": 257.659372,
+      "last_ms": 257.659372,
+      "ready_ms": 1264.072355,
+      "command_ms": 0.036354,
+      "events_ms": [
+        257.659372
+      ]
+    },
+    {
+      "shutter": 67136,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 263.255177,
+      "photo_ms": 1392.48496,
+      "first_ms": 296.259222,
+      "last_ms": 296.259222,
+      "ready_ms": 1325.192867,
+      "command_ms": 0.033125,
+      "events_ms": [
+        296.259222
+      ]
+    },
+    {
+      "shutter": 66786,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 393.90751,
+      "photo_ms": 1313.189284,
+      "first_ms": 242.728358,
+      "last_ms": 242.728358,
+      "ready_ms": 1246.582083,
+      "command_ms": 0.041094,
+      "events_ms": [
+        242.728358
+      ]
+    },
+    {
+      "shutter": 66536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 265.579852,
+      "photo_ms": 1305.307242,
+      "first_ms": 196.637976,
+      "last_ms": 196.637976,
+      "ready_ms": 1241.837525,
+      "command_ms": 0.034167,
+      "events_ms": [
+        196.637976
+      ]
+    },
+    {
+      "shutter": 66336,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 282.659345,
+      "photo_ms": 1312.263768,
+      "first_ms": 249.782851,
+      "last_ms": 249.782851,
+      "ready_ms": 1246.218855,
+      "command_ms": 0.036145,
+      "events_ms": [
+        249.782851
+      ]
+    },
+    {
+      "shutter": 66176,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 288.882073,
+      "photo_ms": 1371.50356,
+      "first_ms": 229.414365,
+      "last_ms": 229.414365,
+      "ready_ms": 1304.094488,
+      "command_ms": 0.035416,
+      "events_ms": [
+        229.414365
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 390.632683,
+      "photo_ms": 1382.767355,
+      "first_ms": 248.330516,
+      "last_ms": 248.330516,
+      "ready_ms": 1313.888604,
+      "command_ms": 0.04099,
+      "events_ms": [
+        248.330516
+      ]
+    },
+    {
+      "shutter": 65936,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 365.297868,
+      "photo_ms": 1317.040462,
+      "first_ms": 233.981477,
+      "last_ms": 233.981477,
+      "ready_ms": 1247.406818,
+      "command_ms": 0.038177,
+      "events_ms": [
+        233.981477
+      ]
+    },
+    {
+      "shutter": 65856,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 294.329649,
+      "photo_ms": 1248.644623,
+      "first_ms": 228.326297,
+      "last_ms": 228.326297,
+      "ready_ms": 1207.358539,
+      "command_ms": 0.024843,
+      "events_ms": [
+        228.326297
+      ]
+    },
+    {
+      "shutter": 65786,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 309.031759,
+      "photo_ms": 1394.720573,
+      "first_ms": 278.282441,
+      "last_ms": 278.282441,
+      "ready_ms": 1327.231606,
+      "command_ms": 0.037812,
+      "events_ms": [
+        278.282441
+      ]
+    },
+    {
+      "shutter": 65736,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 559.982156,
+      "photo_ms": 1322.885066,
+      "first_ms": 253.601321,
+      "last_ms": 253.601321,
+      "ready_ms": 1253.522359,
+      "command_ms": 0.035104,
+      "events_ms": [
+        253.601321
+      ]
+    },
+    {
+      "shutter": 65696,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 281.521018,
+      "photo_ms": 1334.704014,
+      "first_ms": 319.170664,
+      "last_ms": 319.170664,
+      "ready_ms": 1293.520117,
+      "command_ms": 0.024896,
+      "events_ms": [
+        319.170664
+      ]
+    },
+    {
+      "shutter": 65661,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 268.183015,
+      "photo_ms": 1331.297314,
+      "first_ms": 275.075166,
+      "last_ms": 275.075166,
+      "ready_ms": 1265.771096,
+      "command_ms": 0.037083,
+      "events_ms": [
+        275.075166
+      ]
+    },
+    {
+      "shutter": 65636,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 237.301095,
+      "photo_ms": 1340.575962,
+      "first_ms": 288.947333,
+      "last_ms": 288.947333,
+      "ready_ms": 1275.910991,
+      "command_ms": 0.036667,
+      "events_ms": [
+        288.947333
+      ]
+    },
+    {
+      "shutter": 65616,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 291.739454,
+      "photo_ms": 1359.35878,
+      "first_ms": 243.24075,
+      "last_ms": 243.24075,
+      "ready_ms": 1291.692782,
+      "command_ms": 0.037812,
+      "events_ms": [
+        243.24075
+      ]
+    },
+    {
+      "shutter": 65596,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 831.026822,
+      "photo_ms": 1268.127282,
+      "first_ms": 187.759376,
+      "last_ms": 187.759376,
+      "ready_ms": 1202.593304,
+      "command_ms": 0.037343,
+      "events_ms": [
+        187.759376
+      ]
+    },
+    {
+      "shutter": 65586,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 358.228374,
+      "photo_ms": 1278.358374,
+      "first_ms": 224.779858,
+      "last_ms": 224.779858,
+      "ready_ms": 1237.225517,
+      "command_ms": 0.019739,
+      "events_ms": [
+        224.779858
+      ]
+    },
+    {
+      "shutter": 65576,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 214.070279,
+      "photo_ms": 1402.284961,
+      "first_ms": 328.985924,
+      "last_ms": 328.985924,
+      "ready_ms": 1335.31172,
+      "command_ms": 0.04026,
+      "events_ms": [
+        328.985924
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 413.572249,
+      "photo_ms": 1390.849761,
+      "first_ms": 297.202862,
+      "last_ms": 297.202862,
+      "ready_ms": 1324.953649,
+      "command_ms": 0.02401,
+      "events_ms": [
+        297.202862
+      ]
+    },
+    {
+      "shutter": 65561,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 331.276589,
+      "photo_ms": 1265.840835,
+      "first_ms": 231.564354,
+      "last_ms": 231.564354,
+      "ready_ms": 1221.911744,
+      "command_ms": 0.027813,
+      "events_ms": [
+        231.564354
+      ]
+    },
+    {
+      "shutter": 65556,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 364.502976,
+      "photo_ms": 1408.796489,
+      "first_ms": 309.220351,
+      "last_ms": 309.220351,
+      "ready_ms": 1340.347943,
+      "command_ms": 0.040885,
+      "events_ms": [
+        309.220351
+      ]
+    },
+    {
+      "shutter": 65551,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 340.102064,
+      "photo_ms": 1354.735471,
+      "first_ms": 294.73173,
+      "last_ms": 294.73173,
+      "ready_ms": 1288.243218,
+      "command_ms": 0.050677,
+      "events_ms": [
+        294.73173
+      ]
+    },
+    {
+      "shutter": 65549,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 236.489432,
+      "photo_ms": 1383.219748,
+      "first_ms": 345.848387,
+      "last_ms": 345.848387,
+      "ready_ms": 1321.581115,
+      "command_ms": 0.033593,
+      "events_ms": [
+        345.848387
+      ]
+    },
+    {
+      "shutter": 65546,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 414.513651,
+      "photo_ms": 1466.342175,
+      "first_ms": 381.610908,
+      "last_ms": 381.610908,
+      "ready_ms": 1399.985755,
+      "command_ms": 0.049063,
+      "events_ms": [
+        381.610908
+      ]
+    },
+    {
+      "shutter": 65544,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 316.05094,
+      "photo_ms": 1440.97257,
+      "first_ms": 333.187881,
+      "last_ms": 333.187881,
+      "ready_ms": 1375.583591,
+      "command_ms": 0.032708,
+      "events_ms": [
+        333.187881
+      ]
+    },
+    {
+      "shutter": 65542,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 374.878391,
+      "photo_ms": 1506.030508,
+      "first_ms": 460.24315,
+      "last_ms": 460.24315,
+      "ready_ms": 1440.544968,
+      "command_ms": 0.03901,
+      "events_ms": [
+        460.24315
+      ]
+    },
+    {
+      "shutter": 65541,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 238.039059,
+      "photo_ms": 1545.250822,
+      "first_ms": 447.790298,
+      "last_ms": 447.790298,
+      "ready_ms": 1479.744396,
+      "command_ms": 0.045364,
+      "events_ms": [
+        447.790298
+      ]
+    },
+    {
+      "shutter": 65540,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 459.681798,
+      "photo_ms": 1602.38297,
+      "first_ms": 460.301014,
+      "last_ms": 460.301014,
+      "ready_ms": 1560.696158,
+      "command_ms": 0.025885,
+      "events_ms": [
+        460.301014
+      ]
+    },
+    {
+      "shutter": 65539,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 414.407454,
+      "photo_ms": 1646.059406,
+      "first_ms": 551.709127,
+      "last_ms": 551.709127,
+      "ready_ms": 1579.215696,
+      "command_ms": 0.034375,
+      "events_ms": [
+        551.709127
+      ]
+    },
+    {
+      "shutter": 262154,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 313.226372,
+      "photo_ms": 1846.591788,
+      "first_ms": 774.915139,
+      "last_ms": 774.915139,
+      "ready_ms": 1779.445058,
+      "command_ms": 0.03849,
+      "events_ms": [
+        774.915139
+      ]
+    },
+    {
+      "shutter": 327690,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 537.538941,
+      "photo_ms": 1753.785662,
+      "first_ms": 773.311814,
+      "last_ms": 773.311814,
+      "ready_ms": 1683.992592,
+      "command_ms": 0.047916,
+      "events_ms": [
+        773.311814
+      ]
+    },
+    {
+      "shutter": 393226,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 387.72801,
+      "photo_ms": 1943.664923,
+      "first_ms": 835.685079,
+      "last_ms": 835.685079,
+      "ready_ms": 1894.407317,
+      "command_ms": 0.036927,
+      "events_ms": [
+        835.685079
+      ]
+    },
+    {
+      "shutter": 524298,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 268.648846,
+      "photo_ms": 2205.898855,
+      "first_ms": 1137.037399,
+      "last_ms": 1137.037399,
+      "ready_ms": 2141.246434,
+      "command_ms": 0.039166,
+      "events_ms": [
+        1137.037399
+      ]
+    },
+    {
+      "shutter": 655370,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 340.66305,
+      "photo_ms": 2376.807486,
+      "first_ms": 1270.661018,
+      "last_ms": 1270.661018,
+      "ready_ms": 2307.498788,
+      "command_ms": 0.039062,
+      "events_ms": [
+        1270.661018
+      ]
+    },
+    {
+      "shutter": 851978,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 439.82383,
+      "photo_ms": 2838.697398,
+      "first_ms": 1512.66714,
+      "last_ms": 1512.66714,
+      "ready_ms": 2796.444235,
+      "command_ms": 0.02375,
+      "events_ms": [
+        1512.66714
+      ]
+    },
+    {
+      "shutter": 1048586,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 391.083045,
+      "photo_ms": 2964.985535,
+      "first_ms": 1893.718467,
+      "last_ms": 1893.718467,
+      "ready_ms": 2896.713863,
+      "command_ms": 0.039531,
+      "events_ms": [
+        1893.718467
+      ]
+    },
+    {
+      "shutter": 1310730,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 416.733535,
+      "photo_ms": 3305.754158,
+      "first_ms": 2246.675255,
+      "last_ms": 2246.675255,
+      "ready_ms": 3237.080405,
+      "command_ms": 0.050677,
+      "events_ms": [
+        2246.675255
+      ]
+    },
+    {
+      "shutter": 1638410,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 472.930844,
+      "photo_ms": 3872.30232,
+      "first_ms": 2755.977105,
+      "last_ms": 2755.977105,
+      "ready_ms": 3796.995322,
+      "command_ms": 0.047813,
+      "events_ms": [
+        2755.977105
+      ]
+    },
+    {
+      "shutter": 2097162,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 257.457759,
+      "photo_ms": 4542.344574,
+      "first_ms": 3428.356689,
+      "last_ms": 3428.356689,
+      "ready_ms": 4486.38164,
+      "command_ms": 0.026094,
+      "events_ms": [
+        3428.356689
+      ]
+    },
+    {
+      "shutter": 2621450,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 285.909901,
+      "photo_ms": 5385.472426,
+      "first_ms": 4286.093059,
+      "last_ms": 4286.093059,
+      "ready_ms": 5315.426962,
+      "command_ms": 0.034583,
+      "events_ms": [
+        4286.093059
+      ]
+    },
+    {
+      "shutter": 3276810,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 392.910379,
+      "photo_ms": 6345.201384,
+      "first_ms": 5299.386473,
+      "last_ms": 5299.386473,
+      "ready_ms": 6277.081534,
+      "command_ms": 0.04401,
+      "events_ms": [
+        5299.386473
+      ]
+    },
+    {
+      "shutter": 3932170,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 205.336835,
+      "photo_ms": 7606.798648,
+      "first_ms": 6522.020661,
+      "last_ms": 6522.020661,
+      "ready_ms": 7565.162877,
+      "command_ms": 0.021927,
+      "events_ms": [
+        6522.020661
+      ]
+    },
+    {
+      "shutter": 5242890,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 210.263164,
+      "photo_ms": 9345.864439,
+      "first_ms": 8234.631176,
+      "last_ms": 8234.631176,
+      "ready_ms": 9276.392254,
+      "command_ms": 0.047813,
+      "events_ms": [
+        8234.631176
+      ]
+    },
+    {
+      "shutter": 6553610,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 269.079521,
+      "photo_ms": 11776.477476,
+      "first_ms": 10372.941532,
+      "last_ms": 10372.941532,
+      "ready_ms": 11709.053507,
+      "command_ms": 0.036197,
+      "events_ms": [
+        10372.941532
+      ]
+    },
+    {
+      "shutter": 8519690,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 453.957194,
+      "photo_ms": 14146.946141,
+      "first_ms": 12978.431929,
+      "last_ms": 12978.431929,
+      "ready_ms": 14105.582244,
+      "command_ms": 0.027396,
+      "events_ms": [
+        12978.431929
+      ]
+    },
+    {
+      "shutter": 9830410,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 403.183815,
+      "photo_ms": 17474.144977,
+      "first_ms": 16394.21384,
+      "last_ms": 16394.21384,
+      "ready_ms": 17430.889528,
+      "command_ms": 0.040676,
+      "events_ms": [
+        16394.21384
+      ]
+    },
+    {
+      "shutter": 13107210,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 331.59341,
+      "photo_ms": 21609.761432,
+      "first_ms": 20461.474405,
+      "last_ms": 20461.474405,
+      "ready_ms": 21568.423681,
+      "command_ms": 0.031354,
+      "events_ms": [
+        20461.474405
+      ]
+    },
+    {
+      "shutter": 16384010,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 404.594849,
+      "photo_ms": 26865.307251,
+      "first_ms": 25726.880589,
+      "last_ms": 25726.880589,
+      "ready_ms": 26820.764205,
+      "command_ms": 0.029063,
+      "events_ms": [
+        25726.880589
+      ]
+    },
+    {
+      "shutter": 19660810,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 337.28812,
+      "photo_ms": 33485.669009,
+      "first_ms": 32335.866261,
+      "last_ms": 32335.866261,
+      "ready_ms": 33419.594618,
+      "command_ms": 0.04125,
+      "events_ms": [
+        32335.866261
+      ]
+    },
+    {
+      "shutter": 69536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 624.023954,
+      "photo_ms": 1534.230829,
+      "first_ms": 257.421092,
+      "last_ms": 457.806444,
+      "ready_ms": 1464.732861,
+      "command_ms": 0.041614,
+      "events_ms": [
+        257.421092,
+        357.61994,
+        457.806444
+      ],
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 312.624708,
+      "photo_ms": 1746.478357,
+      "first_ms": 296.495991,
+      "last_ms": 496.816707,
+      "ready_ms": 1681.006514,
+      "command_ms": 0.039375,
+      "events_ms": [
+        296.495991,
+        396.653954,
+        496.816707
+      ],
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.001,
+        0.002,
+        0.004
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 286.482814,
+      "photo_ms": 1579.398195,
+      "first_ms": 294.683344,
+      "last_ms": 495.05755,
+      "ready_ms": 1512.20558,
+      "command_ms": 0.045468,
+      "events_ms": [
+        294.683344,
+        394.860994,
+        495.05755
+      ],
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667
+      ]
+    },
+    {
+      "shutter": 2621450,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 434.431984,
+      "photo_ms": 15416.241698,
+      "first_ms": 4245.821135,
+      "last_ms": 14361.913968,
+      "ready_ms": 15374.895145,
+      "command_ms": 0.022031,
+      "events_ms": [
+        4245.821135,
+        6298.817462,
+        14361.913968
+      ],
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 67536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 479.508152,
+      "photo_ms": 1713.773581,
+      "first_ms": 242.673931,
+      "last_ms": 593.321616,
+      "ready_ms": 1660.004125,
+      "command_ms": 0.0325,
+      "events_ms": [
+        242.673931,
+        342.863143,
+        443.048865,
+        543.22563,
+        593.321616
+      ],
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005,
+        0.001,
+        0.002
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 328.941601,
+      "photo_ms": 1669.878396,
+      "first_ms": 230.504412,
+      "last_ms": 631.248604,
+      "ready_ms": 1605.736182,
+      "command_ms": 0.040573,
+      "events_ms": [
+        230.504412,
+        330.685916,
+        430.873617,
+        531.059756,
+        631.248604
+      ],
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 332.093147,
+      "photo_ms": 1864.724662,
+      "first_ms": 261.070813,
+      "last_ms": 762.096612,
+      "ready_ms": 1795.712003,
+      "command_ms": 0.036562,
+      "events_ms": [
+        261.070813,
+        361.26617,
+        511.57491,
+        561.702719,
+        762.096612
+      ],
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125
+      ]
+    },
+    {
+      "shutter": 1310730,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 311.064665,
+      "photo_ms": 17025.019477,
+      "first_ms": 2225.182972,
+      "last_ms": 15948.424416,
+      "ready_ms": 16959.972528,
+      "command_ms": 0.059062,
+      "events_ms": [
+        2225.182972,
+        3276.850143,
+        7333.844981,
+        7884.754268,
+        15948.424416
+      ],
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.5,
+        1.0,
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 66536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 526.238063,
+      "photo_ms": 1922.411857,
+      "first_ms": 257.953225,
+      "last_ms": 908.977089,
+      "ready_ms": 1880.46463,
+      "command_ms": 0.032291,
+      "events_ms": [
+        257.953225,
+        408.258111,
+        458.337795,
+        608.523411,
+        708.674081,
+        758.757307,
+        908.977089
+      ],
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 611.415895,
+      "photo_ms": 1964.136378,
+      "first_ms": 229.647072,
+      "last_ms": 830.832136,
+      "ready_ms": 1892.993679,
+      "command_ms": 0.055729,
+      "events_ms": [
+        229.647072,
+        379.932322,
+        430.053985,
+        530.256739,
+        630.438243,
+        730.634122,
+        830.832136
+      ],
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.00025,
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008,
+        0.016666666666666666
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 313.441006,
+      "photo_ms": 2278.60592,
+      "first_ms": 286.155785,
+      "last_ms": 1187.57432,
+      "ready_ms": 2208.784829,
+      "command_ms": 0.044896,
+      "events_ms": [
+        286.155785,
+        386.304529,
+        536.529102,
+        586.620609,
+        786.924398,
+        837.049812,
+        1187.57432
+      ],
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.004,
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125,
+        0.25
+      ]
+    },
+    {
+      "shutter": 655370,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 288.612959,
+      "photo_ms": 17488.579954,
+      "first_ms": 1255.813753,
+      "last_ms": 16430.820575,
+      "ready_ms": 17421.275985,
+      "command_ms": 0.046511,
+      "events_ms": [
+        1255.813753,
+        1806.830331,
+        3810.379991,
+        4160.995384,
+        8167.753143,
+        8368.055994,
+        16430.820575
+      ],
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.125,
+        0.25,
+        0.5,
+        1.0,
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 473.209748,
+      "photo_ms": 2182.725123,
+      "first_ms": 233.34325,
+      "last_ms": 1084.616373,
+      "ready_ms": 2140.732322,
+      "command_ms": 0.029948,
+      "events_ms": [
+        233.34325,
+        383.567407,
+        433.64506,
+        533.810835,
+        633.954318,
+        734.106343,
+        834.254982,
+        984.470598,
+        1084.616373
+      ],
+      "frames": 9,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 235.879852,
+      "photo_ms": 2898.88255,
+      "first_ms": 320.929872,
+      "last_ms": 1823.770241,
+      "ready_ms": 2831.628477,
+      "command_ms": 0.043958,
+      "events_ms": [
+        320.929872,
+        371.026275,
+        521.311109,
+        571.40897,
+        771.857915,
+        821.955047,
+        1172.590545,
+        1222.691218,
+        1823.770241
+      ],
+      "frames": 9,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.002,
+        0.004,
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125,
+        0.25,
+        0.5
+      ]
+    },
+    {
+      "shutter": 327690,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 286.346513,
+      "photo_ms": 17744.243347,
+      "first_ms": 727.068099,
+      "last_ms": 16604.639868,
+      "ready_ms": 17673.276481,
+      "command_ms": 0.043542,
+      "events_ms": [
+        727.068099,
+        1027.616413,
+        2079.48202,
+        2229.755604,
+        4283.19172,
+        4433.45645,
+        8440.569154,
+        8540.738679,
+        16604.639868
+      ],
+      "frames": 9,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125,
+        0.25,
+        0.5,
+        1.0,
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 73536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 842.718844,
+      "photo_ms": 1277.364369,
+      "first_ms": 265.230896,
+      "last_ms": 265.230896,
+      "ready_ms": 1210.11139,
+      "command_ms": 0.049115,
+      "events_ms": [
+        265.230896
+      ]
+    },
+    {
+      "shutter": 71936,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 362.710487,
+      "photo_ms": 1412.856363,
+      "first_ms": 305.354069,
+      "last_ms": 305.354069,
+      "ready_ms": 1344.000319,
+      "command_ms": 0.050833,
+      "events_ms": [
+        305.354069
+      ]
+    },
+    {
+      "shutter": 70536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 416.246819,
+      "photo_ms": 1281.891792,
+      "first_ms": 246.94219,
+      "last_ms": 246.94219,
+      "ready_ms": 1241.544818,
+      "command_ms": 0.026875,
+      "events_ms": [
+        246.94219
+      ]
+    },
+    {
+      "shutter": 69536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 409.396126,
+      "photo_ms": 1283.903344,
+      "first_ms": 293.593611,
+      "last_ms": 293.593611,
+      "ready_ms": 1243.57762,
+      "command_ms": 0.029896,
+      "events_ms": [
+        293.593611
+      ]
+    },
+    {
+      "shutter": 68736,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 316.168908,
+      "photo_ms": 1330.102476,
+      "first_ms": 247.347448,
+      "last_ms": 247.347448,
+      "ready_ms": 1263.882929,
+      "command_ms": 0.047135,
+      "events_ms": [
+        247.347448
+      ]
+    },
+    {
+      "shutter": 68036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 263.045907,
+      "photo_ms": 1392.546627,
+      "first_ms": 237.505937,
+      "last_ms": 237.505937,
+      "ready_ms": 1326.943482,
+      "command_ms": 0.048645,
+      "events_ms": [
+        237.505937
+      ]
+    },
+    {
+      "shutter": 67536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 427.625978,
+      "photo_ms": 1299.819302,
+      "first_ms": 265.409384,
+      "last_ms": 265.409384,
+      "ready_ms": 1240.432688,
+      "command_ms": 0.05026,
+      "events_ms": [
+        265.409384
+      ]
+    },
+    {
+      "shutter": 67136,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 281.734506,
+      "photo_ms": 1352.822617,
+      "first_ms": 218.116091,
+      "last_ms": 218.116091,
+      "ready_ms": 1285.949584,
+      "command_ms": 0.045469,
+      "events_ms": [
+        218.116091
+      ]
+    },
+    {
+      "shutter": 66786,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 464.977604,
+      "photo_ms": 1309.834823,
+      "first_ms": 233.200231,
+      "last_ms": 233.200231,
+      "ready_ms": 1243.154549,
+      "command_ms": 0.062292,
+      "events_ms": [
+        233.200231
+      ]
+    },
+    {
+      "shutter": 66536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 461.926578,
+      "photo_ms": 1305.695209,
+      "first_ms": 254.539337,
+      "last_ms": 254.539337,
+      "ready_ms": 1235.519068,
+      "command_ms": 0.048073,
+      "events_ms": [
+        254.539337
+      ]
+    },
+    {
+      "shutter": 66336,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 240.0566,
+      "photo_ms": 1325.914113,
+      "first_ms": 289.645662,
+      "last_ms": 289.645662,
+      "ready_ms": 1257.837387,
+      "command_ms": 0.049062,
+      "events_ms": [
+        289.645662
+      ]
+    },
+    {
+      "shutter": 66176,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 263.32851,
+      "photo_ms": 1361.009605,
+      "first_ms": 291.41133,
+      "last_ms": 291.41133,
+      "ready_ms": 1291.952156,
+      "command_ms": 0.043177,
+      "events_ms": [
+        291.41133
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 415.597239,
+      "photo_ms": 1333.845008,
+      "first_ms": 250.563785,
+      "last_ms": 250.563785,
+      "ready_ms": 1265.689638,
+      "command_ms": 0.050312,
+      "events_ms": [
+        250.563785
+      ]
+    },
+    {
+      "shutter": 65936,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 213.32919,
+      "photo_ms": 1284.68084,
+      "first_ms": 214.423663,
+      "last_ms": 214.423663,
+      "ready_ms": 1239.767587,
+      "command_ms": 0.035468,
+      "events_ms": [
+        214.423663
+      ]
+    },
+    {
+      "shutter": 65856,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 315.490214,
+      "photo_ms": 1310.300966,
+      "first_ms": 275.466205,
+      "last_ms": 275.466205,
+      "ready_ms": 1244.927247,
+      "command_ms": 0.048124,
+      "events_ms": [
+        275.466205
+      ]
+    },
+    {
+      "shutter": 65786,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 265.458185,
+      "photo_ms": 1335.287762,
+      "first_ms": 280.473888,
+      "last_ms": 280.473888,
+      "ready_ms": 1268.998214,
+      "command_ms": 0.049999,
+      "events_ms": [
+        280.473888
+      ]
+    },
+    {
+      "shutter": 65736,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 237.709633,
+      "photo_ms": 1285.879116,
+      "first_ms": 272.715179,
+      "last_ms": 272.715179,
+      "ready_ms": 1244.147356,
+      "command_ms": 0.031094,
+      "events_ms": [
+        272.715179
+      ]
+    },
+    {
+      "shutter": 65696,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 575.972957,
+      "photo_ms": 1260.529301,
+      "first_ms": 254.255693,
+      "last_ms": 254.255693,
+      "ready_ms": 1219.515246,
+      "command_ms": 0.027865,
+      "events_ms": [
+        254.255693
+      ]
+    },
+    {
+      "shutter": 65661,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 317.319423,
+      "photo_ms": 1431.162621,
+      "first_ms": 280.399722,
+      "last_ms": 280.399722,
+      "ready_ms": 1361.600748,
+      "command_ms": 0.046562,
+      "events_ms": [
+        280.399722
+      ]
+    },
+    {
+      "shutter": 65636,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 342.961111,
+      "photo_ms": 1325.766614,
+      "first_ms": 238.535671,
+      "last_ms": 238.535671,
+      "ready_ms": 1258.028845,
+      "command_ms": 0.049375,
+      "events_ms": [
+        238.535671
+      ]
+    },
+    {
+      "shutter": 65616,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 213.712417,
+      "photo_ms": 1307.93702,
+      "first_ms": 241.634665,
+      "last_ms": 241.634665,
+      "ready_ms": 1240.218887,
+      "command_ms": 0.047292,
+      "events_ms": [
+        241.634665
+      ]
+    },
+    {
+      "shutter": 65596,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 441.278093,
+      "photo_ms": 1346.405307,
+      "first_ms": 272.019297,
+      "last_ms": 272.019297,
+      "ready_ms": 1275.78245,
+      "command_ms": 0.056458,
+      "events_ms": [
+        272.019297
+      ]
+    },
+    {
+      "shutter": 65586,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 308.033847,
+      "photo_ms": 1331.913039,
+      "first_ms": 290.318107,
+      "last_ms": 290.318107,
+      "ready_ms": 1292.249759,
+      "command_ms": 0.034479,
+      "events_ms": [
+        290.318107
+      ]
+    },
+    {
+      "shutter": 65576,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 265.230635,
+      "photo_ms": 1308.503996,
+      "first_ms": 248.985512,
+      "last_ms": 248.985512,
+      "ready_ms": 1241.506588,
+      "command_ms": 0.047708,
+      "events_ms": [
+        248.985512
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 240.701493,
+      "photo_ms": 1360.056485,
+      "first_ms": 280.96102,
+      "last_ms": 280.96102,
+      "ready_ms": 1293.672459,
+      "command_ms": 0.049687,
+      "events_ms": [
+        280.96102
+      ]
+    },
+    {
+      "shutter": 65561,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 199.257701,
+      "photo_ms": 1357.122438,
+      "first_ms": 335.473858,
+      "last_ms": 335.473858,
+      "ready_ms": 1315.761301,
+      "command_ms": 0.028958,
+      "events_ms": [
+        335.473858
+      ]
+    },
+    {
+      "shutter": 65556,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 245.151939,
+      "photo_ms": 1390.09992,
+      "first_ms": 339.37514,
+      "last_ms": 339.37514,
+      "ready_ms": 1322.098456,
+      "command_ms": 0.044114,
+      "events_ms": [
+        339.37514
+      ]
+    },
+    {
+      "shutter": 65551,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 415.263074,
+      "photo_ms": 1360.72445,
+      "first_ms": 319.771754,
+      "last_ms": 319.771754,
+      "ready_ms": 1295.045734,
+      "command_ms": 0.049635,
+      "events_ms": [
+        319.771754
+      ]
+    },
+    {
+      "shutter": 65549,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 415.00068,
+      "photo_ms": 1348.8917,
+      "first_ms": 323.884701,
+      "last_ms": 323.884701,
+      "ready_ms": 1280.136333,
+      "command_ms": 0.043437,
+      "events_ms": [
+        323.884701
+      ]
+    },
+    {
+      "shutter": 65546,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 467.155717,
+      "photo_ms": 1491.420429,
+      "first_ms": 340.520707,
+      "last_ms": 340.520707,
+      "ready_ms": 1423.193653,
+      "command_ms": 0.045104,
+      "events_ms": [
+        340.520707
+      ]
+    },
+    {
+      "shutter": 65544,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 267.887964,
+      "photo_ms": 1444.949216,
+      "first_ms": 360.352061,
+      "last_ms": 360.352061,
+      "ready_ms": 1376.115671,
+      "command_ms": 0.044218,
+      "events_ms": [
+        360.352061
+      ]
+    },
+    {
+      "shutter": 65542,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 343.57017,
+      "photo_ms": 1460.593716,
+      "first_ms": 405.509115,
+      "last_ms": 405.509115,
+      "ready_ms": 1391.457205,
+      "command_ms": 0.04901,
+      "events_ms": [
+        405.509115
+      ]
+    },
+    {
+      "shutter": 65541,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 307.335517,
+      "photo_ms": 1446.057907,
+      "first_ms": 407.495303,
+      "last_ms": 407.495303,
+      "ready_ms": 1405.851192,
+      "command_ms": 0.033021,
+      "events_ms": [
+        407.495303
+      ]
+    },
+    {
+      "shutter": 65540,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 494.753541,
+      "photo_ms": 1597.09883,
+      "first_ms": 522.486156,
+      "last_ms": 522.486156,
+      "ready_ms": 1528.97169,
+      "command_ms": 0.053906,
+      "events_ms": [
+        522.486156
+      ]
+    },
+    {
+      "shutter": 65539,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 239.32848,
+      "photo_ms": 1593.456245,
+      "first_ms": 552.567143,
+      "last_ms": 552.567143,
+      "ready_ms": 1550.374545,
+      "command_ms": 0.028645,
+      "events_ms": [
+        552.567143
+      ]
+    },
+    {
+      "shutter": 262154,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 372.54731,
+      "photo_ms": 1679.259752,
+      "first_ms": 629.916423,
+      "last_ms": 629.916423,
+      "ready_ms": 1636.202687,
+      "command_ms": 0.0325,
+      "events_ms": [
+        629.916423
+      ]
+    },
+    {
+      "shutter": 327690,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 317.464318,
+      "photo_ms": 1895.176063,
+      "first_ms": 742.16177,
+      "last_ms": 742.16177,
+      "ready_ms": 1826.749393,
+      "command_ms": 0.051771,
+      "events_ms": [
+        742.16177
+      ]
+    },
+    {
+      "shutter": 393226,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 266.480368,
+      "photo_ms": 1965.61762,
+      "first_ms": 866.033461,
+      "last_ms": 866.033461,
+      "ready_ms": 1899.630259,
+      "command_ms": 0.050937,
+      "events_ms": [
+        866.033461
+      ]
+    },
+    {
+      "shutter": 524298,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 441.921007,
+      "photo_ms": 2191.15388,
+      "first_ms": 1041.461652,
+      "last_ms": 1041.461652,
+      "ready_ms": 2125.715683,
+      "command_ms": 0.050468,
+      "events_ms": [
+        1041.461652
+      ]
+    },
+    {
+      "shutter": 655370,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 403.101784,
+      "photo_ms": 2312.929906,
+      "first_ms": 1236.431302,
+      "last_ms": 1236.431302,
+      "ready_ms": 2244.049799,
+      "command_ms": 0.050989,
+      "events_ms": [
+        1236.431302
+      ]
+    },
+    {
+      "shutter": 851978,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 318.570927,
+      "photo_ms": 2638.410067,
+      "first_ms": 1488.158102,
+      "last_ms": 1488.158102,
+      "ready_ms": 2570.158707,
+      "command_ms": 0.050312,
+      "events_ms": [
+        1488.158102
+      ]
+    },
+    {
+      "shutter": 1048586,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 294.082514,
+      "photo_ms": 3015.70006,
+      "first_ms": 1888.475682,
+      "last_ms": 1888.475682,
+      "ready_ms": 2946.19803,
+      "command_ms": 0.051146,
+      "events_ms": [
+        1888.475682
+      ]
+    },
+    {
+      "shutter": 1310730,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 371.123619,
+      "photo_ms": 3334.831557,
+      "first_ms": 2236.582495,
+      "last_ms": 2236.582495,
+      "ready_ms": 3264.718905,
+      "command_ms": 0.050052,
+      "events_ms": [
+        2236.582495
+      ]
+    },
+    {
+      "shutter": 1638410,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 471.239342,
+      "photo_ms": 3866.76761,
+      "first_ms": 2768.546466,
+      "last_ms": 2768.546466,
+      "ready_ms": 3799.545777,
+      "command_ms": 0.046979,
+      "events_ms": [
+        2768.546466
+      ]
+    },
+    {
+      "shutter": 2097162,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 291.401851,
+      "photo_ms": 4522.320252,
+      "first_ms": 3444.686186,
+      "last_ms": 3444.686186,
+      "ready_ms": 4453.135773,
+      "command_ms": 0.045468,
+      "events_ms": [
+        3444.686186
+      ]
+    },
+    {
+      "shutter": 2621450,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 251.991903,
+      "photo_ms": 5382.204423,
+      "first_ms": 4216.756497,
+      "last_ms": 4216.756497,
+      "ready_ms": 5311.022975,
+      "command_ms": 0.052187,
+      "events_ms": [
+        4216.756497
+      ]
+    },
+    {
+      "shutter": 3276810,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 498.109669,
+      "photo_ms": 6406.29752,
+      "first_ms": 5273.919837,
+      "last_ms": 5273.919837,
+      "ready_ms": 6338.649127,
+      "command_ms": 0.051666,
+      "events_ms": [
+        5273.919837
+      ]
+    },
+    {
+      "shutter": 3932170,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 319.524099,
+      "photo_ms": 7744.066057,
+      "first_ms": 6587.701808,
+      "last_ms": 6587.701808,
+      "ready_ms": 7672.217581,
+      "command_ms": 0.05026,
+      "events_ms": [
+        6587.701808
+      ]
+    },
+    {
+      "shutter": 5242890,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 431.299249,
+      "photo_ms": 9409.71364,
+      "first_ms": 8194.01069,
+      "last_ms": 8194.01069,
+      "ready_ms": 9366.013557,
+      "command_ms": 0.028229,
+      "events_ms": [
+        8194.01069
+      ]
+    },
+    {
+      "shutter": 6553610,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 467.941088,
+      "photo_ms": 11697.906958,
+      "first_ms": 10588.470378,
+      "last_ms": 10588.470378,
+      "ready_ms": 11629.320546,
+      "command_ms": 0.054896,
+      "events_ms": [
+        10588.470378
+      ]
+    },
+    {
+      "shutter": 8519690,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 415.26501,
+      "photo_ms": 14142.563048,
+      "first_ms": 13081.648401,
+      "last_ms": 13081.648401,
+      "ready_ms": 14073.709972,
+      "command_ms": 0.052083,
+      "events_ms": [
+        13081.648401
+      ]
+    },
+    {
+      "shutter": 9830410,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 424.957096,
+      "photo_ms": 17486.669788,
+      "first_ms": 16388.028256,
+      "last_ms": 16388.028256,
+      "ready_ms": 17431.220339,
+      "command_ms": 0.044583,
+      "events_ms": [
+        16388.028256
+      ]
+    },
+    {
+      "shutter": 13107210,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 600.032271,
+      "photo_ms": 21558.644067,
+      "first_ms": 20490.445656,
+      "last_ms": 20490.445656,
+      "ready_ms": 21517.273242,
+      "command_ms": 0.032708,
+      "events_ms": [
+        20490.445656
+      ]
+    },
+    {
+      "shutter": 16384010,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 435.076522,
+      "photo_ms": 26926.394156,
+      "first_ms": 25654.134993,
+      "last_ms": 25654.134993,
+      "ready_ms": 26857.688632,
+      "command_ms": 0.052083,
+      "events_ms": [
+        25654.134993
+      ]
+    },
+    {
+      "shutter": 19660810,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 465.729746,
+      "photo_ms": 33526.85268,
+      "first_ms": 32303.233469,
+      "last_ms": 32303.233469,
+      "ready_ms": 33461.637032,
+      "command_ms": 0.049843,
+      "events_ms": [
+        32303.233469
+      ]
+    },
+    {
+      "shutter": 69536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 636.906713,
+      "photo_ms": 1494.17774,
+      "first_ms": 225.387412,
+      "last_ms": 425.773289,
+      "ready_ms": 1410.36844,
+      "command_ms": 0.050156,
+      "events_ms": [
+        225.387412,
+        375.664489,
+        425.773289
+      ],
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 412.664712,
+      "photo_ms": 1545.260858,
+      "first_ms": 252.049044,
+      "last_ms": 452.412264,
+      "ready_ms": 1477.470797,
+      "command_ms": 0.047969,
+      "events_ms": [
+        252.049044,
+        352.235341,
+        452.412264
+      ],
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.001,
+        0.002,
+        0.004
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 325.869646,
+      "photo_ms": 1549.343388,
+      "first_ms": 348.610464,
+      "last_ms": 498.928426,
+      "ready_ms": 1501.247182,
+      "command_ms": 0.031666,
+      "events_ms": [
+        348.610464,
+        398.722805,
+        498.928426
+      ],
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667
+      ]
+    },
+    {
+      "shutter": 2621450,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 240.197751,
+      "photo_ms": 15415.549917,
+      "first_ms": 4269.018194,
+      "last_ms": 14336.481355,
+      "ready_ms": 15344.597424,
+      "command_ms": 0.049844,
+      "events_ms": [
+        4269.018194,
+        6272.48467,
+        14336.481355
+      ],
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 67536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 528.981081,
+      "photo_ms": 1695.724391,
+      "first_ms": 246.291001,
+      "last_ms": 646.920411,
+      "ready_ms": 1641.424677,
+      "command_ms": 0.036823,
+      "events_ms": [
+        246.291001,
+        346.413028,
+        496.663803,
+        546.747603,
+        646.920411
+      ],
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005,
+        0.001,
+        0.002
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 342.54685,
+      "photo_ms": 1791.978106,
+      "first_ms": 227.005789,
+      "last_ms": 627.771241,
+      "ready_ms": 1722.313524,
+      "command_ms": 0.054583,
+      "events_ms": [
+        227.005789,
+        327.201879,
+        477.486924,
+        527.585308,
+        627.771241
+      ],
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 412.405078,
+      "photo_ms": 1925.757873,
+      "first_ms": 302.774819,
+      "last_ms": 803.704537,
+      "ready_ms": 1853.751272,
+      "command_ms": 0.05651,
+      "events_ms": [
+        302.774819,
+        403.028565,
+        553.256683,
+        603.338504,
+        803.704537
+      ],
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125
+      ]
+    },
+    {
+      "shutter": 1310730,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 233.826743,
+      "photo_ms": 16990.61442,
+      "first_ms": 2251.716165,
+      "last_ms": 15924.056782,
+      "ready_ms": 16932.323632,
+      "command_ms": 0.041667,
+      "events_ms": [
+        2251.716165,
+        3303.285184,
+        7309.128975,
+        7859.938952,
+        15924.056782
+      ],
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.5,
+        1.0,
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 66536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 579.669357,
+      "photo_ms": 1933.81955,
+      "first_ms": 222.611749,
+      "last_ms": 873.889325,
+      "ready_ms": 1865.032514,
+      "command_ms": 0.055364,
+      "events_ms": [
+        222.611749,
+        322.806797,
+        423.014813,
+        523.201736,
+        623.387148,
+        773.703235,
+        873.889325
+      ],
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 264.186219,
+      "photo_ms": 1955.539488,
+      "first_ms": 214.519604,
+      "last_ms": 865.576087,
+      "ready_ms": 1894.327048,
+      "command_ms": 0.032812,
+      "events_ms": [
+        214.519604,
+        314.66736,
+        464.880583,
+        514.956571,
+        665.215106,
+        715.306719,
+        865.576087
+      ],
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.00025,
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008,
+        0.016666666666666666
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 224.108252,
+      "photo_ms": 2312.410743,
+      "first_ms": 340.792537,
+      "last_ms": 1242.160728,
+      "ready_ms": 2265.977913,
+      "command_ms": 0.037396,
+      "events_ms": [
+        340.792537,
+        390.878889,
+        541.110289,
+        591.19362,
+        841.561109,
+        891.639597,
+        1242.160728
+      ],
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.004,
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125,
+        0.25
+      ]
+    },
+    {
+      "shutter": 655370,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 477.813901,
+      "photo_ms": 17500.550653,
+      "first_ms": 1219.403816,
+      "last_ms": 16394.594993,
+      "ready_ms": 17430.302115,
+      "command_ms": 0.055313,
+      "events_ms": [
+        1219.403816,
+        1770.390511,
+        3824.11813,
+        4124.622805,
+        8181.049613,
+        8331.318669,
+        16394.594993
+      ],
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.125,
+        0.25,
+        0.5,
+        1.0,
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 414.483765,
+      "photo_ms": 2213.992508,
+      "first_ms": 278.972965,
+      "last_ms": 1130.268034,
+      "ready_ms": 2155.045266,
+      "command_ms": 0.049167,
+      "events_ms": [
+        278.972965,
+        379.129263,
+        479.286186,
+        529.377746,
+        679.604146,
+        779.754871,
+        879.90294,
+        929.978615,
+        1130.268034
+      ],
+      "frames": 9,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 287.070161,
+      "photo_ms": 2922.627388,
+      "first_ms": 301.95649,
+      "last_ms": 1854.873245,
+      "ready_ms": 2851.186928,
+      "command_ms": 0.061146,
+      "events_ms": [
+        301.95649,
+        402.138569,
+        552.461531,
+        602.554862,
+        853.040476,
+        903.154224,
+        1203.706659,
+        1253.808063,
+        1854.873245
+      ],
+      "frames": 9,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.002,
+        0.004,
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125,
+        0.25,
+        0.5
+      ]
+    },
+    {
+      "shutter": 327690,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 226.396469,
+      "photo_ms": 17698.754146,
+      "first_ms": 768.682064,
+      "last_ms": 16594.825296,
+      "ready_ms": 17654.73724,
+      "command_ms": 0.032395,
+      "events_ms": [
+        768.682064,
+        1019.17924,
+        2071.082684,
+        2271.451217,
+        4324.946962,
+        4425.094979,
+        8481.7659,
+        8581.915636,
+        16594.825296
+      ],
+      "frames": 9,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125,
+        0.25,
+        0.5,
+        1.0,
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 73536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 507.897181,
+      "photo_ms": 1320.875003,
+      "first_ms": 197.801411,
+      "last_ms": 197.801411,
+      "ready_ms": 1252.581611,
+      "command_ms": 0.060833,
+      "events_ms": [
+        197.801411
+      ]
+    },
+    {
+      "shutter": 71936,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 415.459072,
+      "photo_ms": 1260.873234,
+      "first_ms": 297.455003,
+      "last_ms": 297.455003,
+      "ready_ms": 1196.371749,
+      "command_ms": 0.060312,
+      "events_ms": [
+        297.455003
+      ]
+    },
+    {
+      "shutter": 70536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 417.352031,
+      "photo_ms": 1308.799597,
+      "first_ms": 239.23484,
+      "last_ms": 239.23484,
+      "ready_ms": 1267.767052,
+      "command_ms": 0.035781,
+      "events_ms": [
+        239.23484
+      ]
+    },
+    {
+      "shutter": 69536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 241.320714,
+      "photo_ms": 1282.65713,
+      "first_ms": 242.389563,
+      "last_ms": 242.389563,
+      "ready_ms": 1212.610674,
+      "command_ms": 0.067187,
+      "events_ms": [
+        242.389563
+      ]
+    },
+    {
+      "shutter": 68736,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 290.921131,
+      "photo_ms": 1350.398181,
+      "first_ms": 291.793679,
+      "last_ms": 291.793679,
+      "ready_ms": 1280.820577,
+      "command_ms": 0.066354,
+      "events_ms": [
+        291.793679
+      ]
+    },
+    {
+      "shutter": 68036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 265.56918,
+      "photo_ms": 1361.353437,
+      "first_ms": 269.165099,
+      "last_ms": 269.165099,
+      "ready_ms": 1293.076659,
+      "command_ms": 0.055,
+      "events_ms": [
+        269.165099
+      ]
+    },
+    {
+      "shutter": 67536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 394.73517,
+      "photo_ms": 1327.785488,
+      "first_ms": 246.000116,
+      "last_ms": 246.000116,
+      "ready_ms": 1262.075311,
+      "command_ms": 0.059843,
+      "events_ms": [
+        246.000116
+      ]
+    },
+    {
+      "shutter": 67136,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 641.763667,
+      "photo_ms": 1220.318447,
+      "first_ms": 292.974871,
+      "last_ms": 292.974871,
+      "ready_ms": 1179.499234,
+      "command_ms": 0.035157,
+      "events_ms": [
+        292.974871
+      ]
+    },
+    {
+      "shutter": 66786,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 374.087623,
+      "photo_ms": 1274.715088,
+      "first_ms": 211.13556,
+      "last_ms": 211.13556,
+      "ready_ms": 1202.595935,
+      "command_ms": 0.055156,
+      "events_ms": [
+        211.13556
+      ]
+    },
+    {
+      "shutter": 66536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 292.843152,
+      "photo_ms": 1248.759599,
+      "first_ms": 223.162216,
+      "last_ms": 223.162216,
+      "ready_ms": 1176.139147,
+      "command_ms": 0.055208,
+      "events_ms": [
+        223.162216
+      ]
+    },
+    {
+      "shutter": 66336,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 449.118635,
+      "photo_ms": 1357.185177,
+      "first_ms": 287.889376,
+      "last_ms": 287.889376,
+      "ready_ms": 1316.187214,
+      "command_ms": 0.038177,
+      "events_ms": [
+        287.889376
+      ]
+    },
+    {
+      "shutter": 66176,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 318.036406,
+      "photo_ms": 1276.737161,
+      "first_ms": 218.837238,
+      "last_ms": 218.837238,
+      "ready_ms": 1209.966834,
+      "command_ms": 0.059531,
+      "events_ms": [
+        218.837238
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 319.394055,
+      "photo_ms": 1216.52331,
+      "first_ms": 203.979868,
+      "last_ms": 203.979868,
+      "ready_ms": 1150.239491,
+      "command_ms": 0.067447,
+      "events_ms": [
+        203.979868
+      ]
+    },
+    {
+      "shutter": 65936,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 358.173382,
+      "photo_ms": 1277.718979,
+      "first_ms": 236.833758,
+      "last_ms": 236.833758,
+      "ready_ms": 1229.497565,
+      "command_ms": 0.032083,
+      "events_ms": [
+        236.833758
+      ]
+    },
+    {
+      "shutter": 65856,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 316.930214,
+      "photo_ms": 1303.0227,
+      "first_ms": 251.111548,
+      "last_ms": 251.111548,
+      "ready_ms": 1233.692752,
+      "command_ms": 0.063594,
+      "events_ms": [
+        251.111548
+      ]
+    },
+    {
+      "shutter": 65786,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 268.800154,
+      "photo_ms": 1319.817248,
+      "first_ms": 261.21962,
+      "last_ms": 261.21962,
+      "ready_ms": 1251.028702,
+      "command_ms": 0.073125,
+      "events_ms": [
+        261.21962
+      ]
+    },
+    {
+      "shutter": 65736,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 470.064515,
+      "photo_ms": 1298.222622,
+      "first_ms": 202.914197,
+      "last_ms": 202.914197,
+      "ready_ms": 1229.294181,
+      "command_ms": 0.062656,
+      "events_ms": [
+        202.914197
+      ]
+    },
+    {
+      "shutter": 65696,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 293.218515,
+      "photo_ms": 1298.750171,
+      "first_ms": 243.244297,
+      "last_ms": 243.244297,
+      "ready_ms": 1230.197821,
+      "command_ms": 0.063853,
+      "events_ms": [
+        243.244297
+      ]
+    },
+    {
+      "shutter": 65661,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 471.259352,
+      "photo_ms": 1267.127733,
+      "first_ms": 216.622822,
+      "last_ms": 216.622822,
+      "ready_ms": 1198.76408,
+      "command_ms": 0.059791,
+      "events_ms": [
+        216.622822
+      ]
+    },
+    {
+      "shutter": 65636,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 369.414521,
+      "photo_ms": 1358.207359,
+      "first_ms": 262.093626,
+      "last_ms": 262.093626,
+      "ready_ms": 1289.252095,
+      "command_ms": 0.05677,
+      "events_ms": [
+        262.093626
+      ]
+    },
+    {
+      "shutter": 65616,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 346.262716,
+      "photo_ms": 1312.06781,
+      "first_ms": 288.535102,
+      "last_ms": 288.535102,
+      "ready_ms": 1243.497127,
+      "command_ms": 0.054792,
+      "events_ms": [
+        288.535102
+      ]
+    },
+    {
+      "shutter": 65596,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 297.108547,
+      "photo_ms": 1363.057386,
+      "first_ms": 261.818054,
+      "last_ms": 261.818054,
+      "ready_ms": 1292.753744,
+      "command_ms": 0.078854,
+      "events_ms": [
+        261.818054
+      ]
+    },
+    {
+      "shutter": 65586,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 390.327381,
+      "photo_ms": 1415.299924,
+      "first_ms": 347.340419,
+      "last_ms": 347.340419,
+      "ready_ms": 1353.542592,
+      "command_ms": 0.05375,
+      "events_ms": [
+        347.340419
+      ]
+    },
+    {
+      "shutter": 65576,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 367.495001,
+      "photo_ms": 1354.704148,
+      "first_ms": 240.371657,
+      "last_ms": 240.371657,
+      "ready_ms": 1287.502573,
+      "command_ms": 0.062552,
+      "events_ms": [
+        240.371657
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 442.219817,
+      "photo_ms": 1356.630076,
+      "first_ms": 275.182151,
+      "last_ms": 275.182151,
+      "ready_ms": 1290.629693,
+      "command_ms": 0.062812,
+      "events_ms": [
+        275.182151
+      ]
+    },
+    {
+      "shutter": 65561,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 227.974378,
+      "photo_ms": 1551.97051,
+      "first_ms": 345.59574,
+      "last_ms": 345.59574,
+      "ready_ms": 1499.26339,
+      "command_ms": 0.049322,
+      "events_ms": [
+        345.59574
+      ]
+    },
+    {
+      "shutter": 65556,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 237.701722,
+      "photo_ms": 1342.590514,
+      "first_ms": 255.79819,
+      "last_ms": 255.79819,
+      "ready_ms": 1295.689145,
+      "command_ms": 0.052135,
+      "events_ms": [
+        255.79819
+      ]
+    },
+    {
+      "shutter": 65551,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 241.928524,
+      "photo_ms": 1301.337709,
+      "first_ms": 323.87924,
+      "last_ms": 323.87924,
+      "ready_ms": 1226.106958,
+      "command_ms": 0.068854,
+      "events_ms": [
+        323.87924
+      ]
+    },
+    {
+      "shutter": 65549,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 393.306479,
+      "photo_ms": 1377.669601,
+      "first_ms": 313.259973,
+      "last_ms": 313.259973,
+      "ready_ms": 1307.107627,
+      "command_ms": 0.061042,
+      "events_ms": [
+        313.259973
+      ]
+    },
+    {
+      "shutter": 65546,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 352.497683,
+      "photo_ms": 1438.424178,
+      "first_ms": 302.831017,
+      "last_ms": 302.831017,
+      "ready_ms": 1393.727329,
+      "command_ms": 0.032448,
+      "events_ms": [
+        302.831017
+      ]
+    },
+    {
+      "shutter": 65544,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 295.092255,
+      "photo_ms": 1470.983226,
+      "first_ms": 369.783062,
+      "last_ms": 369.783062,
+      "ready_ms": 1396.815282,
+      "command_ms": 0.068021,
+      "events_ms": [
+        369.783062
+      ]
+    },
+    {
+      "shutter": 65542,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 293.175234,
+      "photo_ms": 1505.356276,
+      "first_ms": 443.44429,
+      "last_ms": 443.44429,
+      "ready_ms": 1436.973405,
+      "command_ms": 0.058229,
+      "events_ms": [
+        443.44429
+      ]
+    },
+    {
+      "shutter": 65541,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 294.266947,
+      "photo_ms": 1693.066749,
+      "first_ms": 484.114805,
+      "last_ms": 484.114805,
+      "ready_ms": 1623.923361,
+      "command_ms": 0.062655,
+      "events_ms": [
+        484.114805
+      ]
+    },
+    {
+      "shutter": 65540,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 266.890528,
+      "photo_ms": 1567.853968,
+      "first_ms": 503.800119,
+      "last_ms": 503.800119,
+      "ready_ms": 1497.087568,
+      "command_ms": 0.061666,
+      "events_ms": [
+        503.800119
+      ]
+    },
+    {
+      "shutter": 65539,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 208.270939,
+      "photo_ms": 1603.827217,
+      "first_ms": 540.95383,
+      "last_ms": 540.95383,
+      "ready_ms": 1557.536991,
+      "command_ms": 0.038749,
+      "events_ms": [
+        540.95383
+      ]
+    },
+    {
+      "shutter": 262154,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 396.049069,
+      "photo_ms": 1759.718223,
+      "first_ms": 640.17753,
+      "last_ms": 640.17753,
+      "ready_ms": 1691.062854,
+      "command_ms": 0.06276,
+      "events_ms": [
+        640.17753
+      ]
+    },
+    {
+      "shutter": 327690,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 381.331021,
+      "photo_ms": 1805.67668,
+      "first_ms": 757.574935,
+      "last_ms": 757.574935,
+      "ready_ms": 1763.375183,
+      "command_ms": 0.048958,
+      "events_ms": [
+        757.574935
+      ]
+    },
+    {
+      "shutter": 393226,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 210.311815,
+      "photo_ms": 1951.10748,
+      "first_ms": 868.392323,
+      "last_ms": 868.392323,
+      "ready_ms": 1897.214117,
+      "command_ms": 0.036563,
+      "events_ms": [
+        868.392323
+      ]
+    },
+    {
+      "shutter": 524298,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 465.894693,
+      "photo_ms": 2181.812833,
+      "first_ms": 1061.996516,
+      "last_ms": 1061.996516,
+      "ready_ms": 2106.263229,
+      "command_ms": 0.062708,
+      "events_ms": [
+        1061.996516
+      ]
+    },
+    {
+      "shutter": 655370,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 375.137096,
+      "photo_ms": 2309.531539,
+      "first_ms": 1231.226046,
+      "last_ms": 1231.226046,
+      "ready_ms": 2266.263536,
+      "command_ms": 0.055364,
+      "events_ms": [
+        1231.226046
+      ]
+    },
+    {
+      "shutter": 851978,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 291.531336,
+      "photo_ms": 2620.312566,
+      "first_ms": 1486.569186,
+      "last_ms": 1486.569186,
+      "ready_ms": 2550.431421,
+      "command_ms": 0.062499,
+      "events_ms": [
+        1486.569186
+      ]
+    },
+    {
+      "shutter": 1048586,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 348.549944,
+      "photo_ms": 2946.678563,
+      "first_ms": 1802.209979,
+      "last_ms": 1802.209979,
+      "ready_ms": 2877.187521,
+      "command_ms": 0.062656,
+      "events_ms": [
+        1802.209979
+      ]
+    },
+    {
+      "shutter": 1310730,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 223.781536,
+      "photo_ms": 3359.444732,
+      "first_ms": 2225.921769,
+      "last_ms": 2225.921769,
+      "ready_ms": 3288.839218,
+      "command_ms": 0.062812,
+      "events_ms": [
+        2225.921769
+      ]
+    },
+    {
+      "shutter": 1638410,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 448.825043,
+      "photo_ms": 3969.35164,
+      "first_ms": 2857.751894,
+      "last_ms": 2857.751894,
+      "ready_ms": 3903.383861,
+      "command_ms": 0.062292,
+      "events_ms": [
+        2857.751894
+      ]
+    },
+    {
+      "shutter": 2097162,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 665.543022,
+      "photo_ms": 4577.801626,
+      "first_ms": 3465.209178,
+      "last_ms": 3465.209178,
+      "ready_ms": 4509.889535,
+      "command_ms": 0.061979,
+      "events_ms": [
+        3465.209178
+      ]
+    },
+    {
+      "shutter": 2621450,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 421.230605,
+      "photo_ms": 5324.475473,
+      "first_ms": 4206.025138,
+      "last_ms": 4206.025138,
+      "ready_ms": 5255.353179,
+      "command_ms": 0.058437,
+      "events_ms": [
+        4206.025138
+      ]
+    },
+    {
+      "shutter": 3276810,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 419.01973,
+      "photo_ms": 6405.146214,
+      "first_ms": 5260.350288,
+      "last_ms": 5260.350288,
+      "ready_ms": 6334.225909,
+      "command_ms": 0.064114,
+      "events_ms": [
+        5260.350288
+      ]
+    },
+    {
+      "shutter": 3932170,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 472.126171,
+      "photo_ms": 7678.449383,
+      "first_ms": 6587.559893,
+      "last_ms": 6587.559893,
+      "ready_ms": 7608.938184,
+      "command_ms": 0.065624,
+      "events_ms": [
+        6587.559893
+      ]
+    },
+    {
+      "shutter": 5242890,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 396.608337,
+      "photo_ms": 9492.933725,
+      "first_ms": 8302.600954,
+      "last_ms": 8302.600954,
+      "ready_ms": 9418.890102,
+      "command_ms": 0.063176,
+      "events_ms": [
+        8302.600954
+      ]
+    },
+    {
+      "shutter": 6553610,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 321.865292,
+      "photo_ms": 11739.239553,
+      "first_ms": 10597.675902,
+      "last_ms": 10597.675902,
+      "ready_ms": 11670.937672,
+      "command_ms": 0.063073,
+      "events_ms": [
+        10597.675902
+      ]
+    },
+    {
+      "shutter": 8519690,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 476.909375,
+      "photo_ms": 14140.773891,
+      "first_ms": 13060.175649,
+      "last_ms": 13060.175649,
+      "ready_ms": 14095.402149,
+      "command_ms": 0.040572,
+      "events_ms": [
+        13060.175649
+      ]
+    },
+    {
+      "shutter": 9830410,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 459.388946,
+      "photo_ms": 17494.643496,
+      "first_ms": 16372.919169,
+      "last_ms": 16372.919169,
+      "ready_ms": 17449.315922,
+      "command_ms": 0.037812,
+      "events_ms": [
+        16372.919169
+      ]
+    },
+    {
+      "shutter": 13107210,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 618.202228,
+      "photo_ms": 21568.76891,
+      "first_ms": 20400.465399,
+      "last_ms": 20400.465399,
+      "ready_ms": 21499.579689,
+      "command_ms": 0.063698,
+      "events_ms": [
+        20400.465399
+      ]
+    },
+    {
+      "shutter": 16384010,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 517.84265,
+      "photo_ms": 26880.89278,
+      "first_ms": 25637.457893,
+      "last_ms": 25637.457893,
+      "ready_ms": 26813.172042,
+      "command_ms": 0.062552,
+      "events_ms": [
+        25637.457893
+      ]
+    },
+    {
+      "shutter": 19660810,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 348.170206,
+      "photo_ms": 33410.026001,
+      "first_ms": 32251.047077,
+      "last_ms": 32251.047077,
+      "ready_ms": 33343.651089,
+      "command_ms": 0.064323,
+      "events_ms": [
+        32251.047077
+      ]
+    },
+    {
+      "shutter": 69536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 653.995842,
+      "photo_ms": 1587.568813,
+      "first_ms": 368.786348,
+      "last_ms": 569.180662,
+      "ready_ms": 1515.836064,
+      "command_ms": 0.064687,
+      "events_ms": [
+        368.786348,
+        468.990979,
+        569.180662
+      ],
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 289.927647,
+      "photo_ms": 1494.35675,
+      "first_ms": 222.333105,
+      "last_ms": 422.656066,
+      "ready_ms": 1425.326851,
+      "command_ms": 0.038437,
+      "events_ms": [
+        222.333105,
+        322.504091,
+        422.656066
+      ],
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.001,
+        0.002,
+        0.004
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 288.27578,
+      "photo_ms": 1594.500704,
+      "first_ms": 268.707185,
+      "last_ms": 519.175612,
+      "ready_ms": 1523.783887,
+      "command_ms": 0.065573,
+      "events_ms": [
+        268.707185,
+        418.990356,
+        519.175612
+      ],
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667
+      ]
+    },
+    {
+      "shutter": 2621450,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 490.867323,
+      "photo_ms": 15401.633843,
+      "first_ms": 4270.667873,
+      "last_ms": 14338.912852,
+      "ready_ms": 15329.961407,
+      "command_ms": 0.063854,
+      "events_ms": [
+        4270.667873,
+        6324.076223,
+        14338.912852
+      ],
+      "frames": 3,
+      "step_ev": 1,
+      "predicted_views_s": [
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 67536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 423.332937,
+      "photo_ms": 1699.983588,
+      "first_ms": 233.712889,
+      "last_ms": 684.49662,
+      "ready_ms": 1658.157558,
+      "command_ms": 0.039896,
+      "events_ms": [
+        233.712889,
+        333.838562,
+        434.009444,
+        534.210272,
+        684.49662
+      ],
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005,
+        0.001,
+        0.002
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 364.929024,
+      "photo_ms": 1786.951362,
+      "first_ms": 272.745185,
+      "last_ms": 673.596312,
+      "ready_ms": 1717.120113,
+      "command_ms": 0.068229,
+      "events_ms": [
+        272.745185,
+        372.951743,
+        473.141999,
+        573.354546,
+        673.596312
+      ],
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 350.834775,
+      "photo_ms": 1795.864075,
+      "first_ms": 255.977773,
+      "last_ms": 756.893168,
+      "ready_ms": 1753.771327,
+      "command_ms": 0.039114,
+      "events_ms": [
+        255.977773,
+        356.156883,
+        456.380316,
+        506.510053,
+        756.893168
+      ],
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125
+      ]
+    },
+    {
+      "shutter": 1310730,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 391.347792,
+      "photo_ms": 17044.357315,
+      "first_ms": 2229.613676,
+      "last_ms": 15953.36267,
+      "ready_ms": 16975.779445,
+      "command_ms": 0.067031,
+      "events_ms": [
+        2229.613676,
+        3281.190455,
+        7338.165281,
+        7889.226455,
+        15953.36267
+      ],
+      "frames": 5,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.5,
+        1.0,
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 66536,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 530.406698,
+      "photo_ms": 1906.395684,
+      "first_ms": 242.671228,
+      "last_ms": 843.806254,
+      "ready_ms": 1838.106979,
+      "command_ms": 0.074062,
+      "events_ms": [
+        242.671228,
+        342.879765,
+        443.064084,
+        543.240903,
+        643.4297,
+        743.623133,
+        843.806254
+      ],
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 294.371217,
+      "photo_ms": 1885.663917,
+      "first_ms": 325.08439,
+      "last_ms": 875.922648,
+      "ready_ms": 1818.609581,
+      "command_ms": 0.067552,
+      "events_ms": [
+        325.08439,
+        375.169283,
+        475.304279,
+        575.459588,
+        675.608594,
+        775.769423,
+        875.922648
+      ],
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.00025,
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008,
+        0.016666666666666666
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 318.046405,
+      "photo_ms": 2392.843915,
+      "first_ms": 454.794074,
+      "last_ms": 1356.502211,
+      "ready_ms": 2327.064051,
+      "command_ms": 0.068645,
+      "events_ms": [
+        454.794074,
+        504.904801,
+        605.104848,
+        705.294532,
+        905.662492,
+        955.759364,
+        1356.502211
+      ],
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.004,
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125,
+        0.25
+      ]
+    },
+    {
+      "shutter": 655370,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 406.504223,
+      "photo_ms": 17491.853198,
+      "first_ms": 1281.517709,
+      "last_ms": 16405.739257,
+      "ready_ms": 17417.362964,
+      "command_ms": 0.064583,
+      "events_ms": [
+        1281.517709,
+        1832.533206,
+        3835.881402,
+        4136.41441,
+        8192.354137,
+        8342.590224,
+        16405.739257
+      ],
+      "frames": 7,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.125,
+        0.25,
+        0.5,
+        1.0,
+        2.0,
+        4.0,
+        8.0
+      ]
+    },
+    {
+      "shutter": 66036,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 478.040046,
+      "photo_ms": 2139.302743,
+      "first_ms": 273.934814,
+      "last_ms": 1075.527591,
+      "ready_ms": 2068.904623,
+      "command_ms": 0.069114,
+      "events_ms": [
+        273.934814,
+        374.144185,
+        474.329597,
+        574.51553,
+        674.710317,
+        774.93724,
+        875.137704,
+        975.330408,
+        1075.527591
+      ],
+      "frames": 9,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.000125,
+        0.00025,
+        0.0005,
+        0.001,
+        0.002,
+        0.004,
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333
+      ]
+    },
+    {
+      "shutter": 65566,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 258.319219,
+      "photo_ms": 2854.523056,
+      "first_ms": 247.634847,
+      "last_ms": 1799.974522,
+      "ready_ms": 2813.186554,
+      "command_ms": 0.037552,
+      "events_ms": [
+        247.634847,
+        297.722397,
+        447.977495,
+        498.05442,
+        748.415451,
+        798.499043,
+        1149.013403,
+        1199.098662,
+        1799.974522
+      ],
+      "frames": 9,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.002,
+        0.004,
+        0.008,
+        0.016666666666666666,
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125,
+        0.25,
+        0.5
+      ]
+    },
+    {
+      "shutter": 327690,
+      "iso": 100,
+      "aperture": 0,
+      "prepare_ms": 357.868332,
+      "photo_ms": 17672.940062,
+      "first_ms": 753.37454,
+      "last_ms": 16629.851103,
+      "ready_ms": 17605.504165,
+      "command_ms": 0.077395,
+      "events_ms": [
+        753.37454,
+        1053.931767,
+        2105.822659,
+        2256.101037,
+        4309.723241,
+        4510.067711,
+        8466.144212,
+        8516.229522,
+        16629.851103
+      ],
+      "frames": 9,
+      "step_ev": 1,
+      "predicted_views_s": [
+        0.03333333333333333,
+        0.06666666666666667,
+        0.125,
+        0.25,
+        0.5,
+        1.0,
+        2.0,
+        4.0,
+        8.0
+      ]
+    }
+  ],
+  "advertised_capabilities": {
+    "FocusMode": {
+      "readable": true,
+      "writable": true,
+      "value": 1,
+      "choices": [
+        2,
+        4,
+        3,
+        6,
+        1
+      ]
+    },
+    "ShutterSpeed": {
+      "readable": true,
+      "writable": true,
+      "value": 19660810,
+      "choices": [
+        0,
+        19660810,
+        16384010,
+        13107210,
+        9830410,
+        8519690,
+        6553610,
+        5242890,
+        3932170,
+        3276810,
+        2621450,
+        2097162,
+        1638410,
+        1310730,
+        1048586,
+        851978,
+        655370,
+        524298,
+        393226,
+        327690,
+        262154,
+        65539,
+        65540,
+        65541,
+        65542,
+        65544,
+        65546,
+        65549,
+        65551,
+        65556,
+        65561,
+        65566,
+        65576,
+        65586,
+        65596,
+        65616,
+        65636,
+        65661,
+        65696,
+        65736,
+        65786,
+        65856,
+        65936,
+        66036,
+        66176,
+        66336,
+        66536,
+        66786,
+        67136,
+        67536,
+        68036,
+        68736,
+        69536,
+        70536,
+        71936,
+        73536
+      ]
+    },
+    "IsoSensitivity": {
+      "readable": true,
+      "writable": true,
+      "value": 100,
+      "choices": [
+        16777215,
+        268435506,
+        268435520,
+        268435536,
+        100,
+        125,
+        160,
+        200,
+        250,
+        320,
+        400,
+        500,
+        640,
+        800,
+        1000,
+        1250,
+        1600,
+        2000,
+        2500,
+        3200,
+        4000,
+        5000,
+        6400,
+        8000,
+        10000,
+        12800,
+        16000,
+        20000,
+        25600,
+        32000,
+        40000,
+        51200,
+        268499456,
+        268515456,
+        268537856,
+        268563456,
+        268595456,
+        268640256
+      ]
+    },
+    "StillImageStoreDestination": {
+      "readable": true,
+      "writable": true,
+      "value": 2,
+      "choices": [
+        1,
+        3,
+        2
+      ]
+    },
+    "DriveMode": {
+      "readable": true,
+      "writable": true,
+      "value": 1,
+      "choices": [
+        1,
+        65538,
+        65537,
+        65543,
+        65540,
+        196611,
+        196610,
+        196609,
+        524289,
+        524290,
+        524293,
+        524294,
+        524291,
+        524292,
+        262929,
+        262930,
+        262913,
+        262914,
+        262931,
+        262915,
+        262932,
+        262933,
+        262916,
+        262917,
+        262934,
+        262918,
+        262935,
+        262936,
+        262919,
+        262920,
+        262937,
+        262921,
+        262938,
+        262939,
+        262922,
+        262923,
+        262940,
+        262924,
+        262941,
+        262942,
+        262943,
+        262944,
+        262945,
+        262946,
+        262947,
+        262948,
+        262949,
+        262950,
+        262951,
+        262952,
+        262953,
+        262954,
+        262955,
+        262956,
+        262957,
+        262925,
+        262926,
+        262958,
+        262959,
+        262960,
+        262961,
+        262962,
+        262963,
+        262964,
+        262965,
+        262966,
+        262967,
+        262968,
+        262969,
+        262970,
+        262971,
+        262972,
+        262927,
+        262928,
+        327697,
+        327698,
+        327681,
+        327682,
+        327699,
+        327683,
+        327700,
+        327701,
+        327684,
+        327685,
+        327702,
+        327686,
+        327703,
+        327704,
+        327687,
+        327688,
+        327705,
+        327689,
+        327706,
+        327707,
+        327690,
+        327691,
+        327708,
+        327692,
+        327709,
+        327710,
+        327711,
+        327712,
+        327713,
+        327714,
+        327715,
+        327716,
+        327717,
+        327718,
+        327719,
+        327720,
+        327721,
+        327722,
+        327723,
+        327724,
+        327725,
+        327693,
+        327694,
+        327726,
+        327727,
+        327728,
+        327729,
+        327730,
+        327731,
+        327732,
+        327733,
+        327734,
+        327735,
+        327736,
+        327737,
+        327738,
+        327739,
+        327740,
+        327695,
+        327696,
+        73729,
+        393218,
+        393217,
+        458754,
+        458753
+      ]
+    },
+    "FileType": {
+      "readable": true,
+      "writable": true,
+      "value": 2,
+      "choices": [
+        2,
+        3,
+        1
+      ]
+    },
+    "FNumber": {
+      "readable": true,
+      "writable": true,
+      "value": 800,
+      "choices": [
+        400,
+        450,
+        500,
+        560,
+        630,
+        710,
+        800,
+        900,
+        1000,
+        1100,
+        1300,
+        1400,
+        1600,
+        1800,
+        2000,
+        2200
+      ]
+    },
+    "ExposureProgramMode": {
+      "readable": true,
+      "writable": false,
+      "value": 1,
+      "choices": []
+    },
+    "ShutterType": {
+      "readable": true,
+      "writable": true,
+      "value": 2,
+      "choices": [
+        2,
+        3
+      ]
+    }
+  }
+}

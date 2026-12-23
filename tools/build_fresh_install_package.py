@@ -298,6 +298,15 @@ def build_fresh_install(
         "flask_app/static/SolarTrigger_icon.png",
         "Sounds/contact.wav",
         "configs/photo_cfg/photo_default.json",
+        "configs/camera_profiles/nikon_nikon_dsc_d850_8769b3e7.json",
+        "configs/camera_timing/nikon_nikon_dsc_d850_8769b3e7.json",
+        "configs/camera_timing/nikon_d850.json",
+        "configs/camera_profiles/sony_sony_alpha_a6600_pc_control_842dd38c.json",
+        "configs/camera_timing/sony_sony_alpha_a6600_pc_control_842dd38c.json",
+        "configs/camera_profiles/sony_sony_ilce_7m5_pc_control_f5c04507.json",
+        "configs/camera_timing/sony_sony_ilce_7m5_pc_control_f5c04507.json",
+        "configs/camera_timing/sony_ilce_7m5.json",
+        "configs/sony_wifi_references/models/99b98b54c1e0b383068925800387faede366bf32f6a80a5257ebf4b665b97f39.json",
     }
     missing = sorted(required - set(files))
     if missing:

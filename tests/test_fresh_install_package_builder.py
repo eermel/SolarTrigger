@@ -24,6 +24,22 @@ def test_fresh_install_zip_embeds_validation_persistence_layout(tmp_path):
         assert prefix + "native/sony_sdk/src/bridge.cpp" in names
         assert prefix + "install/build_sony_runtime.py" in names
         assert prefix + "install/prepare_sony_sdk.py" in names
+        # Known USB profiles/timing and the shared Wi-Fi reference must be
+        # byte-identical to the versioned measurements, not regenerated.
+        for relative in (
+            "configs/camera_profiles/nikon_nikon_dsc_d850_8769b3e7.json",
+            "configs/camera_timing/nikon_nikon_dsc_d850_8769b3e7.json",
+            "configs/camera_timing/nikon_d850.json",
+            "configs/camera_profiles/sony_sony_alpha_a6600_pc_control_842dd38c.json",
+            "configs/camera_timing/sony_sony_alpha_a6600_pc_control_842dd38c.json",
+            "configs/camera_profiles/sony_sony_ilce_7m5_pc_control_f5c04507.json",
+            "configs/camera_timing/sony_sony_ilce_7m5_pc_control_f5c04507.json",
+            "configs/camera_timing/sony_ilce_7m5.json",
+            "configs/sony_wifi_references/models/99b98b54c1e0b383068925800387faede366bf32f6a80a5257ebf4b665b97f39.json",
+        ):
+            assert archive.read(prefix + relative) == (ROOT / relative).read_bytes()
+        assert not any("/sony_wifi/validations/" in name or "/sony_wifi/production/" in name
+                       for name in names)
         assert archive.read(prefix + "flask_app/static/SolarTrigger_icon.png") == (
             ROOT / "flask_app/static/SolarTrigger_icon.png"
         ).read_bytes()

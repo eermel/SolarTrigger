@@ -46,6 +46,21 @@ def _fake_repo(tmp_path):
         encoding="utf-8",
     )
     (root / "Sounds" / "contact.wav").write_bytes(b"RIFF")
+    # Product characterization fixtures exercise the required ZIP paths.
+    for relative in (
+        "configs/camera_profiles/nikon_nikon_dsc_d850_8769b3e7.json",
+        "configs/camera_timing/nikon_nikon_dsc_d850_8769b3e7.json",
+        "configs/camera_timing/nikon_d850.json",
+        "configs/camera_profiles/sony_sony_alpha_a6600_pc_control_842dd38c.json",
+        "configs/camera_timing/sony_sony_alpha_a6600_pc_control_842dd38c.json",
+        "configs/camera_profiles/sony_sony_ilce_7m5_pc_control_f5c04507.json",
+        "configs/camera_timing/sony_sony_ilce_7m5_pc_control_f5c04507.json",
+        "configs/camera_timing/sony_ilce_7m5.json",
+        "configs/sony_wifi_references/models/99b98b54c1e0b383068925800387faede366bf32f6a80a5257ebf4b665b97f39.json",
+    ):
+        source = root / relative
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(b"{}")
     (root / "install" / "solartrigger-release-update").write_text(
         "#!/bin/sh\n",
         encoding="utf-8",
@@ -102,6 +117,18 @@ def test_build_release_package_matches_runtime_layout(tmp_path):
         assert "payload/static/js/solartrigger.js" in names
         assert archive.read("payload/static/SolarTrigger_icon.png") == b"test icon"
         assert "payload/static/sounds/contact.wav" in names
+        for relative in (
+            "configs/camera_profiles/nikon_nikon_dsc_d850_8769b3e7.json",
+            "configs/camera_timing/nikon_nikon_dsc_d850_8769b3e7.json",
+            "configs/camera_timing/nikon_d850.json",
+            "configs/camera_profiles/sony_sony_alpha_a6600_pc_control_842dd38c.json",
+            "configs/camera_timing/sony_sony_alpha_a6600_pc_control_842dd38c.json",
+            "configs/camera_profiles/sony_sony_ilce_7m5_pc_control_f5c04507.json",
+            "configs/camera_timing/sony_sony_ilce_7m5_pc_control_f5c04507.json",
+            "configs/camera_timing/sony_ilce_7m5.json",
+            "configs/sony_wifi_references/models/99b98b54c1e0b383068925800387faede366bf32f6a80a5257ebf4b665b97f39.json",
+        ):
+            assert archive.read("payload/" + relative) == (root / relative).read_bytes()
         assert "payload/BUILD_COMMIT" in names
         assert "payload/flask_app/app.py" not in names
         assert "payload/scripts/measure_camera_wakeup.py" not in names

@@ -891,6 +891,7 @@ required = {
     "templates/index.html",
     "static/js/solartrigger.js",
     "static/SolarTrigger_icon.png",
+    "configs/sony_wifi_references/models/99b98b54c1e0b383068925800387faede366bf32f6a80a5257ebf4b665b97f39.json",
 }
 if not required.issubset(files):
     missing = sorted(required - set(files))

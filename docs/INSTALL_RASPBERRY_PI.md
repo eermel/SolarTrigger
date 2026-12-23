@@ -239,6 +239,14 @@ ldd native/sony_sdk/build-native/sony-sdk-bridge
 The service is ready to configure equipment; successful startup does not
 establish a camera's timing capability or qualification.
 
+The ZIP includes the existing USB profiles and timing data for Nikon D850,
+Sony A6600 and Sony A7 V, plus the measured A7 V Wi-Fi model reference. A
+freshly registered A7 V Wi-Fi can use **Validate reference** rather than
+repeat the full model measurements (42 physical reference-check RAW and 17
+timed-validation RAW with the current reference plan). No camera-specific
+validation or credentials are shipped. Existing local measurements take
+precedence over the bundled references.
+
 Connect the iPad/iPhone to the chosen local Wi-Fi network and open
 `https://<hostname>.local`, or `https://192.168.50.1` with the Pi hotspot.
 On an external router, use the Pi's actual LAN IP or hostname. The locally
