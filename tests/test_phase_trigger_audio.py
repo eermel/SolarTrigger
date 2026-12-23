@@ -147,7 +147,7 @@ def test_missing_wav_is_warning_only_and_never_calls_player(
 
     assert played == []
     assert len(logs) == 1
-    assert "WARNING audio file missing:" in logs[0]
+    assert logs[0].startswith("TRIGGER_AUDIO_LOG WARNING audio file missing:")
     assert "missing.wav" in logs[0]
     assert "trigger continues" in logs[0]
 
@@ -179,7 +179,7 @@ def test_audio_playback_exception_is_warning_only(
     )
 
     assert len(logs) == 1
-    assert "WARNING audio playback failed:" in logs[0]
+    assert logs[0].startswith("TRIGGER_AUDIO_LOG WARNING audio playback failed:")
     assert "audio device unavailable" in logs[0]
     assert "trigger continues" in logs[0]
 
@@ -247,3 +247,16 @@ def test_sequence_end_is_played_synchronously_after_phase_runtime():
     )
 
     assert runtime_end < end_sound < summary
+
+
+def test_global_audio_logger_preserves_playback_event_and_tags_diagnostics(monkeypatch):
+    logs = []
+    monkeypatch.setattr(eclipse_trigger, "log", logs.append)
+    eclipse_trigger._log_audio("Audio Jack OK")
+    eclipse_trigger._log_audio("WARNING audio playback failed: test.wav")
+    eclipse_trigger._log_audio("TRIGGER_AUDIO test.wav")
+    assert logs == [
+        "TRIGGER_AUDIO_LOG Audio Jack OK",
+        "TRIGGER_AUDIO_LOG WARNING audio playback failed: test.wav",
+        "TRIGGER_AUDIO test.wav",
+    ]

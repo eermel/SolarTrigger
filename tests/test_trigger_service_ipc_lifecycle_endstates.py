@@ -835,3 +835,50 @@ def test_recovery_uses_frozen_rig_config_without_live_reload(
 
     assert reconciled
     assert reconciled[0]["rigs"][0]["devices"]["camera"]["backend"] == "gphoto2"
+
+
+def test_audio_stdout_is_general_without_changing_capture_or_mirror(tmp_path, monkeypatch):
+    runtime, _servers = _make_runtime(tmp_path)
+    service = _make_service(tmp_path, runtime)
+    logs, events = [], []
+    service.log = lambda text, level, source, rig_id=None: logs.append(
+        (text, level, source, rig_id)
+    )
+    service.emit = lambda event, payload: events.append((event, payload))
+
+    def popen(_cmd, **kwargs):
+        process = CompletedProcess()
+        process.stdout = io.StringIO(
+            "TRIGGER_AUDIO_LOG Audio Jack OK\n"
+            "pygame 2.6.1 (SDL 2.28.4, Python 3.13.5)\n"
+            "INFO global_audio announcements=49\n"
+            "TRIGGER_AUDIO human_wav/sequence_started.wav\n"
+            "TRIGGER_AUDIO_LOG WARNING audio file missing: contact.wav\n"
+            "TRIGGER_AUDIO_LOG ERROR Audio error (contact.wav)\n"
+            "TRIGGER_AUDIO_LOG WARNING audio playback failed: DIAMOND RING.wav\n"
+            "TRIGGER_PHASE partial_before\n"
+            'TRIGGER_PHOTO warning phase="Partial" PHOTO frames=3 [1/500][1/1000][1/2000]\n'
+        )
+        return process
+
+    monkeypatch.setattr("backend.trigger_service.threading.Thread", ImmediateThread)
+    monkeypatch.setattr("backend.trigger_service.subprocess.Popen", popen)
+
+    assert service.start(selected=TRIGGER_SELECTION) is True
+    assert [row for row in logs if row[3] is None] == [
+        ("Audio Jack OK", "info", "trigger", None),
+        ("pygame 2.6.1 (SDL 2.28.4, Python 3.13.5)", "info", "trigger", None),
+        ("INFO global_audio announcements=49", "info", "trigger", None),
+        ("🔊 Sound played: human_wav/sequence_started.wav", "audio", "trigger", None),
+        ("WARNING audio file missing: contact.wav", "warning", "trigger", None),
+        ("ERROR Audio error (contact.wav)", "error", "trigger", None),
+        ("WARNING audio playback failed: DIAMOND RING.wav", "warning", "trigger", None),
+    ]
+    assert ("### Phase 1 — Partial", "phase", "trigger", 1) in logs
+    assert ('phase="Partial" PHOTO frames=3 [1/500][1/1000][1/2000]', "warning", "trigger", 1) in logs
+    assert [payload for event, payload in events if event == "audio_play"] == [
+        {"filename": "human_wav/sequence_started.wav", "source": "trigger", "rig_id": 1}
+    ]
+    assert not any(event == "trigger_phase" and payload["phase"] == "diamond_ring"
+                   for event, payload in events)
+    assert service.state.snapshot("trigger")["rigs"]["1"]["frames_reported"] == 3

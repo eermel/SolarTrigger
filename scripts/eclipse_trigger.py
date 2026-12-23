@@ -398,12 +398,22 @@ def _phase_alerts(schedule, timeline: dict) -> list[tuple[datetime, str]]:
     return sorted(unique_alerts, key=lambda item: item[0])
 
 
+def _log_audio(message: str) -> None:
+    """Identify global audio diagnostics independently of their host RIG."""
+    # Keep the existing playback event unchanged: the supervisor mirrors it
+    # to browsers. Other messages are diagnostic-only, never playback events.
+    if message.startswith("TRIGGER_AUDIO "):
+        log(message)
+    else:
+        log(f"TRIGGER_AUDIO_LOG {message}")
+
+
 def _play_audio_alert(filename: str) -> None:
     """Play one scheduled WAV without ever jeopardizing the trigger runtime."""
     path = SOUNDS_DIR / filename
 
     if not path.is_file():
-        log(
+        _log_audio(
             "WARNING audio file missing: "
             f"{path} — trigger continues without this announcement"
         )
@@ -412,7 +422,7 @@ def _play_audio_alert(filename: str) -> None:
     try:
         audio_service.play(filename)
     except Exception as exc:
-        log(
+        _log_audio(
             "WARNING audio playback failed: "
             f"{filename}: {exc} — trigger continues"
         )
@@ -435,10 +445,10 @@ def _audio_scheduler(alerts, clock, stopped) -> None:
                 stopped.wait(0.25)
         else:
             return
-        audio_service.init(log_fn=log, driver="alsa")
+        audio_service.init(log_fn=_log_audio, driver="alsa")
         audio_service.set_sounds_dir(SOUNDS_DIR)
         pending = [item for item in alerts if item[0] >= clock.now()]
-        log(f"INFO global_audio announcements={len(pending)}")
+        _log_audio(f"INFO global_audio announcements={len(pending)}")
         while pending and not stopped.is_set():
             due = [
                 candidate

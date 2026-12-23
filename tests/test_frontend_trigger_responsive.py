@@ -48,17 +48,31 @@ EVENTS = [
         ("DR AFTER", "22:01:50"), ("C4", "23:00:00"), ("TEND", "23:59:00"),
     ]
 ]
+# These are the backend's actual capture windows. In particular C2 and C3
+# are inside Diamond Ring windows, not the boundaries of Totality PHOTO.
+WINDOWS = [
+    dict(phase=phase, start=f"2027-08-02T{start}Z", end=f"2027-08-02T{end}Z")
+    for phase, start, end in [
+        ("partial", "20:00:00", "21:59:40"),
+        ("diamond_ring", "21:59:40", "22:00:05"),
+        ("totality", "22:00:05", "22:01:25"),
+        ("diamond_ring", "22:01:25", "22:01:50"),
+        ("partial", "22:01:50", "23:59:00"),
+    ]
+]
 SETUP = """
 let _clockAnchorUtcMs = Date.parse('2027-08-02T21:59:50Z'), _clockAnchorPerfMs = 0;
 const _nowAdjustedUtcMs = () => _clockAnchorUtcMs;
 const fmt = n => String(n).padStart(2, '0');
 let operatorStatus = { gps: { timezone_name: 'Europe/Paris' }, prepared: {
   id: 'scenario', valid: true, timeline: {
-    type: 'total', position_type: 'total', totality_s: 90, windows: [],
+    type: 'total', position_type: 'total', totality_s: 90, windows: WINDOWS,
     events: EVENTS
   }
 }};
-""".replace("events: EVENTS", "events: " + json.dumps(EVENTS))
+""".replace("events: EVENTS", "events: " + json.dumps(EVENTS)).replace(
+    "windows: WINDOWS", "windows: " + json.dumps(WINDOWS)
+)
 
 
 def test_timeline_preserves_temporal_positions_and_mobile_countdowns():
@@ -132,16 +146,41 @@ assert.equal(root.querySelectorAll('.eclipse-event-label')[0],labels[0]);
 assert.equal(root.querySelectorAll('.eclipse-table-event')[0],rows[0]);
 assert.equal(rows[3].querySelector('.event-countdown').textContent, '−00:00:10');
 assert(rows[4].className.includes('next'));
+// Check the summary against actual capture windows, including exact
+// half-open boundaries and contacts that do NOT change capture phase.
+const assertPhase = (time, actual, upcoming, remaining) => {
+  _clockAnchorUtcMs = time === null ? NaN : Date.parse('2027-08-02T' + time + 'Z');
+  renderOperatorTimeline();
+  assert.equal(document.getElementById('trigger-timeline-phase').textContent, actual);
+  assert.equal(document.getElementById('trigger-timeline-next-label').textContent, upcoming);
+  assert.equal(document.getElementById('trigger-timeline-next').textContent, remaining);
+  assert.equal(document.getElementById('trigger-timeline-countdown').hidden, remaining === '—');
+};
+assertPhase(null, '—', '—', '—');
+assertPhase('19:59:00', 'WAITING', 'PARTIAL', '00:01:00');
+assertPhase('20:00:00', 'PARTIAL', 'DIAMOND RING', '01:59:40');
+assertPhase('21:59:39', 'PARTIAL', 'DIAMOND RING', '00:00:01');
+assertPhase('21:59:40', 'DIAMOND RING', 'TOTALITY', '00:00:25');
+assertPhase('22:00:00', 'DIAMOND RING', 'TOTALITY', '00:00:05');
+assertPhase('22:00:05', 'TOTALITY', 'DIAMOND RING', '00:01:20');
+assertPhase('22:01:25', 'DIAMOND RING', 'PARTIAL', '00:00:25');
+assertPhase('22:01:30', 'DIAMOND RING', 'PARTIAL', '00:00:20');
+assertPhase('22:01:50', 'PARTIAL', 'END', '01:57:10');
+assertPhase('23:00:00', 'PARTIAL', 'END', '00:59:00');
+assertPhase('23:59:00', 'COMPLETE', '—', '—');
 // A partial eclipse has only five events and no diamond rings.
 operatorStatus.prepared.id = 'partial';
 operatorStatus.prepared.timeline.events = events.filter(e=>['TSTART','C1','MID','C4','TEND'].includes(e.name));
 operatorStatus.prepared.timeline.totality_s = null;
-renderOperatorTimeline();
+operatorStatus.prepared.timeline.windows = [{phase: 'partial', start: events[0].utc, end: events.at(-1).utc}];
+assertPhase('22:00:00', 'PARTIAL', 'END', '01:59:00');
 assert.equal(root.querySelectorAll('.eclipse-event-label').length,5);
 assert.equal(root.querySelectorAll('.eclipse-table-event').length,5);
 operatorStatus.prepared = null;
 renderOperatorTimeline();
 assert.equal(root.querySelectorAll('.eclipse-event-label').length,0);
+assert.equal(document.getElementById('trigger-timeline-phase').textContent, 'Not applied');
+assert.equal(document.getElementById('trigger-timeline-countdown').hidden, true);
 """
     subprocess.run([node, "-e", dom + SETUP + TIMELINE + assertions],
                    check=True, capture_output=True, text=True, timeout=10)
@@ -200,12 +239,15 @@ def test_trigger_viewports_in_chromium():
                     inside: visible || labels.every(r=>r.left>=bounds.left && r.right<=bounds.right),
                     noOverlap: visible || labels.every((r,i)=>labels.every((q,j)=>
                       i===j || r.right<=q.left || q.right<=r.left || r.bottom<=q.top || q.bottom<=r.top)),
-                    tabsFit: [...document.querySelectorAll('#trigger-log-selector button')].every(e=>e.scrollWidth<=e.clientWidth+1)
+                    tabsFit: [...document.querySelectorAll('#trigger-log-selector button')].every(e=>e.scrollWidth<=e.clientWidth+1),
+                    statusFits: [...document.querySelectorAll('.trigger-timeline-status, .timeline-phase-group')].every(e=>e.scrollWidth<=e.clientWidth+1),
+                    statusCentered: getComputedStyle(document.querySelector('.trigger-timeline-status')).justifyContent === 'center' 
                   };
                 }""")
                 assert not measurements["scrolls"], (width, measurements)
                 assert measurements["phone"] == (width <= 600), (width, measurements)
                 assert measurements["rows"] == (4 if width <= 600 else 1), (width, measurements)
                 assert measurements["inside"] and measurements["noOverlap"] and measurements["tabsFit"] and measurements["cellFits"], (width, measurements)
+                assert measurements["statusFits"] and measurements["statusCentered"], (width, measurements)
         finally:
             browser.close()

@@ -5291,6 +5291,35 @@ function operatorDuration(seconds) {
   return `${fmt(Math.floor(n / 3600))}:${fmt(Math.floor(n / 60) % 60)}:${fmt(n % 60)}`;
 }
 
+// Presentation only: windows are the authoritative schedule from the runtime.
+function renderOperatorPhaseStatus(timeline, now) {
+  const phaseLabel = document.getElementById('trigger-timeline-phase');
+  const nextLabel = document.getElementById('trigger-timeline-next-label');
+  const countdown = document.getElementById('trigger-timeline-countdown');
+  const timeLabel = document.getElementById('trigger-timeline-next');
+  const formatPhase = phase => phase.replaceAll('_', ' ').toUpperCase();
+  let actual = timeline ? '—' : 'Not applied';
+  let next = '—', deadline = null;
+  if (timeline && Number.isFinite(now)) {
+    const windows = timeline.windows;
+    const end = Date.parse(timeline.end || timeline.events.at(-1).utc);
+    if (now >= end) {
+      actual = 'COMPLETE';
+    } else {
+      actual = 'WAITING';
+      const current = windows.find(w => Date.parse(w.start) <= now && now < Date.parse(w.end));
+      if (current) actual = formatPhase(current.phase);
+      const upcoming = windows.find(w => Date.parse(w.start) > now);
+      next = upcoming ? formatPhase(upcoming.phase) : 'END';
+      deadline = upcoming ? Date.parse(upcoming.start) : end;
+    }
+  }
+  phaseLabel.textContent = actual;
+  nextLabel.textContent = next;
+  countdown.hidden = !Number.isFinite(deadline);
+  timeLabel.textContent = countdown.hidden ? '—' : operatorDuration((deadline - now) / 1000);
+}
+
 function renderOperatorTimeline() {
   const root = document.getElementById('trigger-contacts');
   if (!root) return;
@@ -5304,8 +5333,7 @@ function renderOperatorTimeline() {
     for (const id of ['trig-eclipse-type2', 'trig-eclipse-type-gps', 'trigger-totality-duration', 'trigger-timeline-next']) {
       document.getElementById(id).textContent = '—';
     }
-    document.getElementById('trigger-timeline-phase').textContent = 'Not applied';
-    document.getElementById('trigger-timeline-next-label').textContent = 'Next event';
+    renderOperatorPhaseStatus(null, NaN);
     return;
   }
   const events = timeline.events.map(event => ({...event, ms: Date.parse(event.utc)}));
@@ -5410,8 +5438,9 @@ function renderOperatorTimeline() {
     plot.appendChild(svg);
     root.replaceChildren(chart, table);
   }
-  if (!Number.isFinite(_clockAnchorUtcMs) || !Number.isFinite(_clockAnchorPerfMs)) return;
-  const now = _nowAdjustedUtcMs();
+  const now = Number.isFinite(_clockAnchorUtcMs) && Number.isFinite(_clockAnchorPerfMs)
+    ? _nowAdjustedUtcMs() : NaN;
+  renderOperatorPhaseStatus(timeline, now);
   if (!Number.isFinite(now)) return;
   const elapsed = position(now);
   root.querySelector('.eclipse-track-elapsed').style.clipPath = `inset(0 ${100 - elapsed}% 0 0)`;
@@ -5427,11 +5456,6 @@ function renderOperatorTimeline() {
       (delta < 0 ? '−' : '+') + operatorDuration(Math.abs(delta) / 1000);
   });
   root.querySelectorAll('.eclipse-milestone').forEach((dot, index) => dot.classList.toggle('past', events[index].ms <= now));
-  const window = timeline.windows.find(w => Date.parse(w.start) <= now && now < Date.parse(w.end));
-  document.getElementById('trigger-timeline-phase').textContent = now < start ? 'WAITING'
-    : now >= end ? 'COMPLETE' : (window?.phase || 'waiting').replaceAll('_', ' ').toUpperCase();
-  document.getElementById('trigger-timeline-next-label').textContent = next < 0 ? 'Sequence ended' : 'NEXT · ' + events[next].name;
-  document.getElementById('trigger-timeline-next').textContent = next < 0 ? '—' : operatorDuration((events[next].ms - now) / 1000);
 }
 
 function requestConfigFilename(title, initial, append = false) {

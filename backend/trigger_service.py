@@ -760,7 +760,7 @@ class TriggerService:
         )
 
     def _log_rig(self, rig_id, text, level="info"):
-        """Log one trigger event with explicit RIG ownership.
+        """Log one trigger event with explicit RIG ownership (None for General).
 
         Legacy/injected log functions used by tests may still accept only
         (text, level, source), so retain compatibility with that contract.
@@ -1398,6 +1398,33 @@ class TriggerService:
         )
 
     @staticmethod
+    def _audio_diagnostic_event(line):
+        """Decode global audio diagnostics, including legacy child output."""
+        if line == "TRIGGER_AUDIO_LOG" or line.startswith("TRIGGER_AUDIO_LOG "):
+            message = line[len("TRIGGER_AUDIO_LOG"):].strip()
+        elif line.startswith((
+            "INFO global_audio ", "Audio Jack OK",
+            "WARNING audio file missing:", "WARNING audio playback failed:",
+            "WARNING Sound file not found:", "WARNING pygame is not installed",
+            "ERROR Audio error (", "pygame.mixer ",
+            "pygame ", "Hello from the pygame community.",
+        )):
+            # pygame's import banner is written directly to stdout, and an
+            # older child may not yet tag its other audio diagnostics.
+            message = line
+        else:
+            return None
+        if not message:
+            return "Malformed trigger event: TRIGGER_AUDIO_LOG", "error"
+        if message.startswith("ERROR "):
+            level = "error"
+        elif message.startswith(("WARNING ", "pygame.mixer ")):
+            level = "warning"
+        else:
+            level = "info"
+        return message, level
+
+    @staticmethod
     def _runtime_log_event(line):
         phase_events = {
             "partial_before": ("Phase 1 — Partial", "partial"),
@@ -1731,6 +1758,16 @@ class TriggerService:
                                     "rig_id": rig_id,
                                 },
                             )
+
+                        message, audio_level, _ = self._runtime_log_event(line)
+                        self._log_rig(None, message, audio_level)
+                        continue
+
+                    audio_diagnostic = self._audio_diagnostic_event(line)
+                    if audio_diagnostic is not None:
+                        message, audio_level = audio_diagnostic
+                        self._log_rig(None, message, audio_level)
+                        continue
 
                     frames = _reported_photo_frames(line)
                     if frames is not None:
