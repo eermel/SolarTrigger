@@ -295,6 +295,7 @@ def build_fresh_install(
         "flask_app/app.py",
         "flask_app/templates/index.html",
         "flask_app/static/js/solartrigger.js",
+        "flask_app/static/SolarTrigger_icon.png",
         "Sounds/contact.wav",
         "configs/photo_cfg/photo_default.json",
     }

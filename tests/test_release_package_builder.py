@@ -74,6 +74,7 @@ def _fake_repo(tmp_path):
         "body{}\n",
         encoding="utf-8",
     )
+    (flask / "static" / "SolarTrigger_icon.png").write_bytes(b"test icon")
     return root
 
 
@@ -99,6 +100,7 @@ def test_build_release_package_matches_runtime_layout(tmp_path):
         assert "payload/wsgi.py" in names
         assert "payload/templates/index.html" in names
         assert "payload/static/js/solartrigger.js" in names
+        assert archive.read("payload/static/SolarTrigger_icon.png") == b"test icon"
         assert "payload/static/sounds/contact.wav" in names
         assert "payload/BUILD_COMMIT" in names
         assert "payload/flask_app/app.py" not in names
@@ -185,3 +187,16 @@ def test_real_update_package_embeds_validation_persistence_helper(tmp_path):
         'CAMERA_VALIDATION_DIR = CAMERA_CHARACTERIZATION_DIR / "validation"'
         in runtime_paths
     )
+
+
+def test_build_release_rejects_missing_application_icon(tmp_path):
+    root = _fake_repo(tmp_path)
+    (root / "flask_app/static/SolarTrigger_icon.png").unlink()
+    output = tmp_path / "missing-icon.zip"
+    try:
+        build_release_package.build_release(root, output, "1.2")
+    except FileNotFoundError as exc:
+        assert "static/SolarTrigger_icon.png" in str(exc)
+    else:
+        raise AssertionError("release without its application icon was accepted")
+    assert not output.exists()

@@ -688,18 +688,19 @@ fi
 # Application Flask, template principal et assets frontend.
 if [ -f "$PACKAGE_DIR/flask_app/app.py" ] && \
    [ -f "$PACKAGE_DIR/flask_app/templates/index.html" ] && \
+   [ -f "$PACKAGE_DIR/flask_app/static/SolarTrigger_icon.png" ] && \
    [ -d "$PACKAGE_DIR/flask_app/static/js" ] && \
    [ -d "$PACKAGE_DIR/flask_app/static/css" ]; then
     cp "$PACKAGE_DIR/flask_app/app.py" "$APP_DIR/app.py"
     cp "$PACKAGE_DIR/flask_app/templates/index.html" "$APP_DIR/templates/index.html"
 
-    # Remplacement complet des assets frontend : aucune relique ancienne.
+    # Copy the complete frontend tree, including root-level images/icons.
+    # Keep the canonical audio assets already deployed under static/sounds.
     rm -rf "$APP_DIR/static/js" "$APP_DIR/static/css"
     mkdir -p "$APP_DIR/static/js" "$APP_DIR/static/css"
-    cp -a "$PACKAGE_DIR/flask_app/static/js/." "$APP_DIR/static/js/"
-    cp -a "$PACKAGE_DIR/flask_app/static/css/." "$APP_DIR/static/css/"
+    cp -a "$PACKAGE_DIR/flask_app/static/." "$APP_DIR/static/"
 
-    success "app.py + index.html + assets CSS/JS → $APP_DIR"
+    success "app.py + index.html + frontend assets (including icon) → $APP_DIR"
 else
     error "Incomplete Flask runtime in $PACKAGE_DIR/flask_app"
 fi
@@ -872,6 +873,7 @@ required = {
     "scripts/eclipse_trigger.py",
     "templates/index.html",
     "static/js/solartrigger.js",
+    "static/SolarTrigger_icon.png",
 }
 if not required.issubset(files):
     missing = sorted(required - set(files))

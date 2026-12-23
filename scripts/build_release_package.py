@@ -230,6 +230,7 @@ def build_release(
         "scripts/eclipse_trigger.py",
         "templates/index.html",
         "static/js/solartrigger.js",
+        "static/SolarTrigger_icon.png",
         "Sounds/contact.wav",
         "configs/photo_cfg/photo_default.json",
         "install/solartrigger-release-update",
