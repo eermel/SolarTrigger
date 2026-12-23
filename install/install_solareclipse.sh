@@ -17,6 +17,7 @@
 #     3. Dépendances système (Python, gphoto2, pygame, gpsd...)
 #     3b. libgphoto2 2.5.34 compilée (support Sony A7V / ILCE-7M5)
 #     3c. SDK ZWO EAF pour focuseur (optionnel, depuis vendor/eaf_sdk/)
+#     3d. SDK Sony Camera Remote (optional, local licensed archive)
 #     4. Scripts SolarEclipse + backend/services/plugins
 #     5. Flask + Nginx + gunicorn/gthread (HTTPS local + WebSocket)
 #     6. GPS (USB gpsd/chrony + source smartphone via navigateur HTTPS)
@@ -493,6 +494,63 @@ fi
 
 
 # ════════════════════════════════════════════════════════════
+# STEP 3d — Sony Wi-Fi SDK (optional)
+# ════════════════════════════════════════════════════════════
+step "STEP 3d — Sony Camera Remote SDK (Wi-Fi, optional)"
+SONY_SDK_ROOT="/opt/solartrigger/sony-sdk/SimpleCli"
+SONY_SDK_ARCHIVE_NAME="CrSDK_v2.02.00_20260610a_Linux64ARMv8.zip"
+SONY_SDK_HELPER="$PACKAGE_DIR/install/prepare_sony_sdk.py"
+SONY_WIFI_ENABLED=false
+if [ -e "$SONY_SDK_ROOT" ] || [ -L "$SONY_SDK_ROOT" ]; then
+    /usr/bin/python3 -I "$SONY_SDK_HELPER" --check
+    SONY_WIFI_ENABLED=true
+else
+    info "Sony Wi-Fi camera control requires a separately licensed Sony SDK."
+    info "USB cameras and browser Wi-Fi do not require this SDK."
+    info "Obtain the SDK from Sony and accept its licence before continuing:"
+    info "https://support.d-imaging.sony.co.jp/app/sdk/licenseagreement_d/en.html"
+    SONY_ARCH=$(uname -m)
+    info "Host architecture: $SONY_ARCH"
+    SONY_ARCHIVE_DEFAULT=""
+    SONY_DEFAULT=n
+    if [ "$SONY_ARCH" = "aarch64" ]; then
+        SONY_ARCHIVE_DEFAULT="$USER_HOME/$SONY_SDK_ARCHIVE_NAME"
+        if [ ! -f "$SONY_ARCHIVE_DEFAULT" ] && [ -f "$PACKAGE_DIR/$SONY_SDK_ARCHIVE_NAME" ]; then
+            SONY_ARCHIVE_DEFAULT="$PACKAGE_DIR/$SONY_SDK_ARCHIVE_NAME"
+        fi
+        if [ -f "$SONY_ARCHIVE_DEFAULT" ]; then
+            SONY_DEFAULT=y
+        fi
+    fi
+    read -r -p "Enable Sony Wi-Fi camera control? (y/n) [default: $SONY_DEFAULT]: " DO_SONY_WIFI
+    DO_SONY_WIFI=${DO_SONY_WIFI:-$SONY_DEFAULT}
+    case "$DO_SONY_WIFI" in
+        y|Y)
+            read -r -p "Local licensed Sony SDK ZIP [$SONY_ARCHIVE_DEFAULT]: " SONY_ARCHIVE
+            SONY_ARCHIVE=${SONY_ARCHIVE:-$SONY_ARCHIVE_DEFAULT}
+            if [[ "$SONY_ARCHIVE" == "~/"* ]]; then
+                SONY_ARCHIVE="$USER_HOME/${SONY_ARCHIVE:2}"
+            fi
+            [ -f "$SONY_ARCHIVE" ] || error "Sony SDK ZIP not found: $SONY_ARCHIVE"
+            if [ "$SONY_ARCH" = "aarch64" ] && [ "$(basename "$SONY_ARCHIVE")" = "$SONY_SDK_ARCHIVE_NAME" ]; then
+                info "The tested ARM64 archive is checked against its recorded SHA-256."
+                /usr/bin/python3 -I "$SONY_SDK_HELPER" "$SONY_ARCHIVE"
+            else
+                read -r -p "Trusted archive SHA-256 (64 hexadecimal digits): " SONY_SHA256
+                /usr/bin/python3 -I "$SONY_SDK_HELPER" "$SONY_ARCHIVE" --sha256 "$SONY_SHA256"
+            fi
+            SONY_WIFI_ENABLED=true
+            ;;
+        n|N)
+            info "Sony Wi-Fi camera SDK skipped by operator."
+            ;;
+        *)
+            error "Invalid Sony Wi-Fi installation choice (expected y or n)."
+            ;;
+    esac
+fi
+
+# ════════════════════════════════════════════════════════════
 # STEP 4 — Install SolarEclipse runtime
 # ════════════════════════════════════════════════════════════
 step "STEP 4 — Install SolarEclipse runtime"
@@ -758,12 +816,16 @@ if __name__ == "__main__":
     socketio.run(app)
 EOL
 
-# Compile the native Sony bridge on this machine, if the operator installed
-# the official matching Linux SDK. No compiler outputs or Sony SDK are shipped
-# in SolarTrigger ZIPs. The resulting runtime files enter the immutable manifest.
-info "Preparing optional Sony Wi-Fi native runtime..."
-/usr/bin/python3 -I "$PACKAGE_DIR/install/build_sony_runtime.py" \
-    "$PACKAGE_DIR" "$RELEASE_DIR"
+# Compile from the project's sources after explicit SDK selection. No mock
+# fallback: SDK, compilation or handshake failures are installation errors.
+if [ "$SONY_WIFI_ENABLED" = true ]; then
+    step "STEP 5b — Compile and verify Sony Wi-Fi native bridge"
+    /usr/bin/python3 -I "$PACKAGE_DIR/install/build_sony_runtime.py" \
+        "$PACKAGE_DIR" "$RELEASE_DIR" --require
+    success "Sony Wi-Fi native runtime compiled and verified."
+else
+    info "Sony Wi-Fi camera control not installed (USB cameras and browser Wi-Fi remain available)."
+fi
 
 # Finaliser le manifeste de la release bootstrap et sceller le code.  Les
 # répertoires caméra et var/venv sont des liens vers la persistance partagée et
@@ -1353,6 +1415,11 @@ if [ "$SETUP_HOTSPOT" = "y" ]; then
     echo -e "  ${CYAN}Offline field URL${NC}: ${YELLOW}https://192.168.50.1${NC}"
 fi
 echo -e "  ${CYAN}Hotspot WiFi${NC}    : ${YELLOW}$WIFI_SSID${NC} / ${YELLOW}$WIFI_PASS${NC}"
+if [ "$SONY_WIFI_ENABLED" = true ]; then
+    echo -e "  ${CYAN}Sony Wi-Fi cameras${NC}: ${GREEN}Native bridge verified; register and characterize cameras in System.${NC}"
+else
+    echo -e "  ${CYAN}Sony Wi-Fi cameras${NC}: Not installed (USB cameras and browser Wi-Fi available)."
+fi
 echo -e "  ${CYAN}Application${NC}     : ${YELLOW}$APP_DIR${NC}"
 echo -e "  ${CYAN}Scripts runtime${NC} : ${YELLOW}$SCRIPTS_DIR${NC}"
 echo -e "  ${CYAN}Fichiers audio${NC}  : ${YELLOW}$SOUNDS_DIR${NC}"

@@ -92,56 +92,53 @@ Replace `airone@trigger1` with the account and hostname chosen when preparing
 the new Pi. The ZIP is the application payload; it is not an OS image and
 does not contain all system/Python dependencies or the proprietary Sony SDK.
 
-## 3. Optional: prepare the local Sony Camera Remote SDK
+## 3. Optional: obtain the Sony Camera Remote SDK ZIP
 
 Skip this section when using only USB cameras. The local browser Wi-Fi network
 will still work.
 
-The archive contains the project's bridge C++/CMake sources, not a precompiled
-Sony executable. The official SDK must be obtained separately under Sony's
-license. Use the supported Linux SDK for the architecture of the target
-machine (`uname -m`; for a 64-bit Pi typically `aarch64`). The previously
-tested A7 V development configuration used SDK 2.02.00. Other versions and
-architectures require qualification; the installer does not claim that every
-camera or SDK version works.
+The Solar Trigger archive contains the project's bridge C++/CMake sources, not
+a precompiled Sony executable or the proprietary SDK. Obtain the official SDK
+separately from [Sony's SDK licence page](https://support.d-imaging.sony.co.jp/app/sdk/licenseagreement_d/en.html)
+and accept the licence before using it. Select the matching Linux SDK for the
+target architecture (`uname -m`; a 64-bit Pi typically reports `aarch64`).
 
-Extract the official SDK on the Pi. Locate its `SimpleCli` directory and
-install it into a root-managed location. Example, assuming the SDK has been
-extracted under `~/dev/sony-sdk/SimpleCli`:
+The ARM64 archive used for the successful Pi 3 native build and IPC hello test is
+`CrSDK_v2.02.00_20260610a_Linux64ARMv8.zip`. Copy the **original ZIP, without
+extracting it**, into the operator's home directory on the Pi (or the extracted
+Solar Trigger installation directory). For example:
 
 ```bash
-SDK="$HOME/dev/sony-sdk/SimpleCli"
-test -f "$SDK/app/CRSDK/CameraRemote_SDK.h"
-test -f "$SDK/external/crsdk/libCr_Core.so"
-
-sudo install -d -o root -g root -m 0755 /opt/solartrigger/sony-sdk
-# Only copy a trusted, official SDK. Dereference the SDK's own library links.
-sudo cp -aL "$SDK" /opt/solartrigger/sony-sdk/
-sudo chown -R root:root /opt/solartrigger/sony-sdk
-sudo chmod -R go-w /opt/solartrigger/sony-sdk
+scp CrSDK_v2.02.00_20260610a_Linux64ARMv8.zip airone@trigger1:~/
 ```
 
-Expected layout:
+Its reference SHA-256, measured from the archive used for the Pi 3 test, is:
 
 ```text
-/opt/solartrigger/sony-sdk/SimpleCli/
-  app/CRSDK/CameraRemote_SDK.h
-  app/CRSDK/CrDeviceProperty.h
-  external/crsdk/libCr_Core.so
-  external/crsdk/...                (remaining SDK libraries/adapters)
+556a80b237af4010da85e1f6280e8f57286d3cdbec498388624b3e43f50904f5
 ```
 
-Keep the complete SDK library directory; the core library alone is insufficient.
-Install any additional OS library dependencies specified by Sony for the chosen
-SDK. Do not copy SDK binaries from another CPU architecture.
+This digest is not a Sony signature. Other SDK files (including x86-64 Linux)
+require a trusted SHA-256 supplied by the operator and matching 64-bit ELF
+architecture. Different SDK versions and hardware still require qualification.
 
-The installer installs the compiler and CMake, compiles the native bridge on
-the target machine, installs the SDK runtime libraries beside the bridge and
-checks the native IPC hello handshake without taking a photo. It then includes
-these local artifacts in the immutable release manifest. Compilation or
-handshake failure is an installation error, not a fallback to a mock bridge.
-Without an installed SDK, the installer explicitly reports USB-only camera
-operation; a later update can add Sony Wi-Fi after SDK preparation.
+During STEP 3d, the installer:
+
+- Reuses an existing root-owned SDK after verifying its layout and architecture.
+- Otherwise offers to install the local Sony ZIP. If the tested ARM64 archive
+  is already in the operator's home or package directory, the default is Yes.
+  Enter the path of a different downloaded ZIP when appropriate.
+- Verifies the SHA-256, safely extracts the nested `SimpleCli.zip` and installs
+  only the needed headers and complete SDK library/adapter directory under
+  `/opt/solartrigger/sony-sdk/SimpleCli`. It never overwrites an existing SDK
+  or downloads a proprietary archive automatically.
+- If the operator declines, installs without Sony Wi-Fi camera control.
+
+STEP 5b compiles the native bridge on the target machine with one build job,
+installs its SDK runtime libraries beside the bridge, and checks its native
+IPC hello handshake without taking a photo. The generated artifacts enter the
+immutable release manifest. If Sony Wi-Fi was selected, any SDK preparation,
+compilation or handshake failure aborts installation; there is no mock fallback.
 
 The bridge build is source-based and not tied to Raspberry Pi hardware.
 Compilation on other Linux hosts is possible when the compiler, system
@@ -183,8 +180,11 @@ During installation:
 - A standard INDI installation is included; the optional ZWO driver/SDK
   depends on the device and available system packages. For the direct ZWO
   SDK fallback, see `vendor/eaf_sdk/README.txt` in the extracted ZIP.
-- Allow the native Sony bridge build to finish when the optional SDK is
-  installed. The build is single-job to limit memory consumption.
+- At STEP 3d, enable Sony Wi-Fi camera control if required and confirm the
+  downloaded SDK ZIP; extraction and verification are automatic.
+- Allow the native Sony bridge build at STEP 5b to finish. The build is
+  single-job to limit memory consumption. The final summary explicitly reports
+  whether the native bridge was verified or Sony Wi-Fi was skipped.
 - Reboot when requested, and reconnect using the new hostname if renamed.
 
 The installed application and persistent data are separate:
@@ -306,6 +306,22 @@ derived runtime files before sealing and activating the release. A failed
 build leaves the previous active release selected. Do not discard the local
 SDK on a Sony-enabled installation. Rollback reuses the already built bridge
 in the selected previous immutable release; it does not recompile it.
+
+**Enable Sony Wi-Fi on an existing USB-only release:** from the extracted
+new trusted installation package, prepare the licensed SDK without changing
+the active release:
+
+```bash
+sudo /usr/bin/python3 -I install/prepare_sony_sdk.py \
+  "$HOME/CrSDK_v2.02.00_20260610a_Linux64ARMv8.zip"
+```
+
+For other SDK filenames/architectures, add `--sha256 <trusted-digest>`. If
+the SDK is already installed, use `sudo /usr/bin/python3 -I
+install/prepare_sony_sdk.py --check` instead. Then apply a new versioned update
+ZIP using the normal System update procedure; the updater compiles the bridge
+from sources. This does not require reinstalling Raspberry Pi OS or modifying
+a sealed release.
 
 **Migration from an older installed release updater:** the old root helper
 does not contain the Sony build step. Before the first source-based update,
