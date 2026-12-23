@@ -24,8 +24,9 @@ La procédure standard utilise une release versionnée, avec les données et
 caractérisations conservées dans `~/solartrigger/var`, indépendamment de la
 release active. Les ZIP ne contiennent pas le SDK propriétaire Sony. Le
 bridge est compilé sur la machine cible à partir des sources. L’installateur
-propose de vérifier et d’extraire le ZIP Sony Linux fourni séparément, ou de
-réutiliser un SDK déjà installé. Un appareil USB et un
+propose de vérifier et d’extraire le ZIP Sony Linux fourni séparément, de
+télécharger le ZIP ARM64 de référence depuis le miroir du projet après accord,
+ou de réutiliser un SDK déjà installé. Un appareil USB et un
 navigateur Wi-Fi ne nécessitent pas le SDK Sony.
 
 Pour le terrain, configurer jusqu'à quatre RIGs, synchroniser le GPS,

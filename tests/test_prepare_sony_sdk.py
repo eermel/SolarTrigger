@@ -4,6 +4,7 @@ import io
 from pathlib import Path
 import stat
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -138,6 +139,102 @@ class PrepareSonySdkTests(unittest.TestCase):
         self.assertIn('"$SONY_SDK_HELPER" --check', script)
         self.assertIn('"$PACKAGE_DIR" "$RELEASE_DIR" --require', script)
         self.assertIn("Sony Wi-Fi camera SDK skipped by operator.", script)
+
+
+class SonySdkDownloadTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.destination = self.root / installer.ARM_ARCHIVE
+        self.payload = b"pinned test archive"
+        for name, value in (
+            ("_architecture", "aarch64"),
+            ("ARM_SHA256", hashlib.sha256(self.payload).hexdigest()),
+        ):
+            patcher = (patch.object(installer, name, return_value=value)
+                       if name == "_architecture" else patch.object(installer, name, value))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_wget(self, codes, payload=None):
+        calls = []
+
+        def run(command, *, timeout, check):
+            calls.append(command)
+            self.assertEqual(command[-1], installer.ARM_MIRROR)
+            self.assertIn("--no-config", command)
+            self.assertIn("--no-netrc", command)
+            self.assertIn("--max-redirect=0", command)
+            self.assertEqual(timeout, 1800)
+            code = codes.pop(0)
+            Path(command[command.index("-O") + 1]).write_bytes(
+                self.payload if payload is None else payload
+            )
+            result = subprocess.CompletedProcess(command, code)
+            if check:
+                result.check_returncode()
+            return result
+        return run, calls
+
+    def test_https_success_never_disables_certificates(self):
+        run, calls = self.fake_wget([0])
+        with patch.object(installer.subprocess, "run", side_effect=run):
+            installer.download_arm64_archive(self.destination)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("--no-check-certificate", calls[0])
+        self.assertEqual(self.destination.read_bytes(), self.payload)
+        self.assertEqual(list(self.root.iterdir()), [self.destination])
+
+    def test_tls_verification_failure_retries_only_pinned_mirror(self):
+        run, calls = self.fake_wget([5, 0])
+        with patch.object(installer.subprocess, "run", side_effect=run):
+            installer.download_arm64_archive(self.destination)
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("--no-check-certificate", calls[0])
+        self.assertIn("--no-check-certificate", calls[1])
+        self.assertEqual(self.destination.read_bytes(), self.payload)
+
+    def test_fallback_with_wrong_digest_never_publishes(self):
+        run, calls = self.fake_wget([5, 0], payload=b"modified archive")
+        with patch.object(installer.subprocess, "run", side_effect=run):
+            with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+                installer.download_arm64_archive(self.destination)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_ordinary_download_error_does_not_bypass_tls(self):
+        run, calls = self.fake_wget([4])
+        with patch.object(installer.subprocess, "run", side_effect=run):
+            with self.assertRaises(subprocess.CalledProcessError):
+                installer.download_arm64_archive(self.destination)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("--no-check-certificate", calls[0])
+        self.assertFalse(self.destination.exists())
+
+    def test_existing_archive_not_overwritten(self):
+        self.destination.write_bytes(b"existing")
+        with patch.object(installer.subprocess, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "already exists"):
+                installer.download_arm64_archive(self.destination)
+            run.assert_not_called()
+        self.assertEqual(self.destination.read_bytes(), b"existing")
+
+    def test_x86_cannot_download_arm_archive(self):
+        with patch.object(installer, "_architecture", return_value="x86_64"), \
+                patch.object(installer.subprocess, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "only the pinned ARM64"):
+                installer.download_arm64_archive(self.destination)
+            run.assert_not_called()
+
+    def test_installer_requires_mirror_consent_and_runs_download_unprivileged(self):
+        script = (Path(__file__).resolve().parents[1] / "install/install_solareclipse.sh").read_text()
+        self.assertIn("Have you accepted Sony's licence and authorize downloading", script)
+        self.assertIn('sudo -u "$CURRENT_USER" -H /usr/bin/python3 -I "$SONY_SDK_HELPER"', script)
+        self.assertIn('--download-arm64 "$SONY_ARCHIVE"', script)
+        self.assertLess(script.index('DO_SONY_DOWNLOAD'), script.index('--download-arm64 "$SONY_ARCHIVE"'))
+        self.assertLess(script.index('--download-arm64 "$SONY_ARCHIVE"'),
+                        script.index('/usr/bin/python3 -I "$SONY_SDK_HELPER" "$SONY_ARCHIVE"'))
 
 
 if __name__ == "__main__":

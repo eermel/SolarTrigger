@@ -104,9 +104,11 @@ and accept the licence before using it. Select the matching Linux SDK for the
 target architecture (`uname -m`; a 64-bit Pi typically reports `aarch64`).
 
 The ARM64 archive used for the successful Pi 3 native build and IPC hello test is
-`CrSDK_v2.02.00_20260610a_Linux64ARMv8.zip`. Copy the **original ZIP, without
-extracting it**, into the operator's home directory on the Pi (or the extracted
-Solar Trigger installation directory). For example:
+`CrSDK_v2.02.00_20260610a_Linux64ARMv8.zip`. Either let STEP 3d download the
+pinned archive from the Solar Trigger project mirror after explicit licence
+and download confirmation, or copy the **original ZIP, without extracting
+it**, into the operator's home directory on the Pi (or the extracted Solar
+Trigger installation directory). For example:
 
 ```bash
 scp CrSDK_v2.02.00_20260610a_Linux64ARMv8.zip airone@trigger1:~/
@@ -128,10 +130,20 @@ During STEP 3d, the installer:
 - Otherwise offers to install the local Sony ZIP. If the tested ARM64 archive
   is already in the operator's home or package directory, the default is Yes.
   Enter the path of a different downloaded ZIP when appropriate.
-- Verifies the SHA-256, safely extracts the nested `SimpleCli.zip` and installs
-  only the needed headers and complete SDK library/adapter directory under
-  `/opt/solartrigger/sony-sdk/SimpleCli`. It never overwrites an existing SDK
-  or downloads a proprietary archive automatically.
+- If the default ARM64 ZIP is absent and Sony Wi-Fi was selected, offers to
+  download the pinned version from the project's mirror:
+  `https://maison.erwanermel.com/solartrigger/CrSDK_v2.02.00_20260610a_Linux64ARMv8.zip`.
+  Confirm that the Sony licence has been accepted and authorize the download.
+  This optional download needs Internet access, runs without root privileges
+  and first attempts normal HTTPS certificate validation. Only a certificate
+  verification failure permits retrying that fixed URL without certificate
+  validation; redirects are disabled and the fixed reference SHA-256 must
+  match before the ZIP is published under its final name. No system-wide TLS
+  setting is changed. The certificate should be renewed by the mirror owner.
+- Verifies the SHA-256 again during installation, safely extracts the nested
+  `SimpleCli.zip` and installs only the needed headers and complete SDK
+  library/adapter directory under `/opt/solartrigger/sony-sdk/SimpleCli`.
+  It never overwrites an existing SDK or a local archive.
 - If the operator declines, installs without Sony Wi-Fi camera control.
 
 STEP 5b compiles the native bridge on the target machine with one build job,

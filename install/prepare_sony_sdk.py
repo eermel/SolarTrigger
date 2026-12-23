@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Install an operator-supplied Sony SDK ZIP into the root-managed SDK store.
 
-The Sony licence must be accepted separately. No network access, no vendor
-code execution, and no changes to an installed SolarTrigger release.
+The Sony licence must be accepted separately. A separately invoked unprivileged
+download can retrieve the pinned ARM64 archive from the project mirror.
+Installation itself is offline, with no vendor code execution and no changes
+to an installed SolarTrigger release.
 """
 from __future__ import annotations
 
@@ -17,11 +19,13 @@ import re
 import shutil
 import stat
 import struct
+import subprocess
 import tempfile
 import zipfile
 
 SDK_ROOT = Path("/opt/solartrigger/sony-sdk/SimpleCli")
 ARM_ARCHIVE = "CrSDK_v2.02.00_20260610a_Linux64ARMv8.zip"
+ARM_MIRROR = f"https://maison.erwanermel.com/solartrigger/{ARM_ARCHIVE}"
 # SHA-256 of the archive used for the successful Pi 3 ARM64 build.
 # This is a reference digest, not a vendor signature.
 ARM_SHA256 = "556a80b237af4010da85e1f6280e8f57286d3cdbec498388624b3e43f50904f5"
@@ -46,6 +50,46 @@ def _expected_digest(archive: Path, sha256: str | None, architecture: str) -> st
     if not sha256 or not re.fullmatch(r"[a-fA-F0-9]{64}", sha256):
         raise RuntimeError("Provide the trusted archive's SHA-256 (64 hexadecimal digits)")
     return sha256.lower()
+
+
+def download_arm64_archive(destination: Path) -> None:
+    """Download only the pinned project ARM64 archive, without root privileges."""
+    if _architecture() not in {"aarch64", "arm64"}:
+        raise RuntimeError("The project mirror provides only the pinned ARM64 SDK")
+    if destination.name != ARM_ARCHIVE:
+        raise RuntimeError(f"Download destination must be named {ARM_ARCHIVE}")
+    if destination.exists() or destination.is_symlink():
+        raise RuntimeError(f"SDK archive already exists; refusing to overwrite: {destination}")
+
+    # Stay on the specified mirror without credentials, redirects or user
+    # wgetrc settings. The normal TLS validation is attempted first.
+    with tempfile.TemporaryDirectory(prefix=".sony-download-", dir=destination.parent) as tmp:
+        part = Path(tmp) / "sdk.zip.part"
+        command = [
+            "/usr/bin/wget", "--no-config", "--no-netrc", "--max-redirect=0",
+            "--timeout=30", "--tries=3", "-O", str(part),
+        ]
+        result = subprocess.run([*command, ARM_MIRROR], timeout=1800, check=False)
+        if result.returncode == 5:  # Wget SSL verification error.
+            # The operator explicitly accepted this mirror and checksum.
+            # Only this single, fixed download may bypass TLS authentication.
+            print("Mirror TLS verification failed; retrying only the pinned archive with mandatory SHA-256 verification.", flush=True)
+            subprocess.run([*command, "--no-check-certificate", ARM_MIRROR],
+                           timeout=1800, check=True)
+        else:
+            result.check_returncode()
+
+        if part.stat().st_size > MAX_ARCHIVE:
+            raise RuntimeError("SDK archive exceeds size limit")
+        with part.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != ARM_SHA256:
+            raise RuntimeError("Downloaded Sony SDK archive SHA-256 mismatch; refusing installation")
+
+        # Publish only verified bytes, atomically and without overwriting even
+        # if another process created the destination during the download.
+        os.link(part, destination)
+    print(f"Sony SDK download SHA-256 verified: {destination}", flush=True)
 
 
 def _snapshot(archive: Path, destination: Path, expected: str) -> None:
@@ -213,12 +257,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", nargs="?", type=Path)
     parser.add_argument("--sha256")
-    parser.add_argument("--check", action="store_true", help="verify the already-installed SDK")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="verify the already-installed SDK")
+    mode.add_argument("--download-arm64", action="store_true",
+                      help="download the pinned ARM64 mirror archive as an ordinary user")
     args = parser.parse_args()
-    if os.geteuid() != 0:
-        parser.error("run as root (sudo)")
+    if args.download_arm64:
+        if os.geteuid() == 0:
+            parser.error("download must run as an unprivileged user")
+        if args.archive is None or args.sha256 is not None:
+            parser.error("--download-arm64 requires the destination archive and uses a fixed checksum")
+    elif os.geteuid() != 0:
+        parser.error("SDK installation/check must run as root (sudo)")
     try:
-        if args.check:
+        if args.download_arm64:
+            download_arm64_archive(args.archive)
+        elif args.check:
             if args.archive or args.sha256:
                 parser.error("--check cannot be combined with archive or checksum")
             verify_existing(SDK_ROOT, _architecture())
@@ -227,7 +281,7 @@ def main() -> None:
             if args.archive is None:
                 parser.error("provide the separately licensed Sony SDK archive")
             install_sdk(args.archive, args.sha256)
-    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile) as exc:
+    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile, subprocess.SubprocessError) as exc:
         parser.exit(1, f"Sony SDK preparation failed: {exc}\n")
 
 

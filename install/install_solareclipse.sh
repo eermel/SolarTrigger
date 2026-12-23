@@ -531,7 +531,24 @@ else
             if [[ "$SONY_ARCHIVE" == "~/"* ]]; then
                 SONY_ARCHIVE="$USER_HOME/${SONY_ARCHIVE:2}"
             fi
-            [ -f "$SONY_ARCHIVE" ] || error "Sony SDK ZIP not found: $SONY_ARCHIVE"
+            if [ ! -f "$SONY_ARCHIVE" ]; then
+                if [ "$SONY_ARCH" != "aarch64" ] || [ "$SONY_ARCHIVE" != "$USER_HOME/$SONY_SDK_ARCHIVE_NAME" ]; then
+                    error "Sony SDK ZIP not found: $SONY_ARCHIVE"
+                fi
+                info "The pinned ARM64 archive is available from the SolarTrigger project mirror:"
+                info "https://maison.erwanermel.com/solartrigger/$SONY_SDK_ARCHIVE_NAME"
+                info "Only this download may retry without certificate validation if TLS verification fails; the fixed SHA-256 must match."
+                read -r -p "Have you accepted Sony's licence and authorize downloading this SDK from the mirror? (y/n) [default: n]: " DO_SONY_DOWNLOAD
+                case "$DO_SONY_DOWNLOAD" in
+                    y|Y)
+                        sudo -u "$CURRENT_USER" -H /usr/bin/python3 -I "$SONY_SDK_HELPER" \
+                            --download-arm64 "$SONY_ARCHIVE"
+                        ;;
+                    *)
+                        error "SDK download declined. Supply a licensed local ZIP or select USB-only installation."
+                        ;;
+                esac
+            fi
             if [ "$SONY_ARCH" = "aarch64" ] && [ "$(basename "$SONY_ARCHIVE")" = "$SONY_SDK_ARCHIVE_NAME" ]; then
                 info "The tested ARM64 archive is checked against its recorded SHA-256."
                 /usr/bin/python3 -I "$SONY_SDK_HELPER" "$SONY_ARCHIVE"
