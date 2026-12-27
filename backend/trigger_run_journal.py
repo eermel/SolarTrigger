@@ -195,6 +195,7 @@ class TriggerRunJournal:
         input_fingerprints: dict | None = None,
         run_id: str | None = None,
         snapshot_id: str | None = None,
+        clock_anchor: dict | None = None,
     ) -> dict:
         now = utc_now_iso()
         resolved_run_id = uuid.uuid4().hex if run_id is None else str(run_id)
@@ -211,6 +212,7 @@ class TriggerRunJournal:
             "selected": copy.deepcopy(selected or {}),
             "input_fingerprints": copy.deepcopy(input_fingerprints or {}),
             "snapshot_id": None if snapshot_id is None else str(snapshot_id),
+            "clock_anchor": copy.deepcopy(clock_anchor),
             "started_utc": now,
             "updated_utc": now,
             "runtime_recovery_count": 0,

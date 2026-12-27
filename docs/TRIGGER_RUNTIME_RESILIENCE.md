@@ -103,3 +103,56 @@ Late arming skips events already in the past. Audio playback and errors remain
 independent from camera execution. A filter-off cue delayed over two
 seconds is omitted rather than issued late. Audio diagnostics and browser
 playback events belong to the General log, never a camera RIG.
+
+## Autonomous runtime watchdog (lot 4)
+
+The installed systemd runtime unit now uses `Type=notify` and acknowledges
+readiness only after it has claimed its socket, restored the run journal and
+performed startup reconciliation. Startup has a finite 300-second timeout.
+The main Unix RPC accept loop sends `WATCHDOG=1` approximately every 20 seconds
+with a 60-second external deadline. A main-loop freeze triggers systemd's
+failure restart, with the old process group terminated first. The feeder is
+not an independent thread and does not call camera workers, acquire a camera
+lease, wait for a capture, or rely on Gunicorn. An isolated stuck RPC/camera
+thread while the main loop still progresses is not by itself a watchdog
+failure; the existing per-operation and scheduler watchdogs remain responsible
+for those faults. Release installation and rollback select the matching
+watchdog configuration so pre-watchdog releases do not restart repeatedly.
+
+## Same-boot execution time and GPS (lot 4)
+
+A real scheduled START records the original UTC/monotonic anchor and Linux
+boot identity with its persisted run. Scheduler children and runtime-managed
+audio consume the very same anchor; recovery cannot silently snap to a
+different wall clock. Camera IPC converts scheduled phase deadlines to the
+monotonic clock using that anchor, as before. Recovery inspects the actual
+frozen Photo Setup and circumstances to determine the original TEND, including
+the configured margin and midnight rollover. A missing, malformed or
+different-boot anchor refuses scheduled recovery; no legacy journal is
+silently re-anchored. Normal emergency Totality remains clock-independent.
+Simulation retains its virtual clock. Existing recovery limits, lease safety
+and future-only capture admission are unchanged. Diagnostic wall-clock log
+timestamps are not redefined by the execution anchor.
+
+The legacy GPS state POST returns HTTP 405 without changing persisted state;
+GET remains available. The GPS USB and smartphone synchronization actions
+remain the only public paths that certify the system clock. These use the
+existing hardware/runtime admission interlock.
+
+## Host diagnostics (lot 4)
+
+A separate read-only thread samples Linux RAM availability, swap use, CPU usage
+over the sample interval, temperature, free space on the application's
+persistent filesystem, and Raspberry Pi throttling/undervoltage flags when
+`vcgencmd` is available. The cadence is 30 seconds; the optional command
+has a two-second timeout. It does not read or write any camera or rig state.
+Availability changes, warning transitions and recoveries go to the
+`solartrigger-runtime.service` journal (`HOST_HEALTH`), not to a periodic
+browser/device poll. No warning stops or changes a capture.
+
+Initial operational warning thresholds: available RAM <= 80 MiB or <= 8%,
+swap >= 90%, CPU busy >= 95% (two consecutive readings); temperature >= 80 C,
+free disk <= 256 MiB or <= 5%, actual undervoltage/throttling or undervoltage
+latched since boot (one reading). Recovery uses lower/upper hysteresis as
+appropriate. An unreadable/unavailable sensor is unknown, never treated as
+evidence that a previous warning resolved.

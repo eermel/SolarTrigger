@@ -21,6 +21,11 @@ if [[ ! -f "$APP_DIR/backend/runtime_daemon.py" ]]; then
     exit 1
 fi
 
+if [[ ! -f "$APP_DIR/backend/runtime_watchdog.py" ]]; then
+    echo "ERROR: deploy the matching runtime watchdog code before migrating the service." >&2
+    exit 1
+fi
+
 if [[ ! -f "$APP_DIR/backend/indi_server_daemon.py" ]] || \
    [[ ! -f "$APP_DIR/configs/indi_default.json" ]]; then
     echo "ERROR: central INDI manager code/config is not deployed in $APP_DIR." >&2
@@ -91,7 +96,11 @@ After=network.target local-fs.target solartrigger-indi.service
 Wants=network.target solartrigger-indi.service
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+WatchdogSec=60s
+WatchdogSignal=SIGKILL
+TimeoutStartSec=300s
 User=root
 Group=$PORTAL_GROUP
 WorkingDirectory=$APP_DIR
@@ -173,6 +182,8 @@ rm -f /etc/systemd/system/solartrigger-runtime.service.d/runtime-directory-group
 systemctl disable --now indiserver-eqmod.service 2>/dev/null || true
 rm -f /etc/systemd/system/indiserver-eqmod.service
 
+# Supersede a watchdog override left by release rollback.
+rm -f /etc/systemd/system/solartrigger-runtime.service.d/runtime-watchdog.conf
 systemctl daemon-reload
 systemctl enable solartrigger-indi.service
 systemctl enable solartrigger-runtime.service

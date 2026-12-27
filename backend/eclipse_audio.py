@@ -145,7 +145,7 @@ class EclipseAudioSupervisor:
         self._stop = None
         self._thread = None
 
-    def arm(self, circumstances_path, photo_path, *, simulate=False, speed=1.0, dry_run=False, cancelled=lambda: False):
+    def arm(self, circumstances_path, photo_path, *, simulate=False, speed=1.0, dry_run=False, clock_anchor=None, cancelled=lambda: False):
         # Read the frozen files while they still belong to the run. Only
         # circumstances and photo setup determine the global audio timeline.
         circumstances_data = circumstances_path.read_bytes()
@@ -161,7 +161,7 @@ class EclipseAudioSupervisor:
             stop = threading.Event()
             thread = threading.Thread(target=self._run, daemon=True,
                                       name="global-eclipse-audio",
-                                      args=(circumstances_data, photo_data, simulate, speed, dry_run, stop))
+                                      args=(circumstances_data, photo_data, simulate, speed, dry_run, clock_anchor, stop))
             self._key, self._stop, self._thread = key, stop, thread
             try:
                 thread.start()
@@ -178,12 +178,15 @@ class EclipseAudioSupervisor:
                 self._stop.set()
             self._key = self._stop = self._thread = None
 
-    def _run(self, circumstances_data, photo_data, simulate, speed, dry_run, stopped):
+    def _run(self, circumstances_data, photo_data, simulate, speed, dry_run, clock_anchor, stopped):
         try:
             circumstances = json.loads(circumstances_data)
             photo_setup = json.loads(photo_data)
             clock = self._clock_factory()
-            clock.configure(simulate, speed)
+            if clock_anchor is not None and not simulate:
+                clock.restore_anchor(clock_anchor)
+            else:
+                clock.configure(simulate, speed)
             if dry_run:
                 date = clock.now().date().isoformat()
                 circumstances.update(_date=date, _date_utc=date)

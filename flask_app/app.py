@@ -3410,17 +3410,13 @@ def api_gps_state_get():
 
 @app.route("/api/gps/state", methods=["POST"])
 def api_gps_state_set():
-    data = request.json or {}; values = {}
-    for key in ("lat", "lon", "alt"):
-        if key in data: values[key] = float(data[key])
-    current = _state_store.snapshot("gps")
-    lat = values.get("lat", current.get("lat")); lon = values.get("lon", current.get("lon"))
-    values.update({"synced": True, "sync_time": datetime.now(timezone.utc).isoformat()})
-    if lat is not None and lon is not None:
-        values["timezone"] = f"UTC{_backend_timezone(lat, lon, None, log=log):+g}"
-    snap = _state_store.update_section("gps", values, persist=True)
-    socketio.emit("gps_update", snap)
-    return jsonify({"status": "ok"})
+    # A browser must never certify the execution clock by writing GPS state.
+    # USB and smartphone both use the real, interlocked synchronization routes.
+    return jsonify({
+        "error": "GPS state is read-only. Use the GPS synchronization action.",
+        "code": "GPS_STATE_READ_ONLY",
+    }), 405
+
 
 def _camera_trigger_conflict(rig_id=None):
     # RIG 1 always participates, but secondary RIGs are opt-in. A disabled

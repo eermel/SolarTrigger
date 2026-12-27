@@ -12,6 +12,8 @@ import pytest
 from backend.camera_worker_runtime import CameraWorkerRuntime
 from backend.state_store import StateStore
 from backend.trigger_service import TriggerService, TriggerValidationError
+from backend.trigger_runtime import RuntimeClock, CLOCK_ANCHOR_ENV
+from backend.trigger_run_journal import TriggerRunJournal
 
 
 TRIGGER_SELECTION = {
@@ -684,6 +686,7 @@ def test_runtime_recovery_requires_input_fingerprint_manifest(
 def test_start_child_uses_frozen_inputs_and_rig_config(tmp_path, monkeypatch):
     runtime, _servers = _make_runtime(tmp_path)
     service = _make_service(tmp_path, runtime)
+    service.run_journal = TriggerRunJournal(tmp_path / "run.json")
     shared_config = _rig_config()
     service.rig_config_loader = lambda: shared_config
 
@@ -699,6 +702,10 @@ def test_start_child_uses_frozen_inputs_and_rig_config(tmp_path, monkeypatch):
     }
 
     def popen(cmd, **_kwargs):
+        anchor = json.loads(_kwargs["env"][CLOCK_ANCHOR_ENV])
+        entry = service.run_journal.active_entries()[0]
+        assert anchor == entry["clock_anchor"]
+        assert RuntimeClock.from_anchor(anchor).now() >= datetime.fromisoformat(anchor["utc"]).replace(tzinfo=None)
         # Simulate another client replacing every mutable source after START
         # validation/freeze but before the child reads its command-line files.
         circumstances_path.write_text('{"changed": true}', encoding="utf-8")
@@ -754,7 +761,7 @@ def test_recovery_uses_frozen_snapshot_after_sources_change(tmp_path, monkeypatc
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(service, "_recovery_window_open", lambda _rig_id: True)
+    monkeypatch.setattr(service, "_recovery_window_open", lambda _rig_id, _anchor: True)
     calls = []
     monkeypatch.setattr(
         service,
@@ -762,10 +769,14 @@ def test_recovery_uses_frozen_snapshot_after_sources_change(tmp_path, monkeypatc
         lambda **kwargs: calls.append(kwargs) or True,
     )
 
+    clock = RuntimeClock()
+    clock.configure()
+    anchor = clock.export_anchor()
     result = service.recover_persisted_run({
         "rig_id": 1,
         "run_id": "run-frozen",
         "snapshot_id": snapshot_id,
+        "clock_anchor": anchor,
         "input_fingerprints": fingerprints,
         "mode": "real",
         "selected": TRIGGER_SELECTION,
@@ -774,6 +785,7 @@ def test_recovery_uses_frozen_snapshot_after_sources_change(tmp_path, monkeypatc
     assert result is True
     assert calls[0]["_recovery_snapshot_id"] == snapshot_id
     assert calls[0]["_recovery_input_fingerprints"] == fingerprints
+    assert calls[0]["_recovery_clock_anchor"] == anchor
 
 def test_recovery_uses_frozen_rig_config_without_live_reload(
     tmp_path,
@@ -824,12 +836,15 @@ def test_recovery_uses_frozen_rig_config_without_live_reload(
         NoRunThread,
     )
 
+    clock = RuntimeClock(wall_clock_fn=lambda: datetime.now(timezone.utc).replace(hour=10, minute=0, second=0, microsecond=0))
+    clock.configure()
     assert service.start(
         rig_id=1,
         selected=TRIGGER_SELECTION,
         _recovery=True,
         _run_id=snapshot_id,
         _recovery_snapshot_id=snapshot_id,
+        _recovery_clock_anchor=clock.export_anchor(),
         _recovery_input_fingerprints=fingerprints,
     ) is True
 

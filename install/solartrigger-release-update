@@ -713,6 +713,25 @@ RuntimeDirectoryPreserve=yes
 Environment="SOLARTRIGGER_RUNTIME_SOCKET_GROUP=$app_group"
 EOF
 
+    # Match the active release's notification capability, including rollbacks
+    # to versions that predate the watchdog protocol.
+    if [[ -f "$ACTIVE/backend/runtime_watchdog.py" ]]; then
+        cat > /etc/systemd/system/solartrigger-runtime.service.d/runtime-watchdog.conf <<EOF
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=60s
+WatchdogSignal=SIGKILL
+TimeoutStartSec=300s
+EOF
+    else
+        cat > /etc/systemd/system/solartrigger-runtime.service.d/runtime-watchdog.conf <<EOF
+[Service]
+Type=simple
+WatchdogSec=0
+EOF
+    fi
+
     mkdir -p /etc/tmpfiles.d
     cat > /etc/tmpfiles.d/solartrigger.conf <<EOF
 d /run/solartrigger 0770 root $app_group -

@@ -1158,7 +1158,11 @@ After=network.target local-fs.target solartrigger-indi.service
 Wants=network.target solartrigger-indi.service
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+WatchdogSec=60s
+WatchdogSignal=SIGKILL
+TimeoutStartSec=300s
 User=root
 Group=$CURRENT_USER
 WorkingDirectory=$APP_DIR
@@ -1270,6 +1274,8 @@ EOL
 systemctl disable --now indiserver-eqmod.service 2>/dev/null || true
 rm -f /etc/systemd/system/indiserver-eqmod.service
 
+# Supersede a watchdog override left by release rollback.
+rm -f /etc/systemd/system/solartrigger-runtime.service.d/runtime-watchdog.conf
 systemctl daemon-reload
 systemctl enable solartrigger-indi.service
 if systemctl restart solartrigger-indi.service; then

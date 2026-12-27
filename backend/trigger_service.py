@@ -7,6 +7,7 @@ from threading import Thread as _HeartbeatThread
 from datetime import datetime, timezone
 from backend.timeline import build_timeline, sequence_seconds
 from backend.phase_trigger import build_phase_schedule
+from backend.trigger_runtime import RuntimeClock, CLOCK_ANCHOR_ENV
 from backend.trigger_capture_health import CaptureHealth, decode_health, merge_health, incomplete
 from backend.trigger_heartbeat import (
     DEFAULT_HEARTBEAT_TIMEOUT_S,
@@ -570,6 +571,7 @@ class TriggerService:
         totality_only=False,
         run_id=None,
         snapshot_id=None,
+        clock_anchor=None,
     ):
         if self.run_journal is None:
             return None
@@ -583,6 +585,7 @@ class TriggerService:
                 input_fingerprints=self._active_input_fingerprints(rig_id),
                 run_id=run_id,
                 snapshot_id=snapshot_id,
+                clock_anchor=clock_anchor,
             )
             return entry.get("run_id")
         except Exception as exc:
@@ -653,18 +656,19 @@ class TriggerService:
                     "error",
                 )
 
-    def _recovery_window_open(self, rig_id):
+    def _recovery_window_open(self, rig_id, clock_anchor=None):
         path = self._active_circumstances_paths.get(rig_id)
         if path is None:
             return False
         try:
             ecl = json.loads(path.read_text(encoding="utf-8"))
-            timeline = build_timeline(
-                ecl,
-                fallback_date=datetime.now(timezone.utc).date(),
+            now = RuntimeClock.from_anchor(clock_anchor).now()
+            timeline = build_timeline(ecl, fallback_date=now.date())
+            photo = json.loads(self._active_photo_paths[rig_id].read_text(encoding="utf-8"))
+            schedule = build_phase_schedule(
+                timeline, photo, honor_timeline_bounds=ecl.get("_debug_scenario") is True,
             )
-            tend = timeline.get("TEND")
-            return tend is not None and datetime.now(timezone.utc) < tend
+            return now < schedule.tend
         except Exception:
             return False
 
@@ -741,6 +745,8 @@ class TriggerService:
         selected = entry.get("selected")
         if not isinstance(selected, dict):
             raise TriggerValidationError("Recovery inputs are missing.", "RECOVERY_INVALID")
+        clock_anchor = entry.get("clock_anchor")
+        self._recovery_clock(clock_anchor)
         # Restore and verify the immutable run snapshot before touching hardware.
         paths, _config = self._restore_run_snapshot(
             rig_id,
@@ -753,7 +759,7 @@ class TriggerService:
                 "Persisted eclipse snapshot is incomplete.",
                 "RECOVERY_INPUTS_CHANGED",
             )
-        if not self._recovery_window_open(rig_id):
+        if not self._recovery_window_open(rig_id, clock_anchor):
             self._clear_active_inputs(rig_id)
             raise TriggerValidationError(
                 "Persisted eclipse run is already outside its active timeline.",
@@ -767,7 +773,18 @@ class TriggerService:
             _run_id=run_id,
             _recovery_snapshot_id=snapshot_id,
             _recovery_input_fingerprints=input_fingerprints,
+            _recovery_clock_anchor=clock_anchor,
         )
+
+    @staticmethod
+    def _recovery_clock(anchor):
+        try:
+            return RuntimeClock.from_anchor(anchor)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise TriggerValidationError(
+                "Original execution clock cannot be verified; automatic recovery forbidden.",
+                "RECOVERY_CLOCK_UNVERIFIED",
+            ) from exc
 
     def _log_rig(self, rig_id, text, level="info"):
         """Log one trigger event with explicit RIG ownership (None for General).
@@ -1007,6 +1024,7 @@ class TriggerService:
         selected=None,
         strict_circumstances_date=True,
         _resolved_paths=None,
+        _execution_date=None,
     ):
         if require_gps:
             validate_trigger_gps_state(self.state.snapshot("gps") or {})
@@ -1060,7 +1078,7 @@ class TriggerService:
                         "Circumstances _date is invalid; expected YYYY-MM-DD.",
                         "CIRCUMSTANCES_DATE_INVALID",
                     )
-                today_utc = _utc_today()
+                today_utc = _execution_date or _utc_today()
                 if parsed_date != today_utc:
                     raise TriggerValidationError(
                         "Circumstances date "
@@ -1132,7 +1150,8 @@ class TriggerService:
     def start(self, rig_id=1, simulate=False, speed=60.0, dry_run=False,
               selected=None, _recovery=False, _run_id=None,
               _child_recovery_attempt=0, _recovery_input_fingerprints=None,
-              _recovery_snapshot_id=None, _admission_cancelled=None):
+              _recovery_snapshot_id=None, _admission_cancelled=None,
+              _recovery_clock_anchor=None):
         if (
             not isinstance(rig_id, int)
             or isinstance(rig_id, bool)
@@ -1163,6 +1182,7 @@ class TriggerService:
         )
         run_id = _run_id
         snapshot_id = _recovery_snapshot_id
+        clock_anchor = None
         if not _recovery:
             if mode == "real":
                 run_id = uuid.uuid4().hex
@@ -1208,13 +1228,18 @@ class TriggerService:
                         snapshot_id,
                         _recovery_input_fingerprints,
                     )
+                    self._recovery_clock(_recovery_clock_anchor)
+                    clock_anchor = _recovery_clock_anchor
                     ecl = self.validate_start(
                         rig_id=rig_id,
                         require_gps=False,
                         selected=selected,
                         strict_circumstances_date=not (simulate or dry_run),
                         _resolved_paths=restored_paths,
+                        _execution_date=datetime.fromisoformat(clock_anchor["utc"]).date(),
                     )
+                    if not self._recovery_window_open(rig_id, clock_anchor):
+                        raise TriggerValidationError("Original execution timeline has ended.", "RECOVERY_WINDOW_ENDED")
                     self._verify_recovery_input_fingerprints(
                         rig_id,
                         _recovery_input_fingerprints,
@@ -1226,6 +1251,14 @@ class TriggerService:
                         selected=selected,
                         strict_circumstances_date=not (simulate or dry_run),
                     )
+                    if not simulate:
+                        clock = RuntimeClock()
+                        clock.configure()
+                        try:
+                            clock_anchor = clock.export_anchor()
+                        except ValueError as exc:
+                            # Do not sacrifice a live capture for unavailable recovery metadata.
+                            self._log_rig(rig_id, f"Execution clock recovery unavailable: {exc}", "warning")
             except Exception:
                 self._clear_active_inputs(rig_id)
                 raise
@@ -1333,6 +1366,7 @@ class TriggerService:
                         selected,
                         run_id=run_id,
                         snapshot_id=snapshot_id,
+                        clock_anchor=clock_anchor,
                     )
                 if run_id is not None:
                     self._run_ids_by_rig[rig_id] = run_id
@@ -1365,6 +1399,7 @@ class TriggerService:
                         "input_fingerprints": self._active_input_fingerprints(rig_id),
                         "recovery_attempt": _child_recovery_attempt,
                         "recovering": _recovery,
+                        "clock_anchor": clock_anchor,
                     },
                     name=f"eclipse-trigger-process-rig-{rig_id}",
                     daemon=True,
@@ -1540,6 +1575,7 @@ class TriggerService:
         input_fingerprints=None,
         recovery_attempt=0,
         recovering=False,
+        clock_anchor=None,
     ):
         proc=None
         stdout_stream = None
@@ -1634,6 +1670,9 @@ class TriggerService:
 
             env=self._subprocess_env(ipc_session)
             env["SET_TRIGGER_RIG_ID"] = str(rig_id)
+            env.pop(CLOCK_ANCHOR_ENV, None)
+            if clock_anchor is not None and not totality_only and not simulate:
+                env[CLOCK_ANCHOR_ENV] = json.dumps(clock_anchor)
             if recovering or recovery_attempt:
                 env["SOLARTRIGGER_RESUME_FUTURE"] = "1"
             if getattr(self, "audio_supervisor", None) is not None:
@@ -1751,7 +1790,7 @@ class TriggerService:
                 try:
                     if not self._manual_stop_requested_by_rig[rig_id]:
                         audio.arm(circumstances_path, photo_path, simulate=simulate,
-                                  speed=speed, dry_run=dry_run,
+                                  speed=speed, dry_run=dry_run, clock_anchor=clock_anchor,
                                   cancelled=lambda: self._manual_stop_requested_by_rig[rig_id])
                 except Exception as exc:
                     self._log_rig(None, f"Global audio admission failed: {exc}", "warning")
@@ -1953,7 +1992,7 @@ class TriggerService:
                 recovery_window_open = (
                     True
                     if totality_only
-                    else self._recovery_window_open(rig_id)
+                    else self._recovery_window_open(rig_id, clock_anchor)
                 )
                 with self._lock:
                     manual_stop_requested = self._manual_stop_requested_by_rig[rig_id]
@@ -2058,6 +2097,7 @@ class TriggerService:
                                 _recovery=True,
                                 _run_id=run_id,
                                 _recovery_snapshot_id=snapshot_id,
+                                _recovery_clock_anchor=clock_anchor,
                                 _recovery_input_fingerprints=input_fingerprints,
                                 _child_recovery_attempt=recovery_attempt + 1,
                                 _admission_cancelled=lambda: self._manual_stop_requested_by_rig[rig_id],

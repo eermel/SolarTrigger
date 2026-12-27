@@ -46,6 +46,8 @@ from backend.runtime_rpc import (
 from backend.state_store import StateStore
 from backend.trigger_service import TriggerService, TriggerValidationError
 from backend.trigger_operator import TriggerOperator
+from backend.runtime_watchdog import RuntimeWatchdog
+from backend.runtime_health import HostHealth, RuntimeHealthMonitor
 from backend.trigger_run_journal import (
     TriggerRunJournal,
     TriggerRunJournalInvalid,
@@ -1381,6 +1383,12 @@ class RuntimeUnixServer(socketserver.ThreadingUnixStreamServer):
                 self._request_state.wait(remaining)
             return True
 
+    def service_actions(self):
+        # Executed by serve_forever, not by an independent feeder thread.
+        watchdog = getattr(self, "watchdog", None)
+        if watchdog is not None:
+            watchdog.tick()
+
     def process_request(self, request, client_address):
         if not self._connection_slots.acquire(blocking=False):
             self.shutdown_request(request)
@@ -1468,6 +1476,9 @@ def main(argv=None) -> int:
     # Claim the public runtime endpoint before any recovery or camera ownership.
     server = RuntimeUnixServer(args.socket, None)
     controller = None
+    health = None
+    watchdog = RuntimeWatchdog()
+    server.watchdog = watchdog
     try:
         controller = RuntimeController(
             root,
@@ -1498,8 +1509,16 @@ def main(argv=None) -> int:
             args.socket,
         )
         controller.announce_ready()
+        try:
+            health = RuntimeHealthMonitor(HostHealth(controller.project_root / "var"))
+            health.start()
+        except Exception:
+            LOG.exception("HOST_HEALTH monitor unavailable; runtime continues")
+        watchdog.ready()
         server.serve_forever(poll_interval=0.2)
     finally:
+        if health is not None:
+            health.stop()
         server.begin_shutdown()
         server.server_close()
         drained = server.wait_for_idle(_RPC_SHUTDOWN_DRAIN_S)

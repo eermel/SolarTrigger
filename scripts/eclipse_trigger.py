@@ -34,7 +34,7 @@ from backend.preview_materializer import apply_atmos_if_enabled, normalize_inten
 from backend.camera_profiles import discover_profiles
 from backend.rig_runtime import load_rig_configuration
 from backend.timeline import build_timeline
-from backend.trigger_runtime import RuntimeClock
+from backend.trigger_runtime import RuntimeClock, CLOCK_ANCHOR_ENV
 from backend.trigger_capture_health import CaptureHealth
 from backend.eclipse_audio import phase_alerts as _phase_alerts
 from backend.trigger_heartbeat import (
@@ -588,7 +588,11 @@ def main() -> int:
     clock = None
     if not args.totality_only:
         clock = RuntimeClock()
-        clock.configure(args.simulate, args.speed)
+        anchor = os.environ.get(CLOCK_ANCHOR_ENV)
+        if anchor and not args.simulate:
+            clock.restore_anchor(json.loads(anchor))
+        else:
+            clock.configure(args.simulate, args.speed)
     stopped = threading.Event()
     override = threading.Event()
 
@@ -634,7 +638,7 @@ def main() -> int:
         if args.dry_run:
             circumstances = today_circumstances(
                 circumstances,
-                datetime.now(timezone.utc),
+                clock.now().replace(tzinfo=timezone.utc),
             )
         timeline = build_timeline(
             circumstances,
