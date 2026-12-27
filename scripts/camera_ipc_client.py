@@ -32,6 +32,7 @@ class CameraIpcError(Exception):
         self.operation = operation
         self.message = message
         self.logged = False
+        self.initialization_pending = False
 
 
 def _sanitized_log_value(value: Any, secrets: tuple[str, ...] = ()) -> str:
@@ -74,6 +75,7 @@ class CameraIpcClient:
         self._log = log_fn
         self._clock = clock
         self._log_lock = threading.Lock()
+        self._pending_initializations = set()
 
     def ping(self, *, timeout_s: float = DEFAULT_TIMEOUT_S) -> dict[str, Any]:
         return self._call("ping", {}, timeout_s=timeout_s)
@@ -383,6 +385,9 @@ class CameraIpcClient:
                     "camera IPC result is missing",
                     rig_id=rig_id,
                 )
+            if operation == "camera.initialize":
+                with self._log_lock:
+                    self._pending_initializations.discard(rig_id)
             return response["result"]
 
         if set(response) != {"ok", "error"}:
@@ -563,14 +568,21 @@ class CameraIpcClient:
         )
         safe_message = _sanitized_log_value(message, secrets)
         error = CameraIpcError(code, operation, message)
+        error.initialization_pending = initialization_pending
         try:
             with self._log_lock:
                 if initialization_pending:
-                    self._log(
-                        "INFO Camera initialization in progress; "
-                        f"rig_id={safe_rig_id}; awaiting confirmation"
-                    )
+                    if rig_id not in self._pending_initializations:
+                        self._log(
+                            "INFO Camera initialization in progress; "
+                            f"rig_id={safe_rig_id}; awaiting confirmation"
+                        )
+                        self._pending_initializations.add(rig_id)
+                elif code == "STOP_REQUESTED":
+                    self._log(f"INFO Camera capture admission stopped; rig_id={safe_rig_id}")
                 else:
+                    if operation == "camera.initialize":
+                        self._pending_initializations.discard(rig_id)
                     self._log(
                         f"CAMERA_IPC_ERROR code={safe_code} operation={safe_operation} "
                         f"rig_id={safe_rig_id} message={safe_message}"

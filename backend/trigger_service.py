@@ -1,5 +1,6 @@
 from __future__ import annotations
 from pathlib import Path
+from contextlib import nullcontext
 import hashlib
 import re
 import json, os, shutil, signal, subprocess, sys, threading, uuid
@@ -340,6 +341,8 @@ class TriggerService:
                 self.rig_config_loader = load_rig_configuration
         self._lock = threading.RLock()
         self._procs = {rig_id: None for rig_id in range(1, 5)}
+        self._proc_sessions = {}
+        self._override_procs = {}
         self._finalizing_by_rig = {}
         self.audio_supervisor = audio_supervisor
         self._starting_by_rig = {
@@ -1710,6 +1713,11 @@ class TriggerService:
                 # still target the exact scheduler process.
                 with self._lock:
                     self._procs[rig_id] = proc
+                    if not hasattr(self, "_proc_sessions"):
+                        self._proc_sessions = {}
+                    self._proc_sessions[rig_id] = (proc, ipc_session)
+                    if self._cancel_start_requested_by_rig[rig_id]:
+                        self._fence_proc_captures_locked(rig_id, proc)
             finally:
                 if stdout_write_fd is not None:
                     try:
@@ -2018,9 +2026,13 @@ class TriggerService:
                         )
                         or (proc is None and self._starting_by_rig[rig_id])
                     )
+                    override_preempted = (proc is not None and
+                                          getattr(self, "_override_procs", {}).get(rig_id) is proc)
                     if owns_process and not process_still_alive:
                         if proc is not None and self._procs[rig_id] is proc:
                             self._procs[rig_id] = None
+                            getattr(self, "_proc_sessions", {}).pop(rig_id, None)
+                            getattr(self, "_override_procs", {}).pop(rig_id, None)
                         self._starting_by_rig[rig_id] = False
                         self._clear_active_inputs(rig_id)
                         self._analysis_suppressed_by_rig[rig_id] = False
@@ -2044,6 +2056,7 @@ class TriggerService:
                     and failed
                     and session_drained
                     and not manual_stop_requested
+                    and not override_preempted
                     and not simulate
                     and not dry_run
                     and self._child_recovery_safe(
@@ -2261,15 +2274,20 @@ class TriggerService:
 
         signal_error = None
         with self._lock:
+            proc = self._procs[rig_id]
+            if (proc is None or proc.poll() is not None
+                    or getattr(self, "_starting_by_rig", {}).get(rig_id)
+                    or getattr(self, "_stopping_by_rig", {}).get(rig_id)
+                    or getattr(self, "_manual_stop_requested_by_rig", {}).get(rig_id)):
+                return False
             if self.camera_runtime is not None and getattr(
                 self.camera_runtime, "is_sony_wifi_rig", lambda _: False
             )(rig_id):
-                # An experimental dry-run lease must never turn into Emergency
-                # Totality, even if a photo process is already running.
-                return False
-            proc = self._procs[rig_id]
-            if proc is None or proc.poll() is not None:
-                return False
+                # Only this exact scheduler's admitted production lease may
+                # switch to Emergency Totality. Experimental leases cannot.
+                owner, session = getattr(self, "_proc_sessions", {}).get(rig_id, (None, None))
+                if owner is not proc or getattr(session, "sony_production", False) is not True:
+                    return False
 
             previous_suppression = self._analysis_suppressed_by_rig[rig_id]
             self._analysis_suppressed_by_rig[rig_id] = True
@@ -2278,6 +2296,9 @@ class TriggerService:
                 # Keep this short syscall inside the lock so STOP and another
                 # override cannot race a rollback after failed signal delivery.
                 proc.send_signal(signal.SIGUSR1)
+                if not hasattr(self, "_override_procs"):
+                    self._override_procs = {}
+                self._override_procs[rig_id] = proc
             except Exception as exc:
                 self._analysis_suppressed_by_rig[rig_id] = previous_suppression
                 signal_error = exc
@@ -2289,18 +2310,21 @@ class TriggerService:
             )
             return False
 
-        self.state.update_trigger_rig(
-            rig_id,
-            {"phase": "totality_override"},
-        )
-
-        self.emit(
-            "trigger_phase",
-            {
-                "rig_id": rig_id,
-                "phase": "totality_override",
-            },
-        )
+        # STOP can race notification after the signal; the stopping/idle
+        # state remains authoritative in that case.
+        with getattr(self.state, "lock", nullcontext()):
+            publish_override = (proc.poll() is None and not
+                                getattr(self, "_manual_stop_requested_by_rig", {}).get(rig_id))
+            if publish_override:
+                self.state.update_trigger_rig(
+                    rig_id,
+                    {"phase": "totality_override"},
+                )
+        if publish_override and not getattr(self, "_manual_stop_requested_by_rig", {}).get(rig_id):
+            self.emit(
+                "trigger_phase",
+                {"rig_id": rig_id, "phase": "totality_override"},
+            )
 
         self._log_rig(rig_id,
             f"🌑 RIG {rig_id} — Totality override sent to the photo scheduler — audio preserved.",
@@ -2512,6 +2536,13 @@ class TriggerService:
         if audio is not None:
             audio.stop()
 
+    def _fence_proc_captures_locked(self, rig_id, proc):
+        owner, session = getattr(self, "_proc_sessions", {}).get(rig_id, (None, None))
+        if owner is proc and proc is not None:
+            event = getattr(session, "stop_event", None)
+            if event is not None:
+                event.set()
+
     def stop(self, rig_id=1, force=False):
         """Stop one Trigger RIG.
 
@@ -2539,6 +2570,19 @@ class TriggerService:
         proc = None
         starting = False
         supervisor = None
+        signal_sent = False
+        signal_error = None
+        signal_at = None
+
+        def signal_child(target):
+            nonlocal signal_sent, signal_error, signal_at
+            self._fence_proc_captures_locked(rig_id, target)
+            try:
+                (target.kill if force else target.terminate)()
+                signal_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+                signal_sent = True
+            except Exception as exc:
+                signal_error = exc
 
         with self._lock:
             stopping_map = getattr(self, "_stopping_by_rig", None)
@@ -2592,6 +2636,8 @@ class TriggerService:
                 # STOP is authoritative even in the short window before Popen
                 # has been published by the supervisor.
                 cancel_map[rig_id] = True
+            if live_proc:
+                signal_child(proc)
 
         if not live_proc:
             self._record_stop_intent(rig_id, run_id)
@@ -2616,6 +2662,8 @@ class TriggerService:
                     else False
                 )
                 live_proc = proc is not None and proc.poll() is None
+                if live_proc and not signal_sent and signal_error is None:
+                    signal_child(proc)
                 if not live_proc and not starting:
                     self._stopping_by_rig[rig_id] = False
                     return {
@@ -2632,7 +2680,7 @@ class TriggerService:
                     "still_running": True,
                 }
 
-        if proc is None or proc.poll() is not None:
+        if not signal_sent and signal_error is None and (proc is None or proc.poll() is not None):
             with self._lock:
                 self._stopping_by_rig[rig_id] = False
             return {
@@ -2642,17 +2690,30 @@ class TriggerService:
                 "still_running": False,
             }
 
-        # Publish stopping before signalling the child. Buffered child phase
-        # messages are already suppressed above and cannot overwrite it.
+        # The signal and admission fence precede all journal, log and UI work.
+        # In STOP ALL, no RIG waits for another RIG's notifications.
+        self._record_stop_intent(rig_id, run_id)
+        if signal_sent:
+            self._log_rig(rig_id, f"STOP_SIGNAL_SENT signal={'SIGKILL' if force else 'SIGTERM'} utc={signal_at}", "info")
+        elif signal_error is not None:
+            self._log_rig(rig_id, f"STOP signal failed: {signal_error}", "error")
+
+        # Buffered child phase messages are suppressed, and a child that has
+        # already exited must not be published as stopping.
         try:
             state = getattr(self, "state", None)
             if state is not None:
-                state.update_trigger_rig(
-                    rig_id,
-                    {"running": True, "phase": "stopping"},
-                )
+                # Coordinate only with the state store, not the service lock.
+                # The finalizer cannot publish idle before a delayed STOP
+                # state write and leave that stale state behind.
+                with getattr(state, "lock", nullcontext()):
+                    if proc.poll() is None:
+                        state.update_trigger_rig(
+                            rig_id,
+                            {"running": True, "phase": "stopping"},
+                        )
             emit = getattr(self, "emit", None)
-            if callable(emit):
+            if callable(emit) and proc.poll() is None:
                 emit(
                     "trigger_phase",
                     {"rig_id": rig_id, "phase": "stopping"},
@@ -2663,11 +2724,6 @@ class TriggerService:
             pass
 
         if force:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-            self._record_stop_intent(rig_id, run_id)
             try:
                 proc.wait(timeout=2.0)
             except Exception:
@@ -2689,16 +2745,6 @@ class TriggerService:
                 "forced": True,
                 "still_running": still,
             }
-
-        try:
-            proc.terminate()
-        except Exception as exc:
-            self._log_rig(rig_id,
-                f"⚠️ RIG {rig_id} — Graceful STOP signal failed: {exc}",
-                "error",
-            )
-
-        self._record_stop_intent(rig_id, run_id)
 
         # The watchdog preserves the current atomic operation budget, then
         # escalates if the child has not exited. Explicit FORCE STOP is immediate.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import inspect
 import secrets
@@ -25,6 +25,8 @@ class CameraIpcSession:
 
     socket_path: str
     session_id: str
+    sony_production: bool = False
+    stop_event: threading.Event | None = field(default=None, compare=False, repr=False)
 
 
 def _stop_ipc_server(server, timeout: float = 2.0):
@@ -888,6 +890,8 @@ class CameraWorkerRuntime:
                     server.activate_session(session_id)
                 else:
                     server.activate_session(session_id, allowed)
+                stop_event_getter = getattr(server, "session_stop_event", None)
+                stop_event = stop_event_getter(session_id) if callable(stop_event_getter) else None
                 with self._lock:
                     self._ipc_opening_session_ids.discard(session_id)
         except BaseException as activation_exc:
@@ -911,7 +915,8 @@ class CameraWorkerRuntime:
             raise
 
         return CameraIpcSession(socket_path=str(Path(server.socket_path).absolute()),
-                                session_id=session_id)
+                                session_id=session_id, sony_production=bool(sony_ids and sony_production),
+                                stop_event=stop_event)
 
     def _drop_session_locked(self, session_id, scope):
         self._ipc_session_ids.discard(session_id)

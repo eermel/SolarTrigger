@@ -19,6 +19,9 @@ PHASE_TOTALITY = "totality"
 PHASE_DIAMOND_C3 = "diamond_ring_c3"
 PHASE_PARTIAL_AFTER = "partial_after"
 
+class CameraSettingsPending(RuntimeError):
+    """A qualified camera is still initializing; no PHOTO is admitted."""
+
 
 @dataclass(frozen=True)
 class PhaseWindow:
@@ -279,10 +282,11 @@ class PhaseRuntime:
                 except Exception as exc:  # settings failure must not stop photos
                     if self.reserve_future_target:
                         retry_not_before = self.now() + timedelta(seconds=1)
-                    self.log_error(
-                        f"phase={window.name} stage=settings "
-                        f"error={type(exc).__name__}: {exc}"
-                    )
+                    if not isinstance(exc, CameraSettingsPending):
+                        self.log_error(
+                            f"phase={window.name} stage=settings "
+                            f"error={type(exc).__name__}: {exc}"
+                        )
 
             if self.stopped():
                 return
@@ -356,6 +360,7 @@ class PhaseRuntime:
             # `next_capture` remains the distinct desired PHOTO target.
             started = current
             settings_ok = True
+            settings_pending = False
             try:
                 self.reconcile_phase(window)
             except Exception as exc:
@@ -365,10 +370,12 @@ class PhaseRuntime:
                 # on the next cycle.  Emergency Totality has a separate
                 # best-effort path and is intentionally unaffected.
                 settings_ok = False
-                self.log_error(
-                    f"phase={window.name} stage=settings "
-                    f"error={type(exc).__name__}: {exc}"
-                )
+                settings_pending = isinstance(exc, CameraSettingsPending)
+                if not settings_pending:
+                    self.log_error(
+                        f"phase={window.name} stage=settings "
+                        f"error={type(exc).__name__}: {exc}"
+                    )
             # STOP may arrive while SET is in progress. Do not admit a fresh
             # PHOTO after it returns; only an already admitted PHOTO is atomic.
             if self.stopped():
@@ -386,7 +393,10 @@ class PhaseRuntime:
             started = current
 
             if not settings_ok:
-                self.missed_settings()
+                # Count a real missed periodic slot, not every readiness poll
+                # in an unbounded continuous phase.
+                if not settings_pending or window.interval_s > 0:
+                    self.missed_settings()
                 announced_next_capture = None
                 if self.reserve_future_target or window.interval_s <= 0:
                     retry_not_before = current + timedelta(seconds=1)

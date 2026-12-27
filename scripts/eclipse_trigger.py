@@ -43,7 +43,7 @@ from backend.trigger_heartbeat import (
 )
 from plugins.camera.base import CaptureResult
 from scripts.camera_ipc_client import CameraIpcClient, CameraIpcError
-from scripts.fanout_camera_adapter import FanoutCameraAdapter
+from scripts.fanout_camera_adapter import CameraCaptureStopped, FanoutCameraAdapter
 from services.camera_service import CaptureIntent, PreparedCapture
 
 
@@ -549,6 +549,9 @@ def run_emergency_totality(
             if frames == 0:
                 # Refused (not released) groups must not hammer the worker.
                 stopped.wait(0.5)
+        except CameraCaptureStopped:
+            stopped.set()
+            break
         except Exception as exc:
             heartbeat_fn("capture.error")
             stats["errors"] += 1
@@ -799,7 +802,8 @@ def main() -> int:
                     "TRIGGER_CONFIG "
                     f"Camera initialization/preflight: aperture={aperture} ISO={iso}"
                 )
-                camera.initialize(aperture=aperture, iso=iso)
+                camera.initialize(aperture=aperture, iso=iso,
+                                  **({"allow_initialization_pending": True} if sony_scheduled else {}))
                 camera_initialized = True
                 if sony_scheduled:
                     log("INFO Camera initialized — ready for capture")
@@ -816,7 +820,8 @@ def main() -> int:
                     "TRIGGER_CONFIG "
                     f"Camera initialization/preflight: aperture={aperture} ISO={iso}"
                 )
-                camera.initialize(aperture=aperture, iso=iso)
+                camera.initialize(aperture=aperture, iso=iso,
+                                  **({"allow_initialization_pending": True} if sony_scheduled else {}))
                 camera_initialized = True
                 if sony_scheduled:
                     log("INFO Camera initialized — ready for capture")
@@ -885,7 +890,7 @@ def main() -> int:
             heartbeat.pulse("capture.prepare.begin")
             try:
                 prepared = camera.prepare_capture(intent)
-                if stopped.is_set():
+                if stopped.is_set() or override.is_set():
                     return False
                 target_wait_s = max(
                     0.0,
@@ -897,6 +902,9 @@ def main() -> int:
                     wait_s=target_wait_s,
                 )
                 result = camera.trigger_prepared(prepared, deadline=deadline)
+            except CameraCaptureStopped:
+                stopped.set()
+                return False
             except Exception:
                 if sony_scheduled:
                     camera_initialized = False

@@ -198,6 +198,7 @@ class CameraIpcServer:
         self._session_leases: dict[str, object] = {}
         self._inflight_leases = {}
         self._lease_idle_since: dict[object, float] = {}
+        self._lease_stop_events: dict[object, threading.Event] = {}
         self._tokens: dict[
             str,
             tuple[str | None, int, Any]
@@ -330,7 +331,16 @@ class CameraIpcServer:
             self._active_sessions[candidate] = allowed
             lease = self._session_leases[candidate] = object()
             self._lease_idle_since[lease] = time.monotonic()
+            self._lease_stop_events[lease] = threading.Event()
         return candidate
+
+    def session_stop_event(self, session_id: str) -> threading.Event:
+        """Return the capture-admission fence of this exact lease incarnation."""
+        with self._state_lock:
+            lease = self._session_leases.get(session_id)
+            if lease is None:
+                raise IpcError("INVALID_SESSION", "camera IPC session is not active")
+            return self._lease_stop_events[lease]
 
     def revoke_session(self, session_id: str | None = None) -> bool:
         """Revoke one session without disturbing other running RIGs."""
@@ -350,6 +360,7 @@ class CameraIpcServer:
             allowed = self._active_sessions.pop(target)
             revoked_lease = self._session_leases.pop(target, None)
             self._lease_idle_since.pop(revoked_lease, None)
+            self._lease_stop_events.pop(revoked_lease, None)
             abandoned = [
                 value
                 for value in self._tokens.values()
@@ -584,6 +595,7 @@ class CameraIpcServer:
             self._active_sessions.clear()
             self._session_leases.clear()
             self._lease_idle_since.clear()
+            self._lease_stop_events.clear()
             self._tokens.clear()
             self._prepare_reservations.clear()
             self._rig_iso_targets.clear()
@@ -824,6 +836,9 @@ class CameraIpcServer:
             allowed = self._validate_session(session)
             lease = self._session_leases.get(session)
             if lease is not None:
+                if (operation in {"prepare_capture", "trigger_prepared", "shoot_speed_list"}
+                        and self._lease_stop_events[lease].is_set()):
+                    raise IpcError("STOP_REQUESTED", "camera capture admission stopped")
                 scope, count = self._inflight_leases.get(lease, (allowed, 0))
                 self._inflight_leases[lease] = (scope, count + 1)
                 self._lease_idle_since.pop(lease, None)

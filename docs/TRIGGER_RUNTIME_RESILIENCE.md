@@ -79,6 +79,19 @@ stopping window does not automatically restart the run. The same RIG remains
 reserved during old-process cleanup and recovery handoff, including when
 its scheduler process is already dead. STOP cancels such a handoff.
 
+For each live scheduler, the runtime closes its exact IPC lease's capture
+admission fence and sends SIGTERM (or explicit SIGKILL) before journal,
+logging or UI publication. A PHOTO admitted before the fence may finish;
+new preparation and PHOTO requests are rejected. STOP ALL dispatches the
+per-RIG stops concurrently. `STOP_SIGNAL_SENT` includes the UTC timestamp
+of successful signal delivery, not the later journal publication time.
+
+An active Sony Wi-Fi scheduler can receive Emergency Totality only when the
+exact child owns a production-admitted Sony lease. Experimental or unknown
+leases remain refused. The existing scheduler switches at its safe boundary
+and global audio remains unchanged. If an in-process emergency override dies,
+the child supervisor does not silently restart the abandoned scheduled run.
+
 After a scheduler failure/watchdog timeout, a single recovery attempt is
 allowed within the remaining scheduled eclipse window. The previous scoped
 camera IPC lease must be revoked successfully. For an ambiguous timed
@@ -99,6 +112,13 @@ Unavailable or contended lease metadata retains the original hard budget.
 The existing lease-drain proof and single future-slot recovery policy still
 apply. Other RIGs, camera workers, graceful STOP, simulation and standalone
 Emergency Totality keep their own policies.
+
+A scheduled Sony initialization returning BUSY is pending, not successful.
+The client logs one pending notice per RIG until confirmation or a different
+failure. The scheduler retains its existing retry and future-slot admission
+rules without counting pending polls as capture errors or as missed groups in
+continuous phases. Actual periodic slots missed during initialization and
+other failures retain their normal accounting.
 
 ## Global audio (lot 3)
 

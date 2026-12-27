@@ -9,9 +9,14 @@ from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
 from backend.exposure_model import MaterializedExposure
+from backend.phase_trigger import CameraSettingsPending
 from plugins.camera.base import CaptureResult
 from scripts.camera_ipc_client import CameraIpcError, _sanitized_log_value
 from services.camera_service import PreparedCapture
+
+
+class CameraCaptureStopped(RuntimeError):
+    """The runtime refused new camera work after an operator STOP."""
 
 
 @dataclass(frozen=True)
@@ -315,6 +320,16 @@ class FanoutCameraAdapter:
                 failures.append((rig_id, exc))
                 self._log_failure(operation, rig_id, exc)
         if not results:
+            if operation in {"prepare_capture", "trigger_prepared", "shoot_speed_list"} and all(
+                isinstance(exc, CameraIpcError) and exc.code == "STOP_REQUESTED"
+                for _, exc in failures
+            ):
+                raise CameraCaptureStopped("Capture admission stopped") from None
+            if operation == "initialize" and all(
+                isinstance(exc, CameraIpcError) and exc.initialization_pending
+                for _, exc in failures
+            ):
+                raise CameraSettingsPending("Camera initialization pending (BUSY)") from None
             # Never convert a complete camera outage into an apparently valid
             # empty fan-out result (for example CaptureResult 0/0).  Do not
             # embed the raw exception text or preserve it as __cause__: IPC
