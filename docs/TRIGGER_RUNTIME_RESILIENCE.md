@@ -156,3 +156,18 @@ free disk <= 256 MiB or <= 5%, actual undervoltage/throttling or undervoltage
 latched since boot (one reading). Recovery uses lower/upper hysteresis as
 appropriate. An unreadable/unavailable sensor is unknown, never treated as
 evidence that a previous warning resolved.
+
+### Independent portal lifecycle
+
+The portal uses `Wants=solartrigger-runtime.service` and an `After=` startup
+ordering, not `Requires=`. A watchdog restart must not wait for Gunicorn's
+graceful shutdown. The portal remains a runtime RPC client; unavailable
+runtime requests fail rather than giving the portal camera ownership.
+The relay can attach to the replacement runtime and reset its event cursors.
+
+Fresh installation, standalone migration, release update and rollback remove
+the legacy strong dependency from the installer-managed portal unit and
+legacy standalone-runtime drop-in. Existing custom dependencies outside those
+managed files are not changed. When upgrading with an older installed
+release helper, refresh that helper from the trusted new sources first so the
+migration is executed during the first upgrade.

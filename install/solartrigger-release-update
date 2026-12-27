@@ -691,6 +691,22 @@ prepare_dev_workspace() {
     log "SolarTrigger DEV workspace prepared: $DEV_ACTIVE"
 }
 
+# Convert only the legacy dependency emitted by our installers, preserving
+# other unit settings and administrator-owned drop-ins. The explicit path
+# argument allows offline regression tests without touching the host systemd.
+migrate_portal_runtime_dependency() {
+    local unit_dir=${1:-/etc/systemd/system}
+    local unit
+    for unit in "$unit_dir/solareclipse.service" \
+                "$unit_dir/solareclipse.service.d/standalone-runtime.conf"; do
+        if [[ -f "$unit" && ! -L "$unit" ]] && \
+           grep -q '^Requires=solartrigger-runtime\.service$' "$unit"; then
+            sed -i 's/^Requires=solartrigger-runtime\.service$/Wants=solartrigger-runtime.service/' "$unit"
+            log "Decoupled portal from runtime restart: $unit"
+        fi
+    done
+}
+
 ensure_runtime_ipc_permissions() {
     local app_group
     app_group=$(id -gn "$APP_USER")
@@ -737,6 +753,7 @@ EOF
 d /run/solartrigger 0770 root $app_group -
 EOF
 
+    migrate_portal_runtime_dependency
     /usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/solartrigger.conf
     /usr/bin/systemctl daemon-reload
 }

@@ -148,11 +148,18 @@ EOF
 chown "$PORTAL_USER:$PORTAL_GROUP" "$APP_DIR/wsgi.py"
 chmod 644 "$APP_DIR/wsgi.py"
 
+# The previous installer may also have put the strong dependency in the
+# base unit. A drop-in cannot remove a Requires dependency from that unit.
+portal_unit=/etc/systemd/system/solareclipse.service
+if [[ -f "$portal_unit" && ! -L "$portal_unit" ]]; then
+    sed -i 's/^Requires=solartrigger-runtime\.service$/Wants=solartrigger-runtime.service/' "$portal_unit"
+fi
+
 mkdir -p /etc/systemd/system/solareclipse.service.d
 cat > /etc/systemd/system/solareclipse.service.d/standalone-runtime.conf <<'EOF'
 [Unit]
-Requires=solartrigger-runtime.service
-Wants=solartrigger-indi.service
+# Runtime recovery must not stop or wait for Gunicorn.
+Wants=solartrigger-indi.service solartrigger-runtime.service
 After=solartrigger-indi.service solartrigger-runtime.service
 
 [Service]

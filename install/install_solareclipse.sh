@@ -1201,8 +1201,8 @@ cat > /etc/systemd/system/solareclipse.service <<EOL
 [Unit]
 Description=SolarEclipse Portal
 After=network.target local-fs.target solartrigger-indi.service solartrigger-runtime.service
-Wants=network.target solartrigger-indi.service
-Requires=solartrigger-runtime.service
+# Keep the portal alive during autonomous runtime recovery.
+Wants=network.target solartrigger-indi.service solartrigger-runtime.service
 
 [Service]
 Type=simple
@@ -1273,6 +1273,13 @@ EOL
 # Remove the previous EQMod-only unit if present.
 systemctl disable --now indiserver-eqmod.service 2>/dev/null || true
 rm -f /etc/systemd/system/indiserver-eqmod.service
+
+# An earlier standalone migration may have added a strong requirement in a
+# drop-in. Replacing the base unit alone would leave that requirement active.
+legacy_portal_dropin=/etc/systemd/system/solareclipse.service.d/standalone-runtime.conf
+if [[ -f "$legacy_portal_dropin" && ! -L "$legacy_portal_dropin" ]]; then
+    sed -i 's/^Requires=solartrigger-runtime\.service$/Wants=solartrigger-runtime.service/' "$legacy_portal_dropin"
+fi
 
 # Supersede a watchdog override left by release rollback.
 rm -f /etc/systemd/system/solartrigger-runtime.service.d/runtime-watchdog.conf

@@ -184,7 +184,12 @@ def test_install_script_defines_separate_runtime_and_portal_services():
     assert "ExecStart=$VENV_DIR/bin/python -m backend.runtime_daemon" in script
     assert 'Environment="SOLARTRIGGER_RUNTIME_CLIENT=1"' in script
     assert 'Environment="SOLARTRIGGER_RUNTIME_SOCKET=/run/solartrigger/runtime.sock"' in script
-    assert "Requires=solartrigger-runtime.service" in script
+    portal = script.split(
+        "cat > /etc/systemd/system/solareclipse.service <<EOL", 1
+    )[1].split("\nEOL", 1)[0]
+    assert "Requires=solartrigger-runtime.service" not in portal
+    assert "Wants=network.target solartrigger-indi.service solartrigger-runtime.service" in portal
+    assert "After=network.target local-fs.target solartrigger-indi.service solartrigger-runtime.service" in portal
 
 
 def test_installers_share_camera_ipc_with_portal_group():
