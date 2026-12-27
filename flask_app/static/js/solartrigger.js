@@ -4423,27 +4423,32 @@ function renderTriggerRigOverview() {
     item.querySelector('.rig-name').textContent = rig?.name || `RIG ${rigId}`;
     item.querySelector('.rig-camera-label').textContent = rig?.devices?.camera
       ? rigDeviceDisplayLabel('camera', rig.devices.camera) : 'No camera';
-    item.querySelector('.rig-state-label').textContent = phase
-      ? (PHASE_LABELS[phase] || phase.toUpperCase()) : 'Not reported';
+    const health = observed.capture_health;
+    // The runtime owns the terminal outcome; idle remains the process state.
+    const terminalLabel = !running && phase === 'idle' ? ({
+      finished: 'COMPLETED', completed_with_warnings: 'COMPLETED WITH WARNINGS', stopped: 'STOPPED',
+    })[health?.capture_health] : null;
+    item.querySelector('.rig-state-label').textContent = terminalLabel || (phase
+      ? (PHASE_LABELS[phase] || phase.toUpperCase()) : 'Not reported');
     item.querySelector('.rig-state-label').title = outcome?.error || '';
     item.querySelector('.rig-count-label').textContent = Number.isInteger(observed.frames_reported)
       ? `${observed.frames_simulated ? 'Simulated frames' : 'Reported photos'}: ${observed.frames_reported}`
       : 'Reported photos: —';
-    const health = observed.capture_health;
     const healthLabel = item.querySelector('.rig-health-label');
     const healthLabels = {
       waiting: 'Waiting for first capture', running: 'Capture OK', degraded: 'Degraded',
-      camera_unavailable: 'Camera unavailable for capture', finished: 'Finished',
+      camera_unavailable: 'Camera unavailable for capture', finished: 'Completed',
+      completed_with_warnings: 'Completed with warnings',
       finished_with_errors: 'Finished with errors', stopped: 'Stopped', stop_escalated: 'Forced stop (timeout)',
     };
     healthLabel.textContent = health
-      ? [healthLabels[health.capture_health], `Errors: ${health.capture_errors} · Missed groups: ${health.missed_captures}`,
+      ? [terminalLabel ? null : healthLabels[health.capture_health], `Errors: ${health.capture_errors} · Missed groups: ${health.missed_captures}`,
           health.scheduler_recoveries ? `Scheduler recoveries: ${health.scheduler_recoveries}` : null,
           health.history_incomplete ? 'Counts since runtime restart' : null,
           health.last_capture_utc ? `Last capture: ${health.last_capture_utc.slice(11, 19)} UTC` : 'Last capture: —'].filter(Boolean).join('\n')
       : '';
     healthLabel.title = health?.last_capture_error || '';
-    item.classList.toggle('capture-warning', Boolean(health && ['degraded', 'camera_unavailable', 'finished_with_errors', 'stop_escalated'].includes(health.capture_health)));
+    item.classList.toggle('capture-warning', Boolean(health && ['degraded', 'camera_unavailable', 'completed_with_warnings', 'finished_with_errors', 'stop_escalated'].includes(health.capture_health)));
     item.classList.toggle('running', running);
     item.querySelector('.rig-start').disabled = !operatorCanStart() || running || pending || stopPending;
     item.querySelector('.rig-override').disabled = pending || stopPending || Boolean(reservation);

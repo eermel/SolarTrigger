@@ -15,6 +15,7 @@ from backend.trigger_capture_health import CaptureHealth, decode_health, incompl
 from backend.trigger_heartbeat import HeartbeatSupervisor, HeartbeatEmitter
 from backend.trigger_run_journal import TriggerRunJournal
 from backend.trigger_service import TriggerService
+from backend.runtime_daemon import RuntimeController
 
 
 class _Completed:
@@ -155,24 +156,27 @@ class TestTriggerResilienceLot3(unittest.TestCase):
             service._starting_by_rig[rig_id] = True
         return service
 
-    def _run_health(self, service, health, rig_id=1, stop=False):
+    def _run_health(self, service, health, rig_id=1, stop=False, *, final=True, returncode=0, **run_kwargs):
         messages = []
         health.log = messages.append
-        health.publish(final=True)
-        proc = _Completed("\n".join(messages) + "\n")
+        health.publish(final=final)
+        proc = _Completed("\n".join(messages) + "\n", returncode=returncode)
         if stop:
             def wait(timeout=None):
                 service._manual_stop_requested_by_rig[rig_id] = True
                 return 0
             proc.wait = wait
         with patch("backend.trigger_service.subprocess.Popen", return_value=proc):
-            service._run(rig_id=rig_id)
+            service._run(rig_id=rig_id, **run_kwargs)
         return service.state.snapshot("trigger")["rigs"][str(rig_id)]
 
     def test_natural_zero_capture_cannot_be_reported_as_success(self):
         service = self._service()
+        alerts = []
+        service.failure_alert_fn = lambda *args: alerts.append(args)
         state = self._run_health(service, CaptureHealth(lambda _line: None))
         self.assertEqual(state["failure_code"], "CAPTURE_INCOMPLETE")
+        self.assertEqual(len(alerts), 1)
         self.assertEqual(state["capture_health"]["capture_health"], "finished_with_errors")
         self.assertEqual(state["frames_reported"], 0)
         self.assertFalse(state["running"])
@@ -184,14 +188,124 @@ class TestTriggerResilienceLot3(unittest.TestCase):
         self.assertEqual(state["capture_health"]["capture_health"], "stopped")
         self.assertNotIn("failure_code", state)
 
-    def test_finished_with_errors_even_when_later_captures_succeed(self):
+    def test_completed_with_warnings_when_later_captures_succeed(self):
         service = self._service()
+        alerts, events, logs = [], [], []
+        service.failure_alert_fn = lambda *args: alerts.append(args)
+        service.emit = lambda *args: events.append(args)
+        service.log = lambda *args, **kwargs: logs.append(args)
+        service.run_journal = TriggerRunJournal(self.root / "journal.json")
+        entry = service.run_journal.begin_run(rig_id=1, mode="real", selected={})
         health = CaptureHealth(lambda _line: None)
         health.error("camera disconnected", missed=1)
         health.capture(3, 3)
-        state = self._run_health(service, health)
+        state = self._run_health(service, health, run_id=entry["run_id"])
         self.assertEqual(state["frames_reported"], 3)
-        self.assertEqual(state["failure_code"], "CAPTURE_INCOMPLETE")
+        self.assertEqual(state["phase"], "idle")
+        self.assertFalse(state["running"])
+        self.assertNotIn("failure_code", state)
+        self.assertEqual(state["capture_health"]["capture_health"], "completed_with_warnings")
+        self.assertEqual(state["capture_health"]["capture_errors"], 1)
+        self.assertEqual(state["capture_health"]["missed_captures"], 1)
+        self.assertEqual(alerts, [])
+        self.assertFalse(any(event[0] == "trigger_failure" for event in events))
+        self.assertTrue(any("Sequence completed with warnings" in args[0]
+                            and args[1] == "warning" for args in logs))
+        saved = service.run_journal.snapshot()["rigs"]["1"]
+        self.assertEqual(saved["status"], "completed")
+        self.assertIn("1 errors, 1 missed groups", saved["detail"])
+        self.assertEqual(service.run_journal.active_entries(), ())
+        self.assertEqual(service.run_journal.failed_entries(), ())
+
+    def test_completed_with_warnings_after_scheduler_recovery(self):
+        service = self._service()
+        alerts = []
+        service.failure_alert_fn = lambda *args: alerts.append(args)
+        first = CaptureHealth(lambda _line: None)
+        first.capture(14, 14)
+        service.state.update_trigger_rig(1, {"capture_health": first.state})
+        health = CaptureHealth(lambda _line: None)
+        health.capture(14, 14)
+        state = self._run_health(service, health, recovery_attempt=1)
+        self.assertEqual(state["frames_reported"], 28)
+        self.assertEqual(state["capture_health"]["scheduler_recoveries"], 1)
+        self.assertEqual(state["capture_health"]["capture_health"], "completed_with_warnings")
+        self.assertEqual(state["phase"], "idle")
+        self.assertNotIn("failure_code", state)
+        self.assertEqual(alerts, [])
+
+    def test_clean_completion_has_no_warning_or_alarm(self):
+        service = self._service()
+        alerts = []
+        service.failure_alert_fn = lambda *args: alerts.append(args)
+        health = CaptureHealth(lambda _line: None)
+        health.capture(3, 3)
+        state = self._run_health(service, health)
+        self.assertEqual(state["capture_health"]["capture_health"], "finished")
+        self.assertNotIn("failure_code", state)
+        self.assertEqual(alerts, [])
+
+    def test_nonzero_exit_with_photos_still_fails_and_alarms(self):
+        service = self._service()
+        alerts = []
+        service.failure_alert_fn = lambda *args: alerts.append(args)
+        health = CaptureHealth(lambda _line: None)
+        health.capture(3, 3)
+        state = self._run_health(service, health, returncode=1)
+        self.assertEqual(state["phase"], "failed")
+        self.assertEqual(state["failure_code"], "CHILD_EXIT")
+        self.assertEqual(len(alerts), 1)
+
+    def test_missing_final_telemetry_with_photos_still_fails_and_alarms(self):
+        service = self._service()
+        service.audio_supervisor = EclipseAudioSupervisor(lambda *_args: None, lambda *_args: None)
+        self.addCleanup(service.audio_supervisor.stop)
+        alerts = []
+        service.failure_alert_fn = lambda *args: alerts.append(args)
+        health = CaptureHealth(lambda _line: None)
+        health.capture(3, 3)
+        state = self._run_health(service, health, final=False)
+        self.assertEqual(state["failure_code"], "CAPTURE_TELEMETRY_INCOMPLETE")
+        self.assertEqual(len(alerts), 1)
+
+    def test_failure_alarm_coalesces_queued_and_playing_requests(self):
+        controller = object.__new__(RuntimeController)
+        controller._failure_audio_lock = threading.Lock()
+        controller._failure_alarm_active = threading.Lock()
+        controller._ensure_runtime_audio = lambda: None
+        controller._runtime_audio_log = lambda *_args: None
+        queued, played, concurrent = [], [], []
+
+        class DeferredThread:
+            def __init__(self, *, target, **_kwargs):
+                self.target = target
+            def start(self):
+                queued.append(self.target)
+
+        def play(filename):
+            played.append(filename)
+            concurrent.append(controller._trigger_failure_alert(4, "FAILED", "during playback"))
+
+        with patch("backend.runtime_daemon.threading.Thread", DeferredThread), \
+             patch("backend.runtime_daemon.audio_service.play", side_effect=play):
+            self.assertTrue(controller._trigger_failure_alert(1, "FAILED", "first"))
+            self.assertFalse(controller._trigger_failure_alert(2, "FAILED", "queued"))
+            self.assertFalse(controller._trigger_failure_alert(3, "FAILED", "queued"))
+            self.assertEqual(len(queued), 1)
+            queued.pop()()
+            self.assertEqual(played, ["contact.wav"] * 3)
+            self.assertTrue(controller._trigger_failure_alert(2, "FAILED", "later"))
+            queued.pop()()
+            self.assertEqual(played, ["contact.wav"] * 6)
+            self.assertEqual(concurrent, [False] * 6)
+
+    def test_alarm_admission_released_if_thread_cannot_start(self):
+        controller = object.__new__(RuntimeController)
+        controller._failure_alarm_active = threading.Lock()
+        with patch("backend.runtime_daemon.threading.Thread", side_effect=RuntimeError("thread unavailable")):
+            with self.assertRaises(RuntimeError):
+                controller._trigger_failure_alert(1, "FAILED", "first")
+        self.assertFalse(controller._failure_alarm_active.locked())
 
     def test_active_revoked_ipc_request_blocks_only_its_scope(self):
         class Runtime:

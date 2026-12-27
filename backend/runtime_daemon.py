@@ -251,6 +251,9 @@ class RuntimeController:
         self.sony_characterization = SonyCharacterizationJob(self.camera_runtime)
         self.sony_characterization.set_notify_fn(lambda: self._runtime_emit('sony_characterization_changed', {}))
         self._failure_audio_lock = threading.Lock()
+        # Separate nonblocking admission from the playback lock. A failure
+        # alarm already queued or playing covers simultaneous RIG failures.
+        self._failure_alarm_active = threading.Lock()
         self._audio_initialized = False
         self.eclipse_audio = EclipseAudioSupervisor(self._play_scheduled_audio, self._runtime_audio_log)
         self.trigger = TriggerService(
@@ -335,7 +338,10 @@ class RuntimeController:
             audio_service.play(filename, cancelled=stopped)
 
     def _trigger_failure_alert(self, rig_id, code, detail):
-        """Play a local alarm without blocking a camera or owning its timeline."""
+        """Coalesce concurrent failure alarms without blocking camera work."""
+        if not self._failure_alarm_active.acquire(blocking=False):
+            return False
+
         def _play():
             try:
                 for _ in range(3):
@@ -344,12 +350,19 @@ class RuntimeController:
                         audio_service.play("contact.wav")
             except Exception as exc:
                 self._runtime_audio_log(f"WARNING failure audio: {exc}")
+            finally:
+                self._failure_alarm_active.release()
 
-        threading.Thread(
-            target=_play,
-            name=f"trigger-failure-audio-rig-{rig_id}",
-            daemon=True,
-        ).start()
+        try:
+            threading.Thread(
+                target=_play,
+                name="trigger-failure-audio",
+                daemon=True,
+            ).start()
+        except BaseException:
+            self._failure_alarm_active.release()
+            raise
+        return True
 
     def _publish_recovery_journal_invalid(self, exc):
         detail = (

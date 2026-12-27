@@ -2173,17 +2173,30 @@ class TriggerService:
                 if telemetry_incomplete and health is None:
                     health = CaptureHealth(lambda _line: None).state
                     health["confirmed_frames"] = reported_frames
+                # A normally completed scheduler with confirmed photos may
+                # have a degraded capture history. Report that history without
+                # raising a new failure alarm after the eclipse has ended.
+                natural_completion = (
+                    code == 0 and not failed and not manual_stop_requested
+                    and not stop_escalated and not telemetry_incomplete
+                    and session_drained
+                )
+                completed_with_warnings = bool(
+                    natural_completion and health and health["confirmed_frames"] > 0
+                    and (incomplete(health) or health.get("history_incomplete"))
+                )
                 if health is not None:
                     health = {**health, "capture_health": (
                         "stop_escalated" if stop_escalated else
                         "stopped" if manual_stop_requested else
+                        "completed_with_warnings" if completed_with_warnings else
                         "finished_with_errors" if incomplete(health) or telemetry_incomplete or failed or not session_drained else
                         "finished"
                     )}
                     self.state.update_trigger_rig(rig_id, {"capture_health": health})
                     self.emit("trigger_capture_count", {"rig_id": rig_id, "frames_reported": reported_frames,
                                                         "frames_simulated": bool(simulate), "capture_health": health})
-                if code == 0 and not failed and not manual_stop_requested and not incomplete(health) and not telemetry_incomplete and session_drained:
+                if natural_completion and (completed_with_warnings or not incomplete(health)):
                     self.state.update_trigger_rig(
                         rig_id,
                         {"running": False, "phase": "idle", "mode": None, "speed": None},
@@ -2192,8 +2205,22 @@ class TriggerService:
                         "trigger_phase",
                         {"rig_id": rig_id, "phase": "idle"},
                     )
-                    self._journal_finish(rig_id, run_id, "completed", exit_code=0)
-                    self._log_rig(rig_id, "■ Trigger finished (code 0).", "info")
+                    if completed_with_warnings:
+                        detail = (
+                            f"Sequence completed with warnings: {health['confirmed_frames']} confirmed frames, "
+                            f"{health['capture_errors']} errors, {health['missed_captures']} missed groups, "
+                            f"{health['missed_frames']} known missing frames, "
+                            f"{health['scheduler_recoveries']} scheduler recoveries"
+                        )
+                        if health.get("history_incomplete"):
+                            detail += "; counts since runtime restart"
+                        # Keep the existing journal terminal status compatible
+                        # with older releases; persist the warning in its detail.
+                        self._journal_finish(rig_id, run_id, "completed", exit_code=0, detail=detail)
+                        self._log_rig(rig_id, detail, "warning")
+                    else:
+                        self._journal_finish(rig_id, run_id, "completed", exit_code=0)
+                        self._log_rig(rig_id, "■ Trigger finished (code 0).", "info")
                 elif manual_stop_requested and not stop_escalated:
                     self.state.update_trigger_rig(
                         rig_id,

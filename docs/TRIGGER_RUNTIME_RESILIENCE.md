@@ -52,12 +52,18 @@ retains these counters across one scheduler-child recovery and distinguishes:
   and deadline truncations/omitted frames (normal phase safety behavior, not
   automatically a camera error);
 * last confirmed capture UTC and last error;
-* normal finish, operator STOP, forced STOP timeout, and finish with errors.
+* normal completion, completion with warnings, operator STOP, forced STOP
+  timeout, and failure.
 
-Natural completion with no confirmed frames, recorded errors, missed groups,
-or scheduler recovery is not reported as a successful run. Intentional STOP
-before the first capture is not itself a capture failure. Missing final
-capture telemetry is surfaced as a separate incomplete-telemetry failure.
+Natural completion with confirmed photos, a drained camera lease and valid
+final telemetry is reported as completed with warnings if errors, missed
+groups or scheduler recovery occurred. The counters and warning detail remain
+visible; the terminal journal status is completed with the warning detail,
+not a recoverable active entry or a failure. No failure alarm is issued for
+this outcome. Natural completion with zero confirmed photos remains a
+capture failure. Intentional STOP before the first capture is not itself a
+capture failure. Missing final capture telemetry is surfaced as a separate
+incomplete-telemetry failure.
 Frame counts are camera-reported confirmations, not an independent SD-card
 enumeration. A full runtime restart cannot reconstruct previous in-memory
 capture counters; the UI marks the new count as since runtime restart.
@@ -133,6 +139,10 @@ Late arming skips events already in the past. Audio playback and errors remain
 independent from camera execution. A filter-off cue delayed over two
 seconds is omitted rather than issued late. Audio diagnostics and browser
 playback events belong to the General log, never a camera RIG.
+A genuine terminal failure still requests three contact tones; simultaneous
+requests from other RIGs are coalesced while that alarm is queued or playing.
+Each RIG retains its independent failure state and log. A later independent
+failure may request another alarm.
 
 ## Autonomous runtime watchdog (lot 4)
 
