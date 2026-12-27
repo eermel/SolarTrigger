@@ -834,6 +834,10 @@ class CameraWorkerRuntime:
                         "another camera IPC session already owns one of these RIGs"
                     )
 
+            has_inflight_scope = getattr(server, "has_inflight_scope", None)
+            if callable(has_inflight_scope) and has_inflight_scope(allowed):
+                raise RuntimeError("previous camera IPC operation still in flight for requested RIG(s)")
+
             # Freeze the policy snapshot before creating or mutating any
             # IPC lease.  Policy materialization is pure in-memory work; if it
             # fails, admission must fail without leaving a server-side session
@@ -941,7 +945,7 @@ class CameraWorkerRuntime:
                 if self._ipc_stop_reserved is server:
                     self._ipc_stop_reserved = None
 
-    def close_ipc_session(self, session_id: str) -> None:
+    def close_ipc_session(self, session_id: str) -> bool:
         """Revoke an IPC lease and stop the server after its final session."""
 
         # Keep the runtime lease registered until revoke_session() has finished
@@ -965,8 +969,9 @@ class CameraWorkerRuntime:
             scope = self._ipc_session_rigs.get(session_id)
 
         revoke_error = None
+        drained = False
         try:
-            server.revoke_session(session_id)
+            drained = server.revoke_session(session_id) is not False
         except BaseException as exc:
             revoke_error = exc
 
@@ -999,6 +1004,7 @@ class CameraWorkerRuntime:
 
         if revoke_error is not None:
             raise revoke_error
+        return drained
 
     def release_idle_workers(self) -> None:
         """Release camera USB ownership when no Trigger IPC lease exists.

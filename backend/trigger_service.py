@@ -7,6 +7,7 @@ from threading import Thread as _HeartbeatThread
 from datetime import datetime, timezone
 from backend.timeline import build_timeline, sequence_seconds
 from backend.phase_trigger import build_phase_schedule
+from backend.trigger_capture_health import CaptureHealth, decode_health, merge_health, incomplete
 from backend.trigger_heartbeat import (
     DEFAULT_HEARTBEAT_TIMEOUT_S,
     HEARTBEAT_ENV,
@@ -309,7 +310,7 @@ class TriggerService:
                  camera_runtime=None, rig_config_loader=None,
                  product_configs_dir=None, run_journal=None,
                  heartbeat_timeout_s=DEFAULT_HEARTBEAT_TIMEOUT_S,
-                 failure_alert_fn=None):
+                 failure_alert_fn=None, audio_supervisor=None):
         self.state = state_store
         self.trigger_script = Path(trigger_script)
         self.json_file = Path(json_file)
@@ -338,6 +339,8 @@ class TriggerService:
                 self.rig_config_loader = load_rig_configuration
         self._lock = threading.RLock()
         self._procs = {rig_id: None for rig_id in range(1, 5)}
+        self._finalizing_by_rig = {}
+        self.audio_supervisor = audio_supervisor
         self._starting_by_rig = {
             rig_id: False
             for rig_id in range(1, 5)
@@ -674,8 +677,9 @@ class TriggerService:
         last_stage,
         heartbeat_timed_out,
         recovery_window_open=None,
+        lease_verified=False,
     ):
-        if recovery_attempt >= 1 or heartbeat_timed_out:
+        if recovery_attempt >= 1:
             return False
         stage = str(last_stage or "")
         safe = (
@@ -688,9 +692,15 @@ class TriggerService:
             or stage == "capture.end"
         )
         if not safe:
+            # A timed operation can be abandoned only after the old scoped
+            # IPC lease is explicitly quiescent. Never repeat the ambiguous
+            # group: the recovered scheduled child uses future slots only.
+            safe = bool(heartbeat_timed_out and lease_verified and not totality_only
+                        and stage in {"capture.begin", "capture.prepare.begin", "phase.setup.begin"})
+        if not safe:
             return False
         if totality_only:
-            return True
+            return not heartbeat_timed_out
         if recovery_window_open is None:
             recovery_window_open = self._recovery_window_open(rig_id)
         return bool(recovery_window_open)
@@ -809,6 +819,7 @@ class TriggerService:
             proc = self._procs[rig_id]
             return bool(
                 self._starting_by_rig[rig_id]
+                or rig_id in getattr(self, "_finalizing_by_rig", {})
                 or (proc is not None and proc.poll() is None)
             )
 
@@ -844,7 +855,7 @@ class TriggerService:
         with self._lock:
             for rig_id in range(1, 5):
                 proc = self._procs[rig_id]
-                if self._starting_by_rig[rig_id]:
+                if self._starting_by_rig[rig_id] or rig_id in getattr(self, "_finalizing_by_rig", {}):
                     return True
                 if proc is not None and proc.poll() is None:
                     return True
@@ -1114,6 +1125,10 @@ class TriggerService:
         self._validated_input_bytes_by_rig[rig_id] = raw_inputs
         return ecl
 
+    def _finalization_blocks(self, rig_id, recovery):
+        owner = getattr(self, "_finalizing_by_rig", {}).get(rig_id)
+        return owner is not None and not (recovery and owner is threading.current_thread())
+
     def start(self, rig_id=1, simulate=False, speed=60.0, dry_run=False,
               selected=None, _recovery=False, _run_id=None,
               _child_recovery_attempt=0, _recovery_input_fingerprints=None,
@@ -1159,6 +1174,8 @@ class TriggerService:
             self._guard_camera_characterization()
             self._guard_system_maintenance()
             proc = self._procs[rig_id]
+            if self._finalization_blocks(rig_id, _recovery):
+                return False
             if (
                 self._starting_by_rig[rig_id]
                 or (proc is not None and proc.poll() is None)
@@ -1347,6 +1364,7 @@ class TriggerService:
                         "snapshot_id": snapshot_id,
                         "input_fingerprints": self._active_input_fingerprints(rig_id),
                         "recovery_attempt": _child_recovery_attempt,
+                        "recovering": _recovery,
                     },
                     name=f"eclipse-trigger-process-rig-{rig_id}",
                     daemon=True,
@@ -1521,6 +1539,7 @@ class TriggerService:
         snapshot_id=None,
         input_fingerprints=None,
         recovery_attempt=0,
+        recovering=False,
     ):
         proc=None
         stdout_stream = None
@@ -1533,6 +1552,26 @@ class TriggerService:
         heartbeat_timed_out = False
         supervisor_error = None
         recovery_selection = None
+        health = None
+        stop_escalated = False
+        session_drained = True
+        lease_verified = False
+        previous_health = {}
+        if recovery_attempt or recovering:
+            if recovery_attempt:
+                previous_health = dict(self.state.snapshot("trigger").get("rigs", {})
+                                       .get(str(rig_id), {}).get("capture_health") or {})
+            previous_health["scheduler_recoveries"] = previous_health.get("scheduler_recoveries", 0) + 1
+            if recovering and not recovery_attempt:
+                previous_health["history_incomplete"] = True
+        else:
+            clear_health = getattr(self.state, "clear_trigger_capture_health", None)
+            if callable(clear_health):
+                clear_health(rig_id)
+        with self._lock:
+            if not hasattr(self, "_finalizing_by_rig"):
+                self._finalizing_by_rig = {}
+            self._finalizing_by_rig[rig_id] = threading.current_thread()
         if not hasattr(self, 'run_journal'):
             self.run_journal = None
         if not hasattr(self, 'heartbeat_timeout_s'):
@@ -1545,8 +1584,10 @@ class TriggerService:
             # STOP may arrive immediately after start() released its lock but
             # before this supervisor thread has created the subprocess.
             with self._lock:
-                if self._cancel_start_requested_by_rig[rig_id]:
-                    return
+                cancelled_before_launch = self._cancel_start_requested_by_rig[rig_id]
+            if cancelled_before_launch:
+                self._record_stop_intent(rig_id, run_id)
+                return
 
             cmd = [
                 sys.executable,
@@ -1593,6 +1634,10 @@ class TriggerService:
 
             env=self._subprocess_env(ipc_session)
             env["SET_TRIGGER_RIG_ID"] = str(rig_id)
+            if recovering or recovery_attempt:
+                env["SOLARTRIGGER_RESUME_FUTURE"] = "1"
+            if getattr(self, "audio_supervisor", None) is not None:
+                env["SOLARTRIGGER_AUDIO_MANAGED"] = "1"
             recovery_selection = self._active_selection(rig_id)
             heartbeat_read_fd, heartbeat_write_fd = os.pipe()
             # Heartbeat is observability only.  The child must never block its
@@ -1701,11 +1746,20 @@ class TriggerService:
                 if dry_run
                 else "real"
             )
-            reported_frames = 0
+            audio = getattr(self, "audio_supervisor", None)
+            if audio is not None and not totality_only:
+                try:
+                    if not self._manual_stop_requested_by_rig[rig_id]:
+                        audio.arm(circumstances_path, photo_path, simulate=simulate,
+                                  speed=speed, dry_run=dry_run,
+                                  cancelled=lambda: self._manual_stop_requested_by_rig[rig_id])
+                except Exception as exc:
+                    self._log_rig(None, f"Global audio admission failed: {exc}", "warning")
+            reported_frames = previous_health.get("confirmed_frames", 0)
             self.state.update_trigger_rig(
                 rig_id,
                 {
-                    "frames_reported": 0,
+                    "frames_reported": reported_frames,
                     "frames_simulated": bool(simulate),
                     "running": True,
                     "phase": (
@@ -1738,7 +1792,7 @@ class TriggerService:
                 else "► Trigger started."
             )
             self._log_rig(rig_id, label, "success")
-            self.emit("trigger_capture_count", {"rig_id": rig_id, "frames_reported": 0,
+            self.emit("trigger_capture_count", {"rig_id": rig_id, "frames_reported": reported_frames,
                                                  "frames_simulated": bool(simulate)})
             for raw in iter(stdout_stream.readline, ""):
                 if not raw and proc.poll() is not None:
@@ -1775,8 +1829,17 @@ class TriggerService:
                         self._log_rig(None, message, audio_level)
                         continue
 
+                    child_health = decode_health(line)
+                    if child_health is not None:
+                        health = merge_health(previous_health, child_health)
+                        reported_frames = health["confirmed_frames"]
+                        count = {"frames_reported": reported_frames, "frames_simulated": bool(simulate),
+                                 "capture_health": health}
+                        self.state.update_trigger_rig(rig_id, count)
+                        self.emit("trigger_capture_count", {"rig_id": rig_id, **count})
+                        continue
                     frames = _reported_photo_frames(line)
-                    if frames is not None:
+                    if frames is not None and health is None:
                         reported_frames += frames
                         count = {"frames_reported": reported_frames, "frames_simulated": bool(simulate)}
                         self.state.update_trigger_rig(rig_id, count)
@@ -1851,243 +1914,284 @@ class TriggerService:
                     except Exception:
                         pass
         finally:
-            if heartbeat is not None:
-                heartbeat.stop()
-                heartbeat_last_stage, heartbeat_timed_out = heartbeat.snapshot()
-            if stdout_stream is not None:
-                try:
-                    stdout_stream.close()
-                except Exception:
-                    pass
-                stdout_stream = None
-            for fd_name in (
-                "stdout_read_fd", "stdout_write_fd",
-                "heartbeat_read_fd", "heartbeat_write_fd",
-            ):
-                fd = locals().get(fd_name)
-                if fd is not None:
+            try:
+                if heartbeat is not None:
+                    heartbeat.stop()
+                    heartbeat_last_stage, heartbeat_timed_out = heartbeat.snapshot()
+                    stop_escalated = getattr(heartbeat, "stop_escalated", False)
+                if stdout_stream is not None:
                     try:
-                        os.close(fd)
-                    except OSError:
+                        stdout_stream.close()
+                    except Exception:
                         pass
+                    stdout_stream = None
+                for fd_name in (
+                    "stdout_read_fd", "stdout_write_fd",
+                    "heartbeat_read_fd", "heartbeat_write_fd",
+                ):
+                    fd = locals().get(fd_name)
+                    if fd is not None:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
 
-            if ipc_session is not None:
-                try:
-                    self.camera_runtime.close_ipc_session(ipc_session.session_id)
-                except Exception as exc:
-                    self._log_rig(
-                        rig_id,
-                        f"Camera IPC session close error: {exc}",
-                        "error",
-                    )
+                if ipc_session is not None:
+                    try:
+                        close_result = self.camera_runtime.close_ipc_session(ipc_session.session_id)
+                        session_drained = close_result is not False
+                        lease_verified = close_result is True
+                    except Exception as exc:
+                        session_drained = False
+                        self._log_rig(
+                            rig_id,
+                            f"Camera IPC session close error: {exc}",
+                            "error",
+                        )
 
-            process_still_alive = proc is not None and proc.poll() is None
-            recovery_window_open = (
-                True
-                if totality_only
-                else self._recovery_window_open(rig_id)
-            )
-            with self._lock:
-                manual_stop_requested = self._manual_stop_requested_by_rig[rig_id]
-                owns_process = (
-            self._procs[rig_id] is proc
-            or (
-                proc is not None
-                and self._procs[rig_id] is None
-                and self._cancel_start_requested_by_rig[rig_id]
-            )
-            or (
-                proc is None
-                and self._starting_by_rig[rig_id]
-            )
-        )
-                if owns_process and not process_still_alive:
-                    if proc is not None and self._procs[rig_id] is proc:
-                        self._procs[rig_id] = None
-                    self._starting_by_rig[rig_id] = False
-                    self._clear_active_inputs(rig_id)
-                    self._analysis_suppressed_by_rig[rig_id] = False
-                    self._manual_stop_requested_by_rig[rig_id] = False
-                    self._cancel_start_requested_by_rig[rig_id] = False
-                    self._stopping_by_rig[rig_id] = False
-                elif owns_process and process_still_alive:
-                    self._analysis_suppressed_by_rig[rig_id] = True
-                    self._starting_by_rig[rig_id] = False
-                if self._supervisor_threads[rig_id] is threading.current_thread():
-                    self._supervisor_threads[rig_id] = None
-
-            code = proc.returncode if proc is not None else None
-            failed = bool(
-                supervisor_error is not None
-                or (code is not None and code != 0)
-                or (proc is None and not manual_stop_requested)
-            )
-            can_recover = bool(
-                owns_process
-                and not process_still_alive
-                and failed
-                and not manual_stop_requested
-                and not simulate
-                and not dry_run
-                and self._child_recovery_safe(
-                    rig_id=rig_id,
-                    totality_only=totality_only,
-                    recovery_attempt=recovery_attempt,
-                    last_stage=heartbeat_last_stage,
-                    heartbeat_timed_out=heartbeat_timed_out,
-                    recovery_window_open=recovery_window_open,
+                process_still_alive = proc is not None and proc.poll() is None
+                recovery_window_open = (
+                    True
+                    if totality_only
+                    else self._recovery_window_open(rig_id)
                 )
-            )
-            if can_recover and self.run_journal is not None and run_id is not None:
-                try:
-                    can_recover = self.run_journal.note_child_recovery(
+                with self._lock:
+                    manual_stop_requested = self._manual_stop_requested_by_rig[rig_id]
+                    owns_process = (
+                        self._procs[rig_id] is proc
+                        or (
+                            proc is not None
+                            and self._procs[rig_id] is None
+                            and self._cancel_start_requested_by_rig[rig_id]
+                        )
+                        or (proc is None and self._starting_by_rig[rig_id])
+                    )
+                    if owns_process and not process_still_alive:
+                        if proc is not None and self._procs[rig_id] is proc:
+                            self._procs[rig_id] = None
+                        self._starting_by_rig[rig_id] = False
+                        self._clear_active_inputs(rig_id)
+                        self._analysis_suppressed_by_rig[rig_id] = False
+                        # Retain cancellation until recovery admission or final publication.
+                    elif owns_process and process_still_alive:
+                        self._analysis_suppressed_by_rig[rig_id] = True
+                        self._starting_by_rig[rig_id] = False
+                    if self._supervisor_threads[rig_id] is threading.current_thread():
+                        self._supervisor_threads[rig_id] = None
+
+                code = proc.returncode if proc is not None else None
+                failed = bool(
+                    supervisor_error is not None
+                    or heartbeat_timed_out
+                    or (code is not None and code != 0)
+                    or (proc is None and not manual_stop_requested)
+                )
+                can_recover = bool(
+                    owns_process
+                    and not process_still_alive
+                    and failed
+                    and session_drained
+                    and not manual_stop_requested
+                    and not simulate
+                    and not dry_run
+                    and self._child_recovery_safe(
                         rig_id=rig_id,
-                        run_id=run_id,
-                    ) is not None
-                except Exception as exc:
-                    can_recover = False
+                        totality_only=totality_only,
+                        recovery_attempt=recovery_attempt,
+                        last_stage=heartbeat_last_stage,
+                        heartbeat_timed_out=heartbeat_timed_out,
+                        recovery_window_open=recovery_window_open,
+                        lease_verified=lease_verified,
+                    )
+                )
+                if can_recover and self.run_journal is not None and run_id is not None:
+                    try:
+                        can_recover = self.run_journal.note_child_recovery(
+                            rig_id=rig_id,
+                            run_id=run_id,
+                        ) is not None
+                    except Exception as exc:
+                        can_recover = False
+                        self._log_rig(
+                            rig_id,
+                            f"Child recovery journal error: {exc}",
+                            "error",
+                        )
+
+                if can_recover and not self._manual_stop_requested_by_rig[rig_id]:
+                    self._clear_published_failure(rig_id)
+                    self.state.update_trigger_rig(
+                        rig_id,
+                        {
+                            "running": True,
+                            "phase": "recovering",
+                            "mode": "totality_override" if totality_only else "real",
+                            "speed": 1.0,
+                        },
+                    )
+                    self.emit(
+                        "trigger_phase",
+                        {"rig_id": rig_id, "phase": "recovering"},
+                    )
                     self._log_rig(
                         rig_id,
-                        f"Child recovery journal error: {exc}",
-                        "error",
+                        "Unexpected trigger child exit at a safe boundary — "
+                        "starting the single permitted recovery attempt.",
+                        "warning",
                     )
+                    try:
+                        if totality_only:
+                            recovered = self.start_totality_only(
+                                rig_id=rig_id,
+                                _recovery=True,
+                                _run_id=run_id,
+                                _recovery_snapshot_id=snapshot_id,
+                                _recovery_input_fingerprints=input_fingerprints,
+                                _child_recovery_attempt=recovery_attempt + 1,
+                                _admission_cancelled=lambda: self._manual_stop_requested_by_rig[rig_id],
+                            )
+                            recovered = recovered == "started"
+                        else:
+                            recovered = self.start(
+                                rig_id=rig_id,
+                                selected=recovery_selection,
+                                _recovery=True,
+                                _run_id=run_id,
+                                _recovery_snapshot_id=snapshot_id,
+                                _recovery_input_fingerprints=input_fingerprints,
+                                _child_recovery_attempt=recovery_attempt + 1,
+                                _admission_cancelled=lambda: self._manual_stop_requested_by_rig[rig_id],
+                            )
+                    except Exception as exc:
+                        recovered = False
+                        supervisor_error = exc
+                    if recovered:
+                        return
 
-            if can_recover:
-                self._clear_published_failure(rig_id)
-                self.state.update_trigger_rig(
-                    rig_id,
-                    {
-                        "running": True,
-                        "phase": "recovering",
-                        "mode": "totality_override" if totality_only else "real",
-                        "speed": 1.0,
-                    },
-                )
-                self.emit(
-                    "trigger_phase",
-                    {"rig_id": rig_id, "phase": "recovering"},
-                )
-                self._log_rig(
-                    rig_id,
-                    "Unexpected trigger child exit at a safe boundary — "
-                    "starting the single permitted recovery attempt.",
-                    "warning",
-                )
-                try:
-                    if totality_only:
-                        recovered = self.start_totality_only(
-                            rig_id=rig_id,
-                            _recovery=True,
-                            _run_id=run_id,
-                            _recovery_snapshot_id=snapshot_id,
-                            _recovery_input_fingerprints=input_fingerprints,
-                            _child_recovery_attempt=recovery_attempt + 1,
-                        )
-                        recovered = recovered == "started"
-                    else:
-                        recovered = self.start(
-                            rig_id=rig_id,
-                            selected=recovery_selection,
-                            _recovery=True,
-                            _run_id=run_id,
-                            _recovery_snapshot_id=snapshot_id,
-                            _recovery_input_fingerprints=input_fingerprints,
-                            _child_recovery_attempt=recovery_attempt + 1,
-                        )
-                except Exception as exc:
-                    recovered = False
-                    supervisor_error = exc
-                if recovered:
+                if not owns_process:
                     return
 
-            if not owns_process:
-                return
+                manual_stop_requested = manual_stop_requested or self._manual_stop_requested_by_rig[rig_id]
+                if process_still_alive:
+                    detail = (
+                        "child process is still alive after supervision failed; "
+                        "camera IPC was revoked and STOP can still force termination"
+                    )
+                    self._journal_finish(
+                        rig_id, run_id, "failed",
+                        failure_code="SUPERVISOR_CHILD_STILL_ALIVE",
+                        detail=detail,
+                        exit_code=code,
+                    )
+                    self.publish_external_failure(
+                        rig_id,
+                        "SUPERVISOR_CHILD_STILL_ALIVE",
+                        detail,
+                        exit_code=code,
+                        audible=True,
+                    )
+                    # Retain process ownership so STOP remains possible.
+                    self.state.update_trigger_rig(rig_id, {"running": True})
+                    self.emit(
+                        "trigger_phase",
+                        {"rig_id": rig_id, "phase": "failed", "running": True},
+                    )
+                    return
 
-            if process_still_alive:
-                detail = (
-                    "child process is still alive after supervision failed; "
-                    "camera IPC was revoked and STOP can still force termination"
+                self._run_ids_by_rig[rig_id] = None
+                telemetry_incomplete = bool(
+                    getattr(self, "audio_supervisor", None) is not None and
+                    not manual_stop_requested and code == 0 and
+                    (health is None or not health.get("final"))
                 )
-                self._journal_finish(
-                    rig_id, run_id, "failed",
-                    failure_code="SUPERVISOR_CHILD_STILL_ALIVE",
-                    detail=detail,
-                    exit_code=code,
-                )
-                self.publish_external_failure(
-                    rig_id,
-                    "SUPERVISOR_CHILD_STILL_ALIVE",
-                    detail,
-                    exit_code=code,
-                    audible=True,
-                )
-                # Retain process ownership so STOP remains possible.
-                self.state.update_trigger_rig(rig_id, {"running": True})
-                self.emit(
-                    "trigger_phase",
-                    {"rig_id": rig_id, "phase": "failed", "running": True},
-                )
-                return
+                if telemetry_incomplete and health is None:
+                    health = CaptureHealth(lambda _line: None).state
+                    health["confirmed_frames"] = reported_frames
+                if health is not None:
+                    health = {**health, "capture_health": (
+                        "stop_escalated" if stop_escalated else
+                        "stopped" if manual_stop_requested else
+                        "finished_with_errors" if incomplete(health) or telemetry_incomplete or failed or not session_drained else
+                        "finished"
+                    )}
+                    self.state.update_trigger_rig(rig_id, {"capture_health": health})
+                    self.emit("trigger_capture_count", {"rig_id": rig_id, "frames_reported": reported_frames,
+                                                        "frames_simulated": bool(simulate), "capture_health": health})
+                if code == 0 and not failed and not manual_stop_requested and not incomplete(health) and not telemetry_incomplete and session_drained:
+                    self.state.update_trigger_rig(
+                        rig_id,
+                        {"running": False, "phase": "idle", "mode": None, "speed": None},
+                    )
+                    self.emit(
+                        "trigger_phase",
+                        {"rig_id": rig_id, "phase": "idle"},
+                    )
+                    self._journal_finish(rig_id, run_id, "completed", exit_code=0)
+                    self._log_rig(rig_id, "■ Trigger finished (code 0).", "info")
+                elif manual_stop_requested and not stop_escalated:
+                    self.state.update_trigger_rig(
+                        rig_id,
+                        {"running": False, "phase": "idle", "mode": None, "speed": None},
+                    )
+                    self.emit(
+                        "trigger_phase",
+                        {"rig_id": rig_id, "phase": "idle"},
+                    )
+                    self._journal_finish(
+                        rig_id, run_id, "stopped", exit_code=code,
+                    )
+                    self._log_rig(
+                        rig_id,
+                        f"■ Trigger stopped by user (code {code}).",
+                        "warning",
+                    )
+                else:
+                    failure_code = (
+                        "STOP_TIMEOUT" if stop_escalated
+                        else "CAMERA_IPC_NOT_DRAINED" if not session_drained
+                        else "HEARTBEAT_TIMEOUT" if heartbeat_timed_out
+                        else "CAPTURE_TELEMETRY_INCOMPLETE" if telemetry_incomplete
+                        else "CAPTURE_INCOMPLETE" if code == 0 and incomplete(health)
+                        else "SUPERVISOR_ERROR"
+                        if supervisor_error is not None
+                        else "CHILD_EXIT"
+                    )
+                    detail = (
+                        "Graceful STOP exceeded the atomic operation budget; scheduler forcibly stopped" if stop_escalated
+                        else "Previous camera IPC operation or lease cleanup could not be verified" if not session_drained
+                        else "Final capture-accounting snapshot was not received" if telemetry_incomplete
+                        else f"Sequence ended with {health['confirmed_frames']} confirmed frames, {health['capture_errors']} errors, {health['missed_captures']} missed groups, {health['scheduler_recoveries']} scheduler recoveries" if failure_code == "CAPTURE_INCOMPLETE"
+                        else f"scheduler heartbeat timed out; last_stage={heartbeat_last_stage or 'none'}"
+                        if heartbeat_timed_out
+                        else f"{type(supervisor_error).__name__}: {supervisor_error}"
+                        if supervisor_error is not None
+                        else f"trigger child exited with code {code}"
+                    )
+                    self._journal_finish(
+                        rig_id, run_id, "failed",
+                        failure_code=failure_code,
+                        detail=detail,
+                        exit_code=code,
+                    )
+                    self.publish_external_failure(
+                        rig_id,
+                        failure_code,
+                        detail,
+                        exit_code=code,
+                        audible=True,
+                    )
 
-            self._run_ids_by_rig[rig_id] = None
-            if code == 0 and supervisor_error is None:
-                self.state.update_trigger_rig(
-                    rig_id,
-                    {"running": False, "phase": "idle", "mode": None, "speed": None},
-                )
-                self.emit(
-                    "trigger_phase",
-                    {"rig_id": rig_id, "phase": "idle"},
-                )
-                self._journal_finish(rig_id, run_id, "completed", exit_code=0)
-                self._log_rig(rig_id, "■ Trigger finished (code 0).", "info")
-            elif manual_stop_requested:
-                self.state.update_trigger_rig(
-                    rig_id,
-                    {"running": False, "phase": "idle", "mode": None, "speed": None},
-                )
-                self.emit(
-                    "trigger_phase",
-                    {"rig_id": rig_id, "phase": "idle"},
-                )
-                self._journal_finish(
-                    rig_id, run_id, "stopped", exit_code=code,
-                )
-                self._log_rig(
-                    rig_id,
-                    f"■ Trigger stopped by user (code {code}).",
-                    "warning",
-                )
-            else:
-                failure_code = (
-                    "HEARTBEAT_TIMEOUT"
-                    if heartbeat_timed_out
-                    else "SUPERVISOR_ERROR"
-                    if supervisor_error is not None
-                    else "CHILD_EXIT"
-                )
-                detail = (
-                    f"scheduler heartbeat timed out; last_stage={heartbeat_last_stage or 'none'}"
-                    if heartbeat_timed_out
-                    else f"{type(supervisor_error).__name__}: {supervisor_error}"
-                    if supervisor_error is not None
-                    else f"trigger child exited with code {code}"
-                )
-                self._journal_finish(
-                    rig_id, run_id, "failed",
-                    failure_code=failure_code,
-                    detail=detail,
-                    exit_code=code,
-                )
-                self.publish_external_failure(
-                    rig_id,
-                    failure_code,
-                    detail,
-                    exit_code=code,
-                    audible=True,
-                )
-
-            self._discard_run_snapshot(snapshot_id)
+                self._discard_run_snapshot(snapshot_id)
+            finally:
+                with self._lock:
+                    if self._finalizing_by_rig.get(rig_id) is threading.current_thread():
+                        self._finalizing_by_rig.pop(rig_id, None)
+                        if not self._starting_by_rig[rig_id] and not (
+                            self._procs[rig_id] is not None and self._procs[rig_id].poll() is None
+                        ):
+                            self._manual_stop_requested_by_rig[rig_id] = False
+                            self._cancel_start_requested_by_rig[rig_id] = False
+                            self._stopping_by_rig[rig_id] = False
 
     def override_totality(self, rig_id=1):
         """Interrupt one RIG photo scheduler; preserve global audio."""
@@ -2192,7 +2296,7 @@ class TriggerService:
             self._guard_camera_characterization()
             self._guard_system_maintenance()
             proc = self._procs[rig_id]
-            if self._starting_by_rig[rig_id] or (proc is not None and proc.poll() is None):
+            if self._finalization_blocks(rig_id, _recovery) or self._starting_by_rig[rig_id] or (proc is not None and proc.poll() is None):
                 return False
             self._starting_by_rig[rig_id] = True
             self._analysis_suppressed_by_rig[rig_id] = True
@@ -2278,6 +2382,7 @@ class TriggerService:
                     "snapshot_id": snapshot_id,
                     "input_fingerprints": self._active_input_fingerprints(rig_id),
                     "recovery_attempt": _child_recovery_attempt,
+                    "recovering": _recovery,
                 },
                 name=f"totality-only-process-rig-{rig_id}",
                 daemon=True,
@@ -2340,14 +2445,28 @@ class TriggerService:
                 self._cancel_start_requested_by_rig[rig_id] = False
             raise
 
+    def _record_stop_intent(self, rig_id, run_id):
+        journal = getattr(self, "run_journal", None)
+        method = getattr(journal, "note_stop_intent", None)
+        if callable(method) and run_id is not None:
+            try:
+                method(rig_id=rig_id, run_id=run_id)
+            except Exception as exc:
+                self._log_rig(rig_id, f"Could not persist STOP intent: {exc}", "error")
+
+    def stop_global_audio(self):
+        audio = getattr(self, "audio_supervisor", None)
+        if audio is not None:
+            audio.stop()
+
     def stop(self, rig_id=1, force=False):
         """Stop one Trigger RIG.
 
         The first request is always graceful: SIGTERM asks eclipse_trigger.py
         to stop at the next safe boundary and this method returns immediately.
         An atomic PHOTO group which is already on the camera is allowed to
-        finish, regardless of duration.  SIGKILL is reserved for a second,
-        explicit ``force=True`` operator request (or runtime service shutdown).
+        finish within its characterized budget. The independent watchdog escalates
+        a stuck STOP; an explicit force=True remains available.
         """
         if (
             not isinstance(rig_id, int)
@@ -2395,7 +2514,9 @@ class TriggerService:
             live_proc = proc is not None and proc.poll() is None
             already_stopping = bool(stopping_map.get(rig_id, False))
 
-            if not live_proc and not starting:
+            finalizing = rig_id in getattr(self, "_finalizing_by_rig", {})
+            run_id = getattr(self, "_run_ids_by_rig", {}).get(rig_id)
+            if not live_proc and not starting and not finalizing:
                 stopping_map[rig_id] = False
                 return {
                     "status": "not_running",
@@ -2407,17 +2528,22 @@ class TriggerService:
                     "status": "stopping",
                     "rig_id": rig_id,
                     "forced": False,
-                    "still_running": bool(live_proc or starting),
+                    "still_running": bool(live_proc or starting or finalizing),
                 }
 
             stopping_map[rig_id] = True
             self._analysis_suppressed_by_rig[rig_id] = True
             self._manual_stop_requested_by_rig[rig_id] = True
 
-            if starting and isinstance(cancel_map, dict):
+            if (starting or finalizing) and isinstance(cancel_map, dict):
                 # STOP is authoritative even in the short window before Popen
                 # has been published by the supervisor.
                 cancel_map[rig_id] = True
+
+        if not live_proc:
+            self._record_stop_intent(rig_id, run_id)
+        if not live_proc and finalizing and not starting:
+            return {"status": "stopping", "rig_id": rig_id, "forced": bool(force), "still_running": True}
 
         # A cancelled startup has no atomic camera operation to preserve. Give
         # its supervisor a bounded opportunity to observe cancellation and
@@ -2488,6 +2614,7 @@ class TriggerService:
                 proc.kill()
             except Exception:
                 pass
+            self._record_stop_intent(rig_id, run_id)
             try:
                 proc.wait(timeout=2.0)
             except Exception:
@@ -2518,10 +2645,10 @@ class TriggerService:
                 "error",
             )
 
-        # Crucial P0 contract: never impose a wall-clock timeout on an atomic
-        # PHOTO. The supervisor owns final cleanup when the child exits. The
-        # operator can explicitly press FORCE STOP if aborting the group is
-        # preferable to waiting for a safe boundary.
+        self._record_stop_intent(rig_id, run_id)
+
+        # The watchdog preserves the current atomic operation budget, then
+        # escalates if the child has not exited. Explicit FORCE STOP is immediate.
         still = proc.poll() is None
         self._log_rig(rig_id,
             (

@@ -196,6 +196,7 @@ class CameraIpcServer:
         # be revoked and later reused; in-flight work from the old incarnation
         # must never publish state into the new one (ABA protection).
         self._session_leases: dict[str, object] = {}
+        self._inflight_leases = {}
         self._tokens: dict[
             str,
             tuple[str | None, int, Any]
@@ -329,7 +330,7 @@ class CameraIpcServer:
             self._session_leases[candidate] = object()
         return candidate
 
-    def revoke_session(self, session_id: str | None = None) -> None:
+    def revoke_session(self, session_id: str | None = None) -> bool:
         """Revoke one session without disturbing other running RIGs."""
 
         with self._state_lock:
@@ -345,7 +346,7 @@ class CameraIpcServer:
             if target not in self._active_sessions:
                 raise IpcError("INVALID_SESSION", "camera IPC session is not active")
             allowed = self._active_sessions.pop(target)
-            self._session_leases.pop(target, None)
+            revoked_lease = self._session_leases.pop(target, None)
             abandoned = [
                 value
                 for value in self._tokens.values()
@@ -372,6 +373,7 @@ class CameraIpcServer:
             if allowed is None
             else tuple(sorted(allowed))
         )
+        cleanup_ok = True
         for rig_id in affected_rig_ids:
             try:
                 worker = self._runtime.get_for_rig(rig_id)
@@ -383,6 +385,7 @@ class CameraIpcServer:
                 if callable(clear_recovery):
                     clear_recovery()
             except Exception as exc:
+                cleanup_ok = False
                 # Revocation remains authoritative.  Parent-side recovery state
                 # is cleared before any child RPC, and an unresponsive child is
                 # expendable at a run boundary.
@@ -403,12 +406,24 @@ class CameraIpcServer:
                 if callable(discard):
                     discard(prepared)
             except Exception as exc:
+                cleanup_ok = False
                 # Session revocation is authoritative even when best-effort
                 # cleanup cannot contact a failed camera process.
                 self._safe_log(
                     f"camera IPC prepared-token cleanup failed for RIG {rig_id}",
                     exc,
                 )
+
+        with self._state_lock:
+            return cleanup_ok and revoked_lease not in self._inflight_leases
+
+    def has_inflight_scope(self, rig_ids):
+        """Detect revoked requests still executing against this physical scope."""
+        requested = set(rig_ids)
+        with self._state_lock:
+            active = set(self._session_leases.values())
+            return any(lease not in active and (scope is None or requested & scope)
+                       for lease, (scope, _count) in self._inflight_leases.items())
 
     def start(self) -> Path:
         with self._state_lock:
@@ -782,8 +797,24 @@ class CameraIpcServer:
         session = request.get("session_id")
         if "session_id" in request and (not isinstance(session, str) or not session):
             raise IpcError("INVALID_REQUEST", "session_id must be a non-empty string")
-        allowed = self._validate_session(session)
+        with self._state_lock:
+            allowed = self._validate_session(session)
+            lease = self._session_leases.get(session)
+            if lease is not None:
+                scope, count = self._inflight_leases.get(lease, (allowed, 0))
+                self._inflight_leases[lease] = (scope, count + 1)
+        try:
+            return self._dispatch_validated(operation, params, session, allowed, lease)
+        finally:
+            if lease is not None:
+                with self._state_lock:
+                    scope, count = self._inflight_leases[lease]
+                    if count == 1:
+                        del self._inflight_leases[lease]
+                    else:
+                        self._inflight_leases[lease] = (scope, count - 1)
 
+    def _dispatch_validated(self, operation, params, session, allowed, lease):
         if operation == "ping":
             return {"ok": True}
         if operation == "list_active_camera_rigs":
@@ -1069,7 +1100,7 @@ class CameraIpcServer:
             with self._state_lock:
                 if session is not None:
                     session_lease = self._session_leases.get(session)
-                    if session_lease is None:
+                    if session_lease is None or session_lease is not lease:
                         raise IpcError(
                             "INVALID_SESSION",
                             "camera IPC session is not active",

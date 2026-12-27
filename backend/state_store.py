@@ -157,6 +157,10 @@ class StateStore:
 
             return copy.deepcopy(rig_state)
 
+    def clear_trigger_capture_health(self, rig_id: int):
+        with self.lock:
+            self._state.get("trigger", {}).get("rigs", {}).get(str(rig_id), {}).pop("capture_health", None)
+
     def clear_trigger_failure(self, rig_id: int):
         """Remove stale failure metadata before a new run starts."""
         key = str(rig_id)

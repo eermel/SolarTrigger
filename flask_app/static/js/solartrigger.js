@@ -3273,6 +3273,7 @@ socket.on('trigger_capture_count', d => {
     ...state.triggerRigs[String(rigId)],
     frames_reported: d.frames_reported,
     frames_simulated: d.frames_simulated === true,
+    capture_health: d.capture_health || null,
   };
   renderTriggerRigOverview();
 });
@@ -4399,7 +4400,7 @@ function renderTriggerRigOverview() {
       item.className = 'trigger-rig-status';
       item.dataset.rigId = String(rigId);
       item.innerHTML = '<strong class="rig-name"></strong><span class="rig-camera-label"></span>'
-        + '<span class="rig-state-label"></span><span class="rig-count-label"></span>'
+        + '<span class="rig-state-label"></span><span class="rig-count-label"></span><span class="rig-health-label"></span>'
         + '<button class="btn btn-success rig-start" type="button">▶ START</button>'
         + '<button class="btn rig-override" type="button">⚠ OVERRIDE TOTALITY</button>'
         + '<button class="btn btn-danger rig-stop" type="button">■ STOP</button>';
@@ -4428,6 +4429,21 @@ function renderTriggerRigOverview() {
     item.querySelector('.rig-count-label').textContent = Number.isInteger(observed.frames_reported)
       ? `${observed.frames_simulated ? 'Simulated frames' : 'Reported photos'}: ${observed.frames_reported}`
       : 'Reported photos: —';
+    const health = observed.capture_health;
+    const healthLabel = item.querySelector('.rig-health-label');
+    const healthLabels = {
+      waiting: 'Waiting for first capture', running: 'Capture OK', degraded: 'Degraded',
+      camera_unavailable: 'Camera unavailable for capture', finished: 'Finished',
+      finished_with_errors: 'Finished with errors', stopped: 'Stopped', stop_escalated: 'Forced stop (timeout)',
+    };
+    healthLabel.textContent = health
+      ? [healthLabels[health.capture_health], `Errors: ${health.capture_errors} · Missed groups: ${health.missed_captures}`,
+          health.scheduler_recoveries ? `Scheduler recoveries: ${health.scheduler_recoveries}` : null,
+          health.history_incomplete ? 'Counts since runtime restart' : null,
+          health.last_capture_utc ? `Last capture: ${health.last_capture_utc.slice(11, 19)} UTC` : 'Last capture: —'].filter(Boolean).join('\n')
+      : '';
+    healthLabel.title = health?.last_capture_error || '';
+    item.classList.toggle('capture-warning', Boolean(health && ['degraded', 'camera_unavailable', 'finished_with_errors', 'stop_escalated'].includes(health.capture_health)));
     item.classList.toggle('running', running);
     item.querySelector('.rig-start').disabled = !operatorCanStart() || running || pending || stopPending;
     item.querySelector('.rig-override').disabled = pending || stopPending || Boolean(reservation);

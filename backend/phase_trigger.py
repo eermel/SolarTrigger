@@ -231,6 +231,7 @@ class PhaseRuntime:
         next_capture_log: Callable[[PhaseWindow, datetime], None] | None = None,
         reserve_future_target: bool = False,
         log_timing: Callable[[str], None] = lambda _message: None,
+        missed_settings: Callable[[], None] = lambda: None,
     ) -> None:
         self.schedule = schedule
         self.now = now
@@ -246,6 +247,7 @@ class PhaseRuntime:
         self.next_capture_log = next_capture_log
         self.reserve_future_target = reserve_future_target
         self.log_timing = log_timing
+        self.missed_settings = missed_settings
 
     def run(self) -> None:
         active: PhaseWindow | None = None
@@ -310,8 +312,10 @@ class PhaseRuntime:
                 elif next_capture < earliest:
                     if window.interval_s > 0:
                         missed = ceil((earliest - next_capture).total_seconds() / window.interval_s)
+                        actual_missed = min(missed, max(0, ceil((window.end - next_capture).total_seconds() / window.interval_s)))
                         next_capture += timedelta(seconds=missed * window.interval_s)
-                        self.log_timing(f"SONY_SLOTS_SKIPPED phase={window.name} count={missed} next_target={next_capture.isoformat()}")
+                        if actual_missed:
+                            self.log_timing(f"SONY_SLOTS_SKIPPED phase={window.name} count={actual_missed} next_target={next_capture.isoformat()}")
                     else:
                         next_capture = earliest
                 reserved_target = next_capture
@@ -382,6 +386,7 @@ class PhaseRuntime:
             started = current
 
             if not settings_ok:
+                self.missed_settings()
                 announced_next_capture = None
                 if self.reserve_future_target or window.interval_s <= 0:
                     retry_not_before = current + timedelta(seconds=1)

@@ -155,11 +155,11 @@ def set_volume(volume):
             pass
 
 
-def play(filename):
+def play(filename, *, cancelled=None):
     """Play one WAV file synchronously, unless audio is disabled or stopped."""
     global _mixer_ready
 
-    if not SOUNDS_ENABLED or pygame is None or not is_enabled():
+    if (cancelled is not None and cancelled.is_set()) or not SOUNDS_ENABLED or pygame is None or not is_enabled():
         return
     path = os.path.join(_sounds_dir, filename)
     if not os.path.isfile(path):
@@ -168,15 +168,18 @@ def play(filename):
 
     with _pygame_lock:
         try:
+            if cancelled is not None and cancelled.is_set():
+                return
             if not _ensure_mixer():
                 return
             pygame.mixer.music.load(path)
             pygame.mixer.music.set_volume(get_volume())
             pygame.mixer.music.play()
             _log(f"TRIGGER_AUDIO {filename}")
-            while pygame.mixer.music.get_busy() and not _stop_event.is_set():
+            while (pygame.mixer.music.get_busy() and not _stop_event.is_set()
+                   and (cancelled is None or not cancelled.is_set())):
                 time.sleep(0.1)
-            if _stop_event.is_set():
+            if _stop_event.is_set() or (cancelled is not None and cancelled.is_set()):
                 pygame.mixer.music.stop()
         except Exception as exc:
             _log(

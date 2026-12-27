@@ -291,6 +291,14 @@ class TriggerRunJournal:
         except RuntimeError:
             return None
 
+    def note_stop_intent(self, *, rig_id: int, run_id: str) -> dict | None:
+        """Prevent automatic recovery if runtime crashes during graceful STOP."""
+        def mutate(entry):
+            entry["status"] = "stopped"
+            entry["finished_utc"] = utc_now_iso()
+            entry["detail"] = "Operator STOP requested; termination pending"
+        return self._mutate_active(rig_id, run_id, mutate)
+
     def finish(
         self,
         *,

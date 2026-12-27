@@ -38,3 +38,68 @@ admission, and STOP can cancel that reservation without waiting for another
 RIG's launch. Maintenance and topology changes are still explicitly guarded.
 Capture ordering, deadlines, atomic PHOTO groups and the prohibition on
 replaying ambiguous captures are unchanged.
+
+## Capture health (lot 3)
+
+The scheduler publishes absolute, per-child capture-accounting snapshots to
+the runtime. A PHOTO is counted only from the returned camera result; the
+legacy human-readable PHOTO log is not counted a second time. The runtime
+retains these counters across one scheduler-child recovery and distinguishes:
+
+* waiting, successful captures, degraded captures, and camera unavailable for
+  capture (two consecutive failed capture/settings attempts);
+* confirmed frames, failed attempts, known missed groups, known missing frames,
+  and deadline truncations/omitted frames (normal phase safety behavior, not
+  automatically a camera error);
+* last confirmed capture UTC and last error;
+* normal finish, operator STOP, forced STOP timeout, and finish with errors.
+
+Natural completion with no confirmed frames, recorded errors, missed groups,
+or scheduler recovery is not reported as a successful run. Intentional STOP
+before the first capture is not itself a capture failure. Missing final
+capture telemetry is surfaced as a separate incomplete-telemetry failure.
+Frame counts are camera-reported confirmations, not an independent SD-card
+enumeration. A full runtime restart cannot reconstruct previous in-memory
+capture counters; the UI marks the new count as since runtime restart.
+
+## Watchdog, graceful STOP, and recovery (lot 3)
+
+A normal STOP remains asynchronous and preserves the current atomic PHOTO
+budget, including a dynamic characterized long-exposure budget. The independent
+heartbeat supervisor fixes a STOP deadline using monotonic time and adds five
+seconds for shutdown; later pulses cannot extend it indefinitely. A
+capture.begin pulse racing STOP can extend it once to honor that admitted
+operation. If the deadline expires, the scheduler is killed and STOP_TIMEOUT
+is visible, not reported as a successful finish. The separate camera-process
+worker still enforces its own operation timeout; a remotely admitted exposure
+may already have fired and is never retried blindly.
+
+STOP intent is written to the run journal so a service restart during the
+stopping window does not automatically restart the run. The same RIG remains
+reserved during old-process cleanup and recovery handoff, including when
+its scheduler process is already dead. STOP cancels such a handoff.
+
+After a scheduler failure/watchdog timeout, a single recovery attempt is
+allowed within the remaining scheduled eclipse window. The previous scoped
+camera IPC lease must be revoked successfully. For an ambiguous timed
+operation, recovery additionally requires positive evidence that its lease
+has no remaining request in flight. Otherwise recovery is refused; another
+RIG is unaffected. The recovered scheduler uses the frozen input snapshot,
+future target admission, and its normal settings initialization/reconciliation.
+There is no replay of the failed PHOTO request. Emergency Totality has no
+absolute future schedule, so a watchdog timeout in that mode remains
+fail-closed rather than automatically allowing a new group.
+
+## Global audio (lot 3)
+
+Managed per-RIG scheduler children no longer own audio. The standalone
+runtime arms a single monotonic audio schedule from the frozen circumstances
+and Photo Setup on the first scheduled START, including START of RIG 2/3/4.
+Identical subsequent RIG starts or child recoveries do not rearm the same
+timeline. Individual RIG STOP, failure or Override Totality does not stop or
+restart global announcements. A standalone emergency sequence does not arm
+audio, and STOP ALL, successful new APPLY, or runtime shutdown cancels it.
+Late arming skips events already in the past. Audio playback and errors remain
+independent from camera execution. A filter-off cue delayed over two
+seconds is omitted rather than issued late. Audio diagnostics and browser
+playback events belong to the General log, never a camera RIG.

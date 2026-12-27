@@ -215,6 +215,9 @@ class TriggerOperator:
                 "date": generated.get("_date"),
             }
             self._outcomes.clear()
+            stop_audio = getattr(self.trigger, "stop_global_audio", None)
+            if callable(stop_audio):
+                stop_audio()
             self._prune_generated(older_than=now.timestamp() - 86400)
             self.log(f"Applied {mode.upper()} configuration; no RIG started.", "info", "trigger")
             return self.snapshot()
@@ -418,6 +421,9 @@ class TriggerOperator:
                     return {"status": "error", "error": str(exc)}
             with ThreadPoolExecutor(max_workers=4, thread_name_prefix="trigger-stop") as pool:
                 results = {str(r): value for r, value in zip(range(1, 5), pool.map(request_stop, range(1, 5)))}
+            stop_audio = getattr(self.trigger, "stop_global_audio", None)
+            if callable(stop_audio):
+                stop_audio()
             with self._lock:
                 pending = [r for r in range(1, 5) if self.is_active_or_starting(r)]
             return {"status": "stopping" if pending else "stopped", "pending_rigs": pending, "rigs": results}

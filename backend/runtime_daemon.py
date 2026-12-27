@@ -26,6 +26,7 @@ from typing import Any
 import uuid
 
 from backend import audio_service
+from backend.eclipse_audio import EclipseAudioSupervisor
 from backend.camera_ipc_server import CameraIpcServer
 from backend.camera_worker_runtime import CameraWorkerRuntime
 from backend.generic_worker import BusyDeviceError
@@ -248,6 +249,8 @@ class RuntimeController:
         self.sony_characterization = SonyCharacterizationJob(self.camera_runtime)
         self.sony_characterization.set_notify_fn(lambda: self._runtime_emit('sony_characterization_changed', {}))
         self._failure_audio_lock = threading.Lock()
+        self._audio_initialized = False
+        self.eclipse_audio = EclipseAudioSupervisor(self._play_scheduled_audio, self._runtime_audio_log)
         self.trigger = TriggerService(
             self.state,
             self.project_root / "scripts" / "eclipse_trigger.py",
@@ -260,6 +263,7 @@ class RuntimeController:
             rig_config_loader=load_rig_configuration,
             run_journal=self.run_journal,
             failure_alert_fn=self._trigger_failure_alert,
+            audio_supervisor=self.eclipse_audio,
         )
         self.trigger_operator = TriggerOperator(self.trigger, self._runtime_log)
         self._shutdown_lock = threading.Lock()
@@ -290,17 +294,7 @@ class RuntimeController:
         def _play():
             try:
                 with self._failure_audio_lock:
-                    audio_service.init(
-                        lambda message: self._runtime_log(
-                            message,
-                            "warning",
-                            "audio",
-                        ),
-                        driver="alsa",
-                    )
-                    audio_service.set_sounds_dir(
-                        self.project_root / "Sounds"
-                    )
+                    self._ensure_runtime_audio()
                     audio_service.play("boot_ready.wav")
             except Exception as exc:
                 self._runtime_log(
@@ -317,24 +311,37 @@ class RuntimeController:
         ).start()
         return True
 
+    def _runtime_audio_log(self, message):
+        if message.startswith("TRIGGER_AUDIO "):
+            self._runtime_emit("audio_play", {"filename": message[len("TRIGGER_AUDIO "):],
+                                              "source": "trigger", "rig_id": None})
+        self._runtime_log(message, "warning" if message.startswith(("WARNING", "ERROR")) else "info", "audio")
+
+    def _ensure_runtime_audio(self):
+        # Caller holds the audio-only lock. Capture and scheduler threads never
+        # acquire this lock, even if the sound device hangs.
+        if not getattr(self, "_audio_initialized", False):
+            audio_service.init(self._runtime_audio_log, driver="alsa")
+            audio_service.set_sounds_dir(self.project_root / "Sounds")
+            self._audio_initialized = bool(audio_service.SOUNDS_ENABLED)
+
+    def _play_scheduled_audio(self, filename, stopped):
+        with self._failure_audio_lock:
+            if stopped.is_set():
+                return
+            self._ensure_runtime_audio()
+            audio_service.play(filename, cancelled=stopped)
+
     def _trigger_failure_alert(self, rig_id, code, detail):
-        """Play a local alarm for a live trigger failure without blocking supervision."""
+        """Play a local alarm without blocking a camera or owning its timeline."""
         def _play():
-            with self._failure_audio_lock:
-                audio_service.init(
-                    lambda message: self._runtime_log(
-                        message,
-                        "warning",
-                        "audio",
-                        rig_id=rig_id,
-                    ),
-                    driver="alsa",
-                )
-                audio_service.set_sounds_dir(self.project_root / "Sounds")
-                # Reuse the bundled neutral alert tone so the hardening does
-                # not depend on an extra generated media asset.
+            try:
                 for _ in range(3):
-                    audio_service.play("contact.wav")
+                    with self._failure_audio_lock:
+                        self._ensure_runtime_audio()
+                        audio_service.play("contact.wav")
+            except Exception as exc:
+                self._runtime_audio_log(f"WARNING failure audio: {exc}")
 
         threading.Thread(
             target=_play,
@@ -914,6 +921,9 @@ class RuntimeController:
             if self._shutdown:
                 return
 
+            stop_audio = getattr(self.trigger, "stop_global_audio", None)
+            if callable(stop_audio):
+                stop_audio()
             stop_errors: dict[int, str] = {}
             stop_threads: dict[int, threading.Thread] = {}
 
@@ -982,6 +992,9 @@ class RuntimeController:
                     + "; ".join(failures)
                     + ")"
                 )
+
+            if callable(stop_audio):
+                stop_audio()
 
             # CameraWorkerRuntime.shutdown() is itself retryable and preserves
             # references to any child which survives bounded termination.

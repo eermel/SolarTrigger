@@ -35,6 +35,8 @@ from backend.camera_profiles import discover_profiles
 from backend.rig_runtime import load_rig_configuration
 from backend.timeline import build_timeline
 from backend.trigger_runtime import RuntimeClock
+from backend.trigger_capture_health import CaptureHealth
+from backend.eclipse_audio import phase_alerts as _phase_alerts
 from backend.trigger_heartbeat import (
     DEFAULT_STAGE_TIMEOUTS_S,
     HeartbeatEmitter,
@@ -276,130 +278,6 @@ class SimulationCamera:
         return None
 
 
-def _phase_alerts(schedule, timeline: dict) -> list[tuple[datetime, str]]:
-    """Build the global eclipse audio timeline.
-
-    Human announcements are phase/contact specific. Missing files are
-    deliberately accepted: _play_audio_alert() logs the problem and the
-    trigger continues normally.
-    """
-    human = "human_wav"
-
-    countdowns = {
-        "C1": (
-            (300, f"{human}/first_contact_minus_5m.wav"),
-            (120, f"{human}/first_contact_minus_2m.wav"),
-            (60, f"{human}/first_contact_minus_1m.wav"),
-            (30, f"{human}/first_contact_minus_30s.wav"),
-            (10, f"{human}/first_contact_minus_10s.wav"),
-        ),
-        "C2": (
-            (300, f"{human}/totality_minus_5m.wav"),
-            (120, f"{human}/totality_minus_2m.wav"),
-            (60, f"{human}/totality_minus_1m.wav"),
-            (30, f"{human}/totality_minus_30s.wav"),
-            (10, f"{human}/totality_minus_10s.wav"),
-        ),
-        "C3": (
-            (120, f"{human}/end_totality_minus_2m.wav"),
-            (60, f"{human}/end_totality_minus_1m.wav"),
-            (30, f"{human}/end_totality_minus_30s.wav"),
-            (10, f"{human}/end_totality_minus_10s.wav"),
-        ),
-        "C4": (
-            (300, f"{human}/end_partiality_minus_5m.wav"),
-            (120, f"{human}/end_partiality_minus_2m.wav"),
-            (60, f"{human}/end_partiality_minus_1m.wav"),
-            (30, f"{human}/end_partiality_minus_30s.wav"),
-            (10, f"{human}/end_partiality_minus_10s.wav"),
-        ),
-    }
-
-    contact_wavs = {
-        "C1": f"{human}/first_contact.wav",
-        "C2": f"{human}/totality.wav",
-        "C3": f"{human}/end_of_totality.wav",
-        "C4": f"{human}/last_contact.wav",
-    }
-
-    digit_countdown = (
-        (5, f"{human}/5.wav"),
-        (4, f"{human}/4.wav"),
-        (3, f"{human}/3.wav"),
-        (2, f"{human}/2.wav"),
-        (1, f"{human}/1.wav"),
-    )
-
-    alerts = [
-        (schedule.tstart, f"{human}/sequence_started.wav"),
-    ]
-
-    previous_contact = schedule.tstart
-
-    for name in ("C1", "C2", "C3", "C4"):
-        contact = timeline.get(name)
-        if contact is None:
-            continue
-
-        # Long announcements must belong to the phase immediately preceding
-        # the target contact. This notably prevents a C3 -5 min announcement
-        # from leaking before C2 when totality lasts less than five minutes.
-        for seconds, filename in countdowns[name]:
-            instant = contact - timedelta(seconds=seconds)
-            if previous_contact <= instant < schedule.tend:
-                alerts.append((instant, filename))
-
-        # Final spoken 5-4-3-2-1 countdown.
-        for seconds, filename in digit_countdown:
-            instant = contact - timedelta(seconds=seconds)
-            if previous_contact <= instant < schedule.tend:
-                alerts.append((instant, filename))
-
-        alerts.append((contact, contact_wavs[name]))
-
-        if name == "C1":
-            alerts.append((contact, f"{human}/start_of_partiality.wav"))
-        elif name == "C4":
-            alerts.append((contact, f"{human}/end_of_partiality.wav"))
-
-        previous_contact = contact
-
-    # Filter handling follows the actual phase boundaries.
-    alerts.append((
-        schedule.tstart - timedelta(seconds=10),
-        "filter_on.wav",
-    ))
-
-    windows = {window.name: window for window in schedule.windows}
-    diamond_c2 = windows.get(PHASE_DIAMOND_C2)
-    diamond_c3 = windows.get(PHASE_DIAMOND_C3)
-
-    if diamond_c2 is not None and diamond_c3 is not None:
-        alerts.extend((
-            (
-                diamond_c2.start - timedelta(seconds=3),
-                "filter_off.wav",
-            ),
-            (
-                diamond_c3.end + timedelta(seconds=3),
-                "filter_on.wav",
-            ),
-        ))
-
-    # Deduplicate without losing insertion order. Stable ordering matters
-    # when two announcements intentionally share the same eclipse instant
-    # (for example "first contact" then "start of partiality").
-    unique_alerts = []
-    seen = set()
-
-    for item in alerts:
-        if item in seen:
-            continue
-        seen.add(item)
-        unique_alerts.append(item)
-
-    return sorted(unique_alerts, key=lambda item: item[0])
-
 
 def _log_audio(message: str) -> None:
     """Identify global audio diagnostics independently of their host RIG."""
@@ -504,6 +382,7 @@ def run_emergency_totality(
     camera_already_initialized: bool = False,
     log_fn=log,
     heartbeat_fn=lambda _stage: None,
+    capture_health=None,
 ) -> dict[str, int]:
     """Run the last-resort Totality sequence without wall-clock dependencies.
 
@@ -649,6 +528,8 @@ def run_emergency_totality(
             frames = max(0, int(getattr(result, "frames", 0) or 0))
             planned = getattr(result, "planned", None)
             stats["photos"] += frames
+            if capture_health is not None:
+                capture_health.capture(frames, planned)
             if planned is not None and frames != planned:
                 stats["errors"] += 1
                 log_fn(
@@ -671,6 +552,8 @@ def run_emergency_totality(
         except Exception as exc:
             heartbeat_fn("capture.error")
             stats["errors"] += 1
+            if capture_health is not None:
+                capture_health.error(exc, missed=1)
             camera_configured = False
             retry_full_initialize = True
             log_fn(
@@ -694,6 +577,8 @@ def run_emergency_totality(
 def main() -> int:
     heartbeat = HeartbeatEmitter.from_environment()
     heartbeat.pulse("startup")
+    capture_health = CaptureHealth(log)
+    capture_health.publish()
     args = parse_args()
     if args.simulate and args.dry_run:
         raise ValueError("simulation and dry-run are mutually exclusive")
@@ -814,8 +699,10 @@ def main() -> int:
 
     camera = None
     audio_thread = None
-    # Audio is global: RIG 1 is the only timing announcer.
-    if not args.totality_only and rig_id == 1:
+    # Managed children are camera-only. Preserve direct CLI compatibility
+    # when launched without an autonomous runtime.
+    audio_managed = os.environ.get("SOLARTRIGGER_AUDIO_MANAGED") == "1"
+    if not audio_managed and not args.totality_only and rig_id == 1:
         audio_thread = threading.Thread(
             target=_audio_scheduler,
             args=(_phase_alerts(schedule, timeline), clock, stopped),
@@ -1011,6 +898,7 @@ def main() -> int:
             frames = getattr(result, "frames", 0)
             planned = getattr(result, "planned", None)
             truncated = getattr(result, "detail", "") == "deadline"
+            capture_health.capture(frames, planned, deadline=truncated)
 
             stats_name = (
                 "totality"
@@ -1088,7 +976,15 @@ def main() -> int:
             if error_phase is not None:
                 phase_stats[error_phase]["errors"] += 1
 
+            capture_health.error(message, missed=int("stage=photo " in message))
             log(f"ERROR {message}")
+
+        def runtime_timing(message):
+            if message.startswith("SONY_SLOTS_SKIPPED "):
+                capture_health.skipped(int(message.split(" count=", 1)[1].split()[0]))
+            elif message.startswith("SONY_SLOT_MISSED_DURING_SETTINGS "):
+                capture_health.skipped(1)
+            log(message)
 
         camera_prepare_lead_s = (
             0.0
@@ -1111,6 +1007,7 @@ def main() -> int:
                 camera_already_initialized=camera_initialized,
                 log_fn=log,
                 heartbeat_fn=heartbeat.pulse,
+                capture_health=capture_health,
             )
         else:
             try:
@@ -1141,8 +1038,9 @@ def main() -> int:
                         lambda _window, _target: camera_prepare_lead_s
                     ),
                     next_capture_log=log_next_capture,
-                    reserve_future_target=sony_scheduled,
-                    log_timing=log,
+                    reserve_future_target=sony_scheduled or os.environ.get("SOLARTRIGGER_RESUME_FUTURE") == "1",
+                    log_timing=runtime_timing,
+                    missed_settings=lambda: capture_health.skipped(1),
                 ).run()
                 heartbeat.pulse("runtime.end")
             except EmergencyTotalityRequested:
@@ -1158,6 +1056,7 @@ def main() -> int:
                     camera_already_initialized=camera_initialized,
                     log_fn=log,
                     heartbeat_fn=heartbeat.pulse,
+                    capture_health=capture_health,
                 )
             except Exception as exc:
                 heartbeat.pulse("runtime.error")
@@ -1174,9 +1073,10 @@ def main() -> int:
         # The end announcement is intentionally synchronous and outside the
         # photographic runtime. If it remained in the scheduler at exactly
         # TEND, shutdown could race with the audio thread and truncate or skip
-        # sequence_ended.wav. Only RIG 1 owns global eclipse audio.
+        # sequence_ended.wav. Managed runs announce TEND in the runtime instead.
         if (
-            not args.totality_only
+            not audio_managed
+            and not args.totality_only
             and rig_id == 1
             and not stopped.is_set()
         ):
@@ -1205,6 +1105,7 @@ def main() -> int:
         if args.totality_only or override.is_set():
             scheduled_phases.add("totality")
 
+        capture_health.publish(final=True)
         log("TRIGGER_SUMMARY_BEGIN")
         for phase_name, label in summary_labels:
             if phase_name not in scheduled_phases:

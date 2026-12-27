@@ -11,6 +11,7 @@ import time
 
 HEARTBEAT_ENV = "SOLARTRIGGER_HEARTBEAT_FD"
 DEFAULT_HEARTBEAT_TIMEOUT_S = 180.0
+STOP_SHUTDOWN_GRACE_S = 5.0
 
 # Scheduler states that should never remain silent for the generic 180 s
 # fallback. Camera operations keep a larger budget because the IPC layer
@@ -108,6 +109,9 @@ class HeartbeatSupervisor:
         self.last_stage = None
         self.last_stage_timeout_s = None
         self.timed_out = False
+        self.stop_escalated = False
+        self._stop_deadline = None
+        self._stop_capture_budget_seen = False
         self._stop = threading.Event()
         self._pulse_event = threading.Event()
         self._lock = threading.Lock()
@@ -232,25 +236,44 @@ class HeartbeatSupervisor:
             except Exception:
                 return
             try:
-                if self.manual_stop_fn():
-                    # Graceful STOP deliberately permits an in-flight atomic
-                    # camera capture to finish, regardless of its duration.
-                    continue
+                manual_stop = bool(self.manual_stop_fn())
             except Exception:
-                pass
-
+                manual_stop = False
+            now = time.monotonic()
             with self._lock:
-                age = time.monotonic() - self.last_seen
+                age = now - self.last_seen
                 stage = self.last_stage
-                stage_timeout_s = self.last_stage_timeout_s
-            effective_timeout_s = (
-                self.timeout_s
-                if stage_timeout_s is None
-                else stage_timeout_s
-            )
-            if age <= effective_timeout_s:
+                effective_timeout_s = self.last_stage_timeout_s or self.timeout_s
+                if manual_stop:
+                    # Freeze a deadline on STOP: later heartbeats cannot keep
+                    # a wedged scheduler alive indefinitely. Respect one
+                    # capture.begin pulse racing the operator's SIGTERM.
+                    if self._stop_deadline is None:
+                        self._stop_deadline = max(now, self.last_seen + effective_timeout_s) + STOP_SHUTDOWN_GRACE_S
+                        self._stop_capture_budget_seen = stage == "capture.begin"
+                    elif stage == "capture.begin" and not self._stop_capture_budget_seen:
+                        self._stop_capture_budget_seen = True
+                        self._stop_deadline = max(
+                            self._stop_deadline,
+                            self.last_seen + effective_timeout_s + STOP_SHUTDOWN_GRACE_S,
+                        )
+                    if now <= self._stop_deadline:
+                        continue
+                    self.stop_escalated = True
+                elif age <= effective_timeout_s:
+                    continue
+                else:
+                    self.timed_out = True
+            if manual_stop:
+                self._kill_child()
+                try:
+                    self.log_fn("Graceful STOP exceeded the atomic operation budget; forcing scheduler termination.")
+                except Exception:
+                    pass
+                if self.proc.poll() is not None:
+                    return
                 continue
-            self.timed_out = True
+            self._terminate_child()
             try:
                 self.log_fn(
                     "Trigger scheduler heartbeat timeout "
@@ -259,8 +282,17 @@ class HeartbeatSupervisor:
                 )
             except Exception:
                 pass
-            self._terminate_child()
-            return
+            # Keep supervising the exact process if the first termination failed.
+            if self.proc.poll() is not None:
+                return
+
+    def _kill_child(self):
+        try:
+            if self.proc.poll() is None:
+                self.proc.kill()
+                self.proc.wait(timeout=2)
+        except Exception:
+            pass
 
     def _terminate_child(self):
         try:

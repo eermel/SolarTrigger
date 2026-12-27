@@ -1469,6 +1469,9 @@ header {
 .trigger-rig-status .rig-camera-label { min-height: 2.8em; flex: 1; overflow-wrap: anywhere; }
 .trigger-rig-status .rig-state-label { color: var(--text); font: bold 13px var(--mono); min-height: 1.5em; }
 .trigger-rig-status .rig-count-label { color: var(--blue); min-height: 1.5em; }
+.trigger-rig-status .rig-health-label { white-space: pre-line; min-width: 0; overflow-wrap: anywhere; }
+.trigger-rig-status .rig-health-label:empty { display: none; }
+.trigger-rig-status.capture-warning .rig-health-label { color: var(--accent); }
 .trigger-rig-status .btn { height: 44px; min-height: 44px; width: 100%; padding: 0 6px; white-space: normal; text-align: center; font-size: 12px; }
 .trigger-rig-status .rig-override { color: var(--accent); border: 1px solid var(--accent); background: rgba(245,166,35,.12); }
 #trigger-stop-all { margin: 8px 0 12px; min-height: 42px; }
