@@ -2120,7 +2120,17 @@ def _bound_focuser_inventory_reservations():
 @app.route("/api/rigs/devices/refresh", methods=["POST"])
 def api_rig_device_inventory_refresh():
     """Operator inventory refresh, including one admitted automatic Sony optics read."""
+    def provision_indi(paths):
+        if runtime_client_enabled():
+            return get_camera_worker_runtime(log_fn=log.info).provision_unowned_mounts(paths)
+        from backend.device_inventory import provision_unowned_indi_mounts
+        operator = globals().get("_local_trigger_operator")
+        owner = operator if operator is not None and operator.trigger is _trigger_service else _trigger_service
+        return owner.run_camera_diagnostic(
+            lambda: provision_unowned_indi_mounts(load_rig_configuration(), paths))
+
     kwargs = {
+        "indi_provisioner": provision_indi,
         "reserved_mounts": _bound_mount_inventory_reservations(),
         "reserved_focusers": _bound_focuser_inventory_reservations(),
     }
@@ -3353,6 +3363,9 @@ def _trigger_active_or_starting(rig_id=None):
     )
 
     service = globals().get("_trigger_service")
+    operator = globals().get("_local_trigger_operator")
+    if operator is not None and operator.trigger is service:
+        service = operator
     if not active and service is not None:
         active = (
             service.any_active_or_starting()
@@ -5941,16 +5954,19 @@ def api_trigger_operator_action(action):
         token = uuid.uuid4().hex
         error = None
         try:
-            # Reserve BEFORE waiting for the global portal maintenance lock:
-            # STOP ALL must see even a START queued behind another preflight.
+            # Reserve under the short cross-process maintenance interlock.
+            # The runtime then advertises this reservation as active, so
+            # destructive operations remain excluded throughout preflight
+            # without serializing other RIGs behind slow hardware calls.
             reserve_action = "reserve" if action == "start" else "reserve_override"
-            reservation = _operator_command(reserve_action, {**payload, "token": token})
+            reservation = _trigger_start_guarded(
+                lambda: _operator_command(reserve_action, {**payload, "token": token}))
             def run():
                 _operator_command("check", {"rig_id": rig_id, "token": token})
                 if action == "start":
                     _run_trigger_hardware_preflight(rig_id, reservation["selected"], reserved=True)
                 return _operator_command("commit", {"rig_id": rig_id, "token": token})
-            return jsonify(_trigger_start_guarded(run))
+            return jsonify(run())
         except Exception as exc:
             error = str(exc)
             raise

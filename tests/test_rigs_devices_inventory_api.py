@@ -153,7 +153,9 @@ def test_refresh_reserves_persisted_mount_bindings(
         *,
         reserved_mounts=None,
         reserved_focusers=None,
+        indi_provisioner=None,
     ):
+        assert callable(indi_provisioner)
         captured["reserved_mounts"] = deepcopy(reserved_mounts)
         captured["reserved_focusers"] = deepcopy(reserved_focusers)
         return {"camera": [], "mount": [], "focuser": [], "astro": []}

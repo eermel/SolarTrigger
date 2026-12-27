@@ -82,7 +82,7 @@ class TriggerOperator:
 
     def _expire_reservations(self):
         for rig_id, entry in tuple(self._reservations.items()):
-            if time.monotonic() >= entry["expires"]:
+            if not entry.get("committing") and time.monotonic() >= entry["expires"]:
                 self._reservations.pop(rig_id)
                 self._outcomes[str(rig_id)] = {"phase": "failed", "error": "START reservation expired."}
                 self.log("START reservation expired; capture not admitted.", "error", "trigger", rig_id=rig_id)
@@ -333,20 +333,38 @@ class TriggerOperator:
             self.check(payload)
             rig_id = payload["rig_id"]
             entry = self._reservations[rig_id]
-            if entry.get("override"):
-                action = self.trigger.start_totality_only(rig_id=rig_id)
+            if entry.get("committing"):
+                raise TriggerValidationError("RIG admission busy.", "TRIGGER_ALREADY_RUNNING")
+            override = bool(entry.get("override"))
+            if not override:
+                if datetime.fromisoformat(self._prepared["timeline"]["end"]) <= self.now():
+                    raise TriggerValidationError("The applied sequence has ended.", "TRIGGER_INPUTS_EXPIRED")
+                selected = {**entry["selected"], "_expected_input_digests": self._prepared["digests"]}
+            entry["committing"] = True
+
+        # STOP can cancel this reservation while hardware admission is slow.
+        # The predicate is checked under the Trigger admission lock before
+        # publishing starting=True; STOP then sees either cancelled or starting.
+        cancelled = lambda: entry["cancelled"]
+        try:
+            if override:
+                action = self.trigger.start_totality_only(rig_id=rig_id, _admission_cancelled=cancelled)
                 if not action:
                     raise TriggerValidationError("RIG is already starting.", "TRIGGER_STARTING")
-                self._reservations.pop(rig_id, None)
-                return {"status": "started", "rig_id": rig_id, "action": action}
-            if datetime.fromisoformat(self._prepared["timeline"]["end"]) <= self.now():
-                raise TriggerValidationError("The applied sequence has ended.", "TRIGGER_INPUTS_EXPIRED")
-            selected = {**entry["selected"], "_expected_input_digests": self._prepared["digests"]}
-            if not self.trigger.start(rig_id=rig_id, selected=selected):
-                raise TriggerValidationError("RIG is already active.", "TRIGGER_ALREADY_RUNNING")
-            self._reservations.pop(rig_id, None)
-            self.log("START accepted.", "success", "trigger", rig_id=rig_id)
-            return {"status": "started", "rig_id": rig_id}
+                result = {"status": "started", "rig_id": rig_id, "action": action}
+            else:
+                if not self.trigger.start(rig_id=rig_id, selected=selected, _admission_cancelled=cancelled):
+                    raise TriggerValidationError("RIG is already active.", "TRIGGER_ALREADY_RUNNING")
+                result = {"status": "started", "rig_id": rig_id}
+            with self._lock:
+                if self._reservations.get(rig_id) is entry:
+                    self._reservations.pop(rig_id)
+            if not override:
+                self.log("START accepted.", "success", "trigger", rig_id=rig_id)
+            return result
+        finally:
+            with self._lock:
+                entry["committing"] = False
 
     def release(self, payload):
         with self._lock:
@@ -355,6 +373,8 @@ class TriggerOperator:
                 return {"status": "ok"}
             entry = self._reservations.get(rig_id)
             if entry and entry["token"] == payload.get("token"):
+                if entry.get("committing"):
+                    return {"status": "busy"}
                 self._reservations.pop(rig_id)
                 cancelled = entry["cancelled"]
                 command = "OVERRIDE" if entry.get("override") else "START"
@@ -424,7 +444,15 @@ class TriggerOperator:
             if self._stopping_all or rig_id in self._reservations or rig_id in self._stop_in_progress:
                 raise TriggerValidationError("RIG admission busy.", "TRIGGER_ALREADY_RUNNING")
             self._outcomes.pop(str(rig_id), None)
-            return callback()
+            entry = {"token": uuid.uuid4().hex, "cancelled": False,
+                     "expires": time.monotonic() + 600, "committing": True}
+            self._reservations[rig_id] = entry
+        try:
+            return callback(lambda: entry["cancelled"])
+        finally:
+            with self._lock:
+                if self._reservations.get(rig_id) is entry:
+                    self._reservations.pop(rig_id)
 
     def clean(self):
         with self._lock, self.trigger._lock:

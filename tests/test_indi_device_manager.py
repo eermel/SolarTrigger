@@ -1415,134 +1415,23 @@ def test_forced_reconnect_cycles_disconnect_port_connect_on_one_session(monkeypa
     ]
 
 
-def test_detected_connected_mount_forces_tracking_off(monkeypatch):
-    devices = {
-        "Mount A": {
-            "DRIVER_INFO": {"DRIVER_INTERFACE": "1"},
-            "CONNECTION": {"CONNECT": "On", "DISCONNECT": "Off"},
-            "TELESCOPE_TRACK_STATE": {"TRACK_ON": "On", "TRACK_OFF": "Off"},
-        },
-    }
-    calls = []
-
-    class SafetySession:
-        def __init__(self, **kwargs):
-            calls.append(("init", kwargs["device"]))
-        def __enter__(self):
-            return self
-        def __exit__(self, *_args):
-            pass
-        def set_switch(self, prop, values):
-            calls.append(("switch", prop, values))
-        def wait_for(self, prop, element, accepted, timeout):
-            calls.append(("wait", prop, element, accepted))
-            return True
-
-    monkeypatch.setattr("backend.indi_device_manager.IndiTcpSession", SafetySession)
+@pytest.mark.parametrize("driver,connected,tracking", [
+    ("indi_eqmod_telescope", "On", "On"),
+    ("indi_lx200_OnStep", "On", "On"),
+    ("indi_eqmod_telescope", "On", "Off"),
+    ("indi_eqmod_telescope", "Off", "On"),
+])
+def test_catalogue_never_writes_tracking_or_connects(monkeypatch, driver, connected, tracking):
+    devices = {"Mount A": {
+        "DRIVER_INFO": {"DRIVER_EXEC": driver, "DRIVER_INTERFACE": "1"},
+        "CONNECTION": {"CONNECT": connected},
+        "TELESCOPE_TRACK_STATE": {"TRACK_ON": tracking},
+    }}
+    def forbidden(*args, **kwargs):
+        pytest.fail("read-only catalogue must not write or probe hardware")
+    monkeypatch.setattr("backend.indi_device_manager.IndiTcpSession", forbidden)
+    monkeypatch.setattr("backend.indi_device_manager.IndiSubprocessClient", forbidden)
     manager = IndiDeviceManager(client=FakeClient(devices))
-
-    assert manager._disable_tracking_on_detected_mounts(devices) is True
-    assert ("switch", "TELESCOPE_TRACK_STATE", {
-        "TRACK_ON": "Off", "TRACK_OFF": "On",
-    }) in calls
-
-
-def test_onstep_tracking_safety_uses_setprop_without_persistent_tcp(monkeypatch):
-    devices = {
-        "LX200 OnStep": {
-            "DRIVER_INFO": {
-                "DRIVER_EXEC": "indi_lx200_OnStep",
-                "DRIVER_INTERFACE": "1",
-            },
-            "CONNECTION": {"CONNECT": "On", "DISCONNECT": "Off"},
-            "TELESCOPE_TRACK_STATE": {"TRACK_ON": "On", "TRACK_OFF": "Off"},
-        },
-    }
-    calls = []
-
-    class SetpropClient:
-        def __init__(self, **kwargs):
-            calls.append(("init", kwargs["device"], kwargs["timeout_s"]))
-            self.track_on = True
-
-        def set_props(self, assignments):
-            calls.append(("set", assignments))
-            tracking = assignments.get("TELESCOPE_TRACK_STATE", {})
-            if tracking.get("TRACK_ON") == "Off":
-                self.track_on = False
-
-        def get_props(self, patterns=None):
-            calls.append(("get", tuple(patterns or ())))
-            return {
-                "TELESCOPE_TRACK_STATE": {
-                    "TRACK_ON": "On" if self.track_on else "Off",
-                    "TRACK_OFF": "Off" if self.track_on else "On",
-                }
-            }
-
-    monkeypatch.setattr(
-        "backend.indi_device_manager.IndiSubprocessClient",
-        SetpropClient,
-    )
-    monkeypatch.setattr(
-        "backend.indi_device_manager.IndiTcpSession",
-        lambda **_kwargs: (_ for _ in ()).throw(
-            AssertionError("OnStep tracking safety must not use persistent TCP")
-        ),
-    )
-
-    manager = IndiDeviceManager(client=FakeClient(devices))
-
-    assert manager._disable_tracking_on_detected_mounts(devices) is True
-    assert calls[0] == ("init", "LX200 OnStep", 5.0)
-    assert ("set", {
-        "TELESCOPE_TRACK_STATE": {"TRACK_ON": "Off", "TRACK_OFF": "On"},
-    }) in calls
-
-
-def test_detected_mount_already_not_tracking_is_still_forced_off(monkeypatch):
-    devices = {
-        "Mount A": {
-            "DRIVER_INFO": {"DRIVER_INTERFACE": "1"},
-            "CONNECTION": {"CONNECT": "On", "DISCONNECT": "Off"},
-            "TELESCOPE_TRACK_STATE": {"TRACK_ON": "Off", "TRACK_OFF": "On"},
-        },
-    }
-    calls = []
-
-    class SafetySession:
-        def __init__(self, **kwargs):
-            calls.append(("init", kwargs["device"]))
-        def __enter__(self):
-            return self
-        def __exit__(self, *_args):
-            pass
-        def set_switch(self, prop, values):
-            calls.append(("switch", prop, values))
-        def wait_for(self, prop, element, accepted, timeout):
-            return True
-
-    monkeypatch.setattr("backend.indi_device_manager.IndiTcpSession", SafetySession)
-    manager = IndiDeviceManager(client=FakeClient(devices))
-    assert manager._disable_tracking_on_detected_mounts(devices) is True
-    assert ("switch", "TELESCOPE_TRACK_STATE", {
-        "TRACK_ON": "Off", "TRACK_OFF": "On",
-    }) in calls
-
-
-def test_disconnected_mount_tracking_state_is_not_written(monkeypatch):
-    devices = {
-        "Mount A": {
-            "DRIVER_INFO": {"DRIVER_INTERFACE": "1"},
-            "CONNECTION": {"CONNECT": "Off", "DISCONNECT": "On"},
-            "TELESCOPE_TRACK_STATE": {"TRACK_ON": "On", "TRACK_OFF": "Off"},
-        },
-    }
-
-    class ForbiddenSession:
-        def __init__(self, **_kwargs):
-            raise AssertionError("disconnected mount must not receive tracking writes")
-
-    monkeypatch.setattr("backend.indi_device_manager.IndiTcpSession", ForbiddenSession)
-    manager = IndiDeviceManager(client=FakeClient(devices))
-    assert manager._disable_tracking_on_detected_mounts(devices) is False
+    monkeypatch.setattr(manager, "_autoconnect_mounts", forbidden)
+    assert manager.discover()[0]["device_name"] == "Mount A"
+    assert devices["Mount A"]["TELESCOPE_TRACK_STATE"]["TRACK_ON"] == tracking

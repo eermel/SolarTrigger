@@ -672,21 +672,23 @@ class RuntimeController:
         if operation == "trigger.start":
             self._refresh_persisted_state()
             rig_id = payload.get("rig_id", 1)
-            def run():
+            def run(cancelled=None):
                 return self.trigger.start(
                     rig_id=rig_id,
                     simulate=payload.get("simulate", False),
                     speed=payload.get("speed", 60.0),
                     dry_run=payload.get("dry_run", False),
                     selected=payload.get("selected"),
+                    **({"_admission_cancelled": cancelled} if cancelled is not None else {}),
                 )
             return operator.legacy_start(rig_id, run) if operator else run()
 
         if operation == "trigger.totality_only":
             self._refresh_persisted_state()
             rig_id = payload.get("rig_id", 1)
-            def run():
-                return self.trigger.start_totality_only(rig_id=rig_id)
+            def run(cancelled=None):
+                return self.trigger.start_totality_only(rig_id=rig_id,
+                    **({"_admission_cancelled": cancelled} if cancelled is not None else {}))
             return operator.legacy_start(rig_id, run) if operator else run()
 
         if operation == "trigger.override_totality":
@@ -780,6 +782,14 @@ class RuntimeController:
                 commit_guard=(operator or self.trigger).run_camera_diagnostic,
             )
 
+        if operation == "mount.provision_unowned":
+            from backend.device_inventory import provision_unowned_indi_mounts
+            paths = payload.get("excluded_serial_paths")
+            if set(payload) != {"excluded_serial_paths"} or not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+                raise ValueError("Invalid INDI provisioning request")
+            return (operator or self.trigger).run_camera_diagnostic(
+                lambda: provision_unowned_indi_mounts(load_rig_configuration(), paths))
+
         if operation == "camera.reconcile":
             config = payload.get("config")
             if not isinstance(config, dict):
@@ -841,7 +851,9 @@ class RuntimeController:
                 raise ValueError("invalid camera worker arguments")
             if (method in {'test_photo_fast', 'sync_datetime', 'preflight'}
                     or (method == 'probe_info' and self.camera_runtime.is_sony_wifi_rig(payload.get("rig_id")))):
-                return self.camera_runtime.run_portal_camera_mutation(lambda: getattr(worker, method)(*args, **kwargs))
+                return self.camera_runtime.run_portal_camera_mutation(
+                    lambda: getattr(worker, method)(*args, **kwargs),
+                    rig_id=payload["rig_id"], worker=worker)
             return getattr(worker, method)(*args, **kwargs)
 
         if operation == "camera.policy_config":

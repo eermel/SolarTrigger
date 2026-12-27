@@ -191,6 +191,7 @@ class CameraIpcServer:
         self._active_connections: set[socket.socket] = set()
         self._state_lock = threading.RLock()
         self._active_sessions: dict[str, frozenset[int] | None] = {}
+        self._requires_active_session = False
         # Identity token for each active lease incarnation.  A session_id may
         # be revoked and later reused; in-flight work from the old incarnation
         # must never publish state into the new one (ABA protection).
@@ -262,6 +263,11 @@ class CameraIpcServer:
         else:
             path.mkdir(mode=0o700, parents=True)
         return path
+
+    def require_active_session(self) -> None:
+        """Runtime-owned servers never admit work without a live lease."""
+        with self._state_lock:
+            self._requires_active_session = True
 
     def activate_session(
         self,
@@ -1928,9 +1934,9 @@ class CameraIpcServer:
 
     def _validate_session(self, session: Any):
         with self._state_lock:
-            if not self._active_sessions:
-                # Compatibility for direct/in-process callers that never
-                # activate an IPC lease.
+            if not self._active_sessions and not self._requires_active_session:
+                # Compatibility for standalone diagnostic callers that never
+                # activate an IPC lease. Runtime-owned servers fail closed.
                 return None
             if session not in self._active_sessions:
                 raise IpcError("INVALID_SESSION", "camera IPC session is not active")

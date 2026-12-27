@@ -104,6 +104,7 @@ def refresh_inventory(
     reserved_mounts: Iterable[Mapping[str, Any]] | None = None,
     reserved_focusers: Iterable[Mapping[str, Any]] | None = None,
     reuse_recent_indi_s: float = 0.0,
+    indi_provisioner=None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Perform one explicit discovery pass and atomically replace the cache.
 
@@ -144,7 +145,14 @@ def refresh_inventory(
         }
 
         discovered_indi = indi_catalog is None
-        if discovered_indi:
+        if discovered_indi and indi_provisioner is not None:
+            try:
+                # The runtime, not the portal, decides whether provisioning
+                # is admissible. On refusal/unknown outcome, only read INDI.
+                indi_catalog = indi_provisioner(sorted(direct_paths))
+            except (RuntimeError, OSError, ValueError):
+                indi_catalog = None
+        if indi_catalog is None:
             indi_catalog = (
                 _discover_indi_catalog(
                     excluded_serial_paths=direct_paths,
@@ -338,6 +346,23 @@ def _discover_cameras() -> list[dict[str, Any]]:
     return entries
 
 
+def provision_unowned_indi_mounts(config, excluded_serial_paths=()):
+    """Called exclusively under authoritative idle admission."""
+    from backend.indi_device_manager import IndiDeviceManager
+
+    protected = set()
+    excluded = set(excluded_serial_paths)
+    for rig in config.get("rigs", ()):
+        mount = (rig.get("devices") or {}).get("mount") or {}
+        if mount.get("backend") == "indi" and mount.get("device_name"):
+            protected.add(mount["device_name"])
+        for field in ("fallback_physical_path", "physical_path", "serial_port"):
+            if mount.get(field):
+                excluded.add(mount[field])
+    return IndiDeviceManager(excluded_serial_paths=excluded).provision_unowned_mounts(
+        protected_devices=protected)
+
+
 def _discover_indi_catalog(
     excluded_serial_paths: Iterable[str] | None = None,
 ) -> list[dict[str, Any]]:
@@ -457,6 +482,12 @@ def _discover_direct_onstep_mounts(
         from backend.indi_device_manager import IndiDeviceManager
 
         assigned_paths.update(IndiDeviceManager._reserved_serial_transports())
+        learned = IndiDeviceManager()._load_mount_bindings()
+        for source in reserved_mounts or ():
+            if isinstance(source, Mapping) and source.get("backend") == "indi":
+                path = learned.get(source.get("device_name"))
+                if path:
+                    assigned_paths.add(path)
     except Exception:
         pass
 

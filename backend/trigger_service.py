@@ -1117,7 +1117,7 @@ class TriggerService:
     def start(self, rig_id=1, simulate=False, speed=60.0, dry_run=False,
               selected=None, _recovery=False, _run_id=None,
               _child_recovery_attempt=0, _recovery_input_fingerprints=None,
-              _recovery_snapshot_id=None):
+              _recovery_snapshot_id=None, _admission_cancelled=None):
         if (
             not isinstance(rig_id, int)
             or isinstance(rig_id, bool)
@@ -1154,6 +1154,8 @@ class TriggerService:
             snapshot_id = run_id or uuid.uuid4().hex
 
         with self._lock:
+            if _admission_cancelled is not None and _admission_cancelled():
+                raise TriggerValidationError("START cancelled before admission.", "TRIGGER_START_CANCELLED")
             self._guard_camera_characterization()
             self._guard_system_maintenance()
             proc = self._procs[rig_id]
@@ -1168,6 +1170,9 @@ class TriggerService:
             self._manual_stop_requested_by_rig[rig_id] = False
             self._cancel_start_requested_by_rig[rig_id] = False
 
+        # The starting flag reserves this RIG while validation, worker
+        # admission and durable snapshot writes run without the common lock.
+        try:
             config = None
             try:
                 if _recovery:
@@ -1205,7 +1210,6 @@ class TriggerService:
                         strict_circumstances_date=not (simulate or dry_run),
                     )
             except Exception:
-                self._starting_by_rig[rig_id] = False
                 self._clear_active_inputs(rig_id)
                 raise
 
@@ -1236,7 +1240,6 @@ class TriggerService:
                         )
 
                 except TriggerValidationError:
-                    self._starting_by_rig[rig_id] = False
                     self._clear_active_inputs(rig_id)
                     if not _recovery:
                         self._discard_run_snapshot(snapshot_id)
@@ -1248,7 +1251,6 @@ class TriggerService:
                     KeyError,
                     TypeError,
                 ) as exc:
-                    self._starting_by_rig[rig_id] = False
                     self._clear_active_inputs(rig_id)
                     if not _recovery:
                         self._discard_run_snapshot(snapshot_id)
@@ -1261,7 +1263,6 @@ class TriggerService:
                         "RIG_CONFIG_INVALID",
                     ) from exc
                 except Exception as exc:
-                    self._starting_by_rig[rig_id] = False
                     self._clear_active_inputs(rig_id)
                     if not _recovery:
                         self._discard_run_snapshot(snapshot_id)
@@ -1287,7 +1288,6 @@ class TriggerService:
                                            "sony_recovery": _recovery} if sony_production else {})
                         )
                     except Exception as exc:
-                        self._starting_by_rig[rig_id] = False
                         self._clear_active_inputs(rig_id)
                         if not _recovery:
                             self._discard_run_snapshot(snapshot_id)
@@ -1354,7 +1354,6 @@ class TriggerService:
                 self._supervisor_threads[rig_id] = thread
                 thread.start()
             except Exception as start_exc:
-                self._starting_by_rig[rig_id] = False
                 self._supervisor_threads[rig_id] = None
                 self._journal_finish(
                     rig_id, run_id, "failed",
@@ -1390,6 +1389,12 @@ class TriggerService:
                     pass
                 raise
             return True
+        except BaseException:
+            with self._lock:
+                self._starting_by_rig[rig_id] = False
+                self._stopping_by_rig[rig_id] = False
+                self._cancel_start_requested_by_rig[rig_id] = False
+            raise
 
     def _set_phase(self, rig_id, phase):
         self.state.update_trigger_rig(rig_id, {"phase": phase})
@@ -2150,7 +2155,7 @@ class TriggerService:
     def start_totality_only(self, rig_id=1, _recovery=False, _run_id=None,
                             _child_recovery_attempt=0,
                             _recovery_input_fingerprints=None,
-                            _recovery_snapshot_id=None):
+                            _recovery_snapshot_id=None, _admission_cancelled=None):
         """Start emergency Totality now, or preempt an existing photo run."""
         if (
             not isinstance(rig_id, int)
@@ -2163,6 +2168,8 @@ class TriggerService:
             )
 
         with self._lock:
+            if _admission_cancelled is not None and _admission_cancelled():
+                raise TriggerValidationError("START cancelled before admission.", "TRIGGER_START_CANCELLED")
             self._guard_camera_characterization()
             self._guard_system_maintenance()
             # A Popen-created child is published immediately for ownership
@@ -2180,9 +2187,12 @@ class TriggerService:
             return "preempted"
 
         with self._lock:
+            if _admission_cancelled is not None and _admission_cancelled():
+                raise TriggerValidationError("START cancelled before admission.", "TRIGGER_START_CANCELLED")
             self._guard_camera_characterization()
             self._guard_system_maintenance()
-            if self._starting_by_rig[rig_id]:
+            proc = self._procs[rig_id]
+            if self._starting_by_rig[rig_id] or (proc is not None and proc.poll() is None):
                 return False
             self._starting_by_rig[rig_id] = True
             self._analysis_suppressed_by_rig[rig_id] = True
@@ -2283,7 +2293,6 @@ class TriggerService:
             )
             self._run_ids_by_rig[rig_id] = None
             with self._lock:
-                self._starting_by_rig[rig_id] = False
                 self._analysis_suppressed_by_rig[rig_id] = False
                 self._manual_stop_requested_by_rig[rig_id] = False
                 self._cancel_start_requested_by_rig[rig_id] = False
@@ -2325,6 +2334,10 @@ class TriggerService:
             except Exception:
                 pass
 
+            with self._lock:
+                self._starting_by_rig[rig_id] = False
+                self._stopping_by_rig[rig_id] = False
+                self._cancel_start_requested_by_rig[rig_id] = False
             raise
 
     def stop(self, rig_id=1, force=False):

@@ -183,7 +183,8 @@ class RuntimeClient:
         replay_safe = (operation != "camera.sony_test_photo" and operation not in {
             'camera.sony_characterization.start', 'camera.sony_characterization.answer',
             'camera.sony_characterization.cancel', 'camera.sony_optics_refresh',
-            'camera.sony_optics_refresh_all', 'camera.usb_maintenance', 'camera.usb_optics_refresh'})
+            'camera.sony_optics_refresh_all', 'camera.usb_maintenance', 'camera.usb_optics_refresh',
+            'mount.provision_unowned'})
         for attempt in range(2 if replay_safe else 1):
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.settimeout(effective_timeout)
@@ -379,6 +380,10 @@ class RemoteCameraWorkerRuntime:
         return self._client.call("camera.sony_test_photo", {
             "rig_id": rig_id, "mac_address": mac, "speed": speed,
         }, timeout=180.0)
+
+    def provision_unowned_mounts(self, excluded_serial_paths):
+        return self._client.call("mount.provision_unowned", {
+            "excluded_serial_paths": list(excluded_serial_paths)}, timeout=120.0)
 
     def reconcile(self, config: dict) -> None:
         self._client.call("camera.reconcile", {"config": config}, timeout=60.0)

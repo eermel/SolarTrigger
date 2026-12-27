@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -103,7 +104,16 @@ class CameraWorkerRuntime:
         self._registry: dict[int, CameraWorker] = {}
         self._camera_entries: dict[int, dict] = {}
         self._config: dict | None = None
+        # Registry/session metadata only. Never hold this lock while a RIG
+        # performs hardware I/O: IPC lookups for the other RIGs must progress.
         self._lock = threading.RLock()
+        self._configuration_lock = threading.RLock()
+        self._rig_locks = {rig: threading.RLock() for rig in range(1, 5)}
+        self._reconfiguring_rigs: set[int] = set()
+        self._portal_mutation_rigs: set[int] = set()
+        self._ipc_opening_session_ids: set[str] = set()
+        self._ipc_stop_reserved = None
+        self._shutdown_in_progress = False
         self._sony_characterization_owner = None
         self._sony_characterization_worker = None
         self._sony_characterization_cleanup_failed = False
@@ -191,8 +201,9 @@ class CameraWorkerRuntime:
 
     def reserve_sony_characterization(self, locator, *, replace_existing):
         """Reserve a registered physical camera under Trigger admission."""
-        with self._lock:
+        with self._configuration_lock, self._lock:
             self._guard_characterization_locked()
+            self._guard_exclusive_mutation_locked()
             if (self._guard_ipc_shutdown_locked() is not None or self._ipc_session_ids
                     or self._ipc_closing_session_ids):
                 raise RuntimeError('CAMERA_IPC_ACTIVE')
@@ -245,10 +256,34 @@ class CameraWorkerRuntime:
             self._sony_characterization_owner = None
             self._sony_characterization_cleanup_failed = False
 
-    def run_portal_camera_mutation(self, callback):
-        with self._lock:
-            self._guard_characterization_locked()
-            return callback()
+    def _leased_rigs_locked(self):
+        return {rig for scope in self._ipc_session_rigs.values()
+                for rig in (self._registry if scope is None else scope)}
+
+    def run_portal_camera_mutation(self, callback, *, rig_id=None, worker=None):
+        """Pin the selected owner during a portal preflight/diagnostic."""
+        if rig_id is None:
+            with self._configuration_lock, self._lock:
+                self._guard_characterization_locked()
+                return callback()
+        from backend.generic_worker import BusyDeviceError
+        with self._rig_locks[rig_id]:
+            with self._lock:
+                self._guard_characterization_locked()
+                if (self._shutdown_in_progress or rig_id in self._reconfiguring_rigs
+                        or rig_id in self._leased_rigs_locked()
+                        or self._registry.get(rig_id) is not worker):
+                    raise BusyDeviceError(f"Camera RIG {rig_id} ownership is busy")
+                self._portal_mutation_rigs.add(rig_id)
+            try:
+                return callback()
+            finally:
+                with self._lock:
+                    self._portal_mutation_rigs.discard(rig_id)
+
+    def _guard_exclusive_mutation_locked(self):
+        if self._portal_mutation_rigs:
+            raise RuntimeError("Camera portal operation is in progress")
 
     @staticmethod
     def _eligible_camera_entries(config: dict) -> dict[int, dict]:
@@ -297,7 +332,7 @@ class CameraWorkerRuntime:
 
     def _guard_ipc_shutdown_locked(self):
         server = self._refresh_stopped_ipc_server_locked()
-        if server is not None and bool(getattr(server, "stopping", False)):
+        if self._shutdown_in_progress or self._ipc_stop_reserved is not None or (server is not None and bool(getattr(server, "stopping", False))):
             raise RuntimeError(
                 "camera IPC shutdown is still in progress; "
                 "camera ownership remains frozen"
@@ -324,64 +359,84 @@ class CameraWorkerRuntime:
                 sony_macs.add(mac)
         desired = set(desired_entries)
 
-        with self._lock:
-            self._guard_characterization_locked()
-            self._guard_ipc_shutdown_locked()
-            leased_rigs: set[int] = set()
-            for scope in self._ipc_session_rigs.values():
-                if scope is None:
-                    leased_rigs.update(self._registry)
-                else:
-                    leased_rigs.update(scope)
+        with self._configuration_lock:
+            with self._lock:
+                self._guard_characterization_locked()
+                self._guard_ipc_shutdown_locked()
+                leased_rigs = self._leased_rigs_locked()
 
-            # A Trigger IPC lease owns the camera binding for its lifetime.
-            # Reconciliation from Controls/UI must never replace or remove
-            # that worker while the real-time child still holds the lease.
-            for rig_id in leased_rigs:
-                if self._camera_entries.get(rig_id) != desired_entries.get(rig_id):
-                    raise RuntimeError(
-                        f"cannot reconfigure camera for RIG {rig_id} "
-                        "while a trigger IPC session is active"
+                # A Trigger IPC lease owns the camera binding for its lifetime.
+                # Reconciliation from Controls/UI must never replace or remove
+                # that worker while the real-time child still holds the lease.
+                for rig_id in leased_rigs:
+                    if self._camera_entries.get(rig_id) != desired_entries.get(rig_id):
+                        raise RuntimeError(
+                            f"cannot reconfigure camera for RIG {rig_id} "
+                            "while a trigger IPC session is active"
+                        )
+
+                previous = dict(self._registry)
+                unchanged = {
+                    rig_id
+                    for rig_id in desired
+                    if (
+                        rig_id in previous
+                        and self._camera_entries.get(rig_id) == desired_entries[rig_id]
                     )
+                }
+                obsolete = {
+                    rig_id: worker
+                    for rig_id, worker in previous.items()
+                    if rig_id not in unchanged
+                }
 
-            previous = dict(self._registry)
-            unchanged = {
-                rig_id
-                for rig_id in desired
-                if (
-                    rig_id in previous
-                    and self._camera_entries.get(rig_id) == desired_entries[rig_id]
-                )
-            }
-            obsolete = {
-                rig_id: worker
-                for rig_id, worker in previous.items()
-                if rig_id not in unchanged
-            }
+                changing = (desired - unchanged) | set(obsolete)
+                if changing and None in self._ipc_session_rigs.values():
+                    raise RuntimeError("cannot reconfigure camera runtime during an unscoped trigger IPC session")
+                if not changing:
+                    self._config = config
+                    return
+                # This marker prevents new leases and portal work on only
+                # these RIGs until the ownership transaction completes.
+                for rig_id in changing:
+                    self._rig_locks.setdefault(rig_id, threading.RLock())
+                self._reconfiguring_rigs.update(changing)
 
-            # Stop old owners first.  Starting their replacements before this
-            # point can create two gphoto2 processes competing for the same USB
-            # camera.  Keep every failed owner registered so later code cannot
-            # mistake the USB device for released.
-            stop_failures: dict[int, str] = {}
-            for rig_id, worker in obsolete.items():
-                stopped, detail = self._stop_owned_worker(worker, timeout=2.0)
-                if not stopped:
-                    stop_failures[rig_id] = detail or "shutdown failed"
+            try:
+                with ExitStack() as locks:
+                    for rig_id in sorted(changing):
+                        locks.enter_context(self._rig_locks[rig_id])
+                    self._replace_workers(desired_entries, previous, unchanged, obsolete, config)
+            finally:
+                with self._lock:
+                    self._reconfiguring_rigs.difference_update(changing)
 
-            if stop_failures:
-                detail = "; ".join(
-                    f"RIG {rig_id}: {stop_failures[rig_id]}"
-                    for rig_id in sorted(stop_failures)
-                )
-                raise RuntimeError(
-                    "cannot reconfigure camera runtime because existing "
-                    f"worker ownership was not released ({detail})"
-                )
+    def _replace_workers(self, desired_entries, previous, unchanged, obsolete, config):
+        desired = set(desired_entries)
+        # Stop old owners first.  Starting their replacements before this
+        # point can create two gphoto2 processes competing for the same USB
+        # camera.  Keep every failed owner registered so later code cannot
+        # mistake the USB device for released.
+        stop_failures: dict[int, str] = {}
+        for rig_id, worker in obsolete.items():
+            stopped, detail = self._stop_owned_worker(worker, timeout=2.0)
+            if not stopped:
+                stop_failures[rig_id] = detail or "shutdown failed"
 
-            # Every obsolete owner is now confirmed stopped.  Remove it before
-            # constructing a replacement so a failed startup leaves the
-            # runtime fail-closed rather than retaining a stale active binding.
+        if stop_failures:
+            detail = "; ".join(
+                f"RIG {rig_id}: {stop_failures[rig_id]}"
+                for rig_id in sorted(stop_failures)
+            )
+            raise RuntimeError(
+                "cannot reconfigure camera runtime because existing "
+                f"worker ownership was not released ({detail})"
+            )
+
+        # Every obsolete owner is now confirmed stopped.  Remove it before
+        # constructing a replacement so a failed startup leaves the
+        # runtime fail-closed rather than retaining a stale active binding.
+        with self._lock:
             self._registry = {
                 rig_id: previous[rig_id]
                 for rig_id in unchanged
@@ -391,45 +446,45 @@ class CameraWorkerRuntime:
                 for rig_id in unchanged
             }
 
-            created: dict[int, CameraWorker] = {}
-            try:
-                for rig_id in sorted(desired - unchanged):
-                    worker = self._worker_factory(
-                        rig_id=rig_id,
-                        clock=self._clock,
-                        log_fn=self._log,
-                    )
-                    configure_camera = getattr(worker, "configure_camera", None)
-                    if callable(configure_camera):
-                        configure_camera(desired_entries[rig_id])
-                    created[rig_id] = worker
-                    worker.start()
-            except BaseException as start_exc:
-                cleanup_failures: dict[int, str] = {}
-                for rig_id, worker in created.items():
-                    stopped, detail = self._stop_owned_worker(
-                        worker,
-                        timeout=2.0,
-                    )
-                    if not stopped:
-                        cleanup_failures[rig_id] = detail or "shutdown failed"
-                        # Never orphan a child which may still own the camera.
+        created: dict[int, CameraWorker] = {}
+        try:
+            for rig_id in sorted(desired - unchanged):
+                worker = self._worker_factory(
+                    rig_id=rig_id,
+                    clock=self._clock,
+                    log_fn=self._log,
+                )
+                configure_camera = getattr(worker, "configure_camera", None)
+                if callable(configure_camera):
+                    configure_camera(desired_entries[rig_id])
+                created[rig_id] = worker
+                worker.start()
+        except BaseException as start_exc:
+            cleanup_failures: dict[int, str] = {}
+            for rig_id, worker in created.items():
+                stopped, detail = self._stop_owned_worker(
+                    worker,
+                    timeout=2.0,
+                )
+                if not stopped:
+                    cleanup_failures[rig_id] = detail or "shutdown failed"
+                    # Never orphan a child which may still own the camera.
+                    with self._lock:
                         self._registry[rig_id] = worker
-                        self._camera_entries[rig_id] = deepcopy(
-                            desired_entries[rig_id]
-                        )
+                        self._camera_entries[rig_id] = deepcopy(desired_entries[rig_id])
 
-                if cleanup_failures:
-                    detail = "; ".join(
-                        f"RIG {rig_id}: {cleanup_failures[rig_id]}"
-                        for rig_id in sorted(cleanup_failures)
-                    )
-                    raise RuntimeError(
-                        "camera worker startup failed and cleanup could not "
-                        f"release worker ownership ({detail})"
-                    ) from start_exc
-                raise
+            if cleanup_failures:
+                detail = "; ".join(
+                    f"RIG {rig_id}: {cleanup_failures[rig_id]}"
+                    for rig_id in sorted(cleanup_failures)
+                )
+                raise RuntimeError(
+                    "camera worker startup failed and cleanup could not "
+                    f"release worker ownership ({detail})"
+                ) from start_exc
+            raise
 
+        with self._lock:
             self._registry.update(created)
             self._camera_entries = deepcopy(desired_entries)
             self._config = config
@@ -442,8 +497,9 @@ class CameraWorkerRuntime:
         """
         from backend.sony_camera_registry import SonyRegistryError
 
-        with self._lock:
+        with self._configuration_lock, self._lock:
             self._guard_characterization_locked()
+            self._guard_exclusive_mutation_locked()
             server = self._guard_ipc_shutdown_locked()
             if self._ipc_session_ids or self._ipc_closing_session_ids or server is not None:
                 raise SonyRegistryError("CAMERA_BUSY")
@@ -465,8 +521,9 @@ class CameraWorkerRuntime:
         """Prevent a stale portal request from recreating a forgotten Sony owner."""
         from backend.sony_camera_registry import SonyCameraRegistry, SonyRegistryError
 
-        with self._lock:
-            self._guard_characterization_locked()
+        with self._configuration_lock:
+            with self._lock:
+                self._guard_characterization_locked()
             entries = [entry for entry in self._eligible_camera_entries(config).values()
                        if is_sony_sdk(entry)]
             if entries:
@@ -486,6 +543,8 @@ class CameraWorkerRuntime:
         """Return the persistent worker for *rig_id*, if configured."""
 
         with self._lock:
+            if rig_id in self._reconfiguring_rigs:
+                return None
             return self._registry.get(rig_id)
 
     def is_sony_wifi_rig(self, rig_id):
@@ -531,12 +590,12 @@ class CameraWorkerRuntime:
             if worker is None:
                 raise BusyDeviceError("Camera unavailable")
             return worker.apply_eclipse_settings()
-        if not self._lock.acquire(blocking=False):
+        if not self._configuration_lock.acquire(blocking=False):
             raise BusyDeviceError("Camera runtime is busy")
         try:
             return self.run_usb_optics_read(perform)
         finally:
-            self._lock.release()
+            self._configuration_lock.release()
 
     def sony_maintenance(self, rig_id, mac, action, *, gps, config_loader, trigger_busy):
         from backend.sony_camera_maintenance import clock_reference, decorate_info
@@ -570,10 +629,14 @@ class CameraWorkerRuntime:
         # acquiring the camera ownership lock (Trigger -> camera lock order).
         if trigger_busy():
             raise TriggerActiveError("Trigger is running or starting")
+        if not self._configuration_lock.acquire(blocking=False):
+            raise BusyDeviceError("Camera runtime is busy")
         if not self._lock.acquire(blocking=False):
+            self._configuration_lock.release()
             raise BusyDeviceError("Camera runtime is busy")
         try:
             self._guard_characterization_locked()
+            self._guard_exclusive_mutation_locked()
             if self._ipc_session_ids or self._ipc_closing_session_ids:
                 raise TriggerActiveError("Trigger or validation owns the camera runtime")
             self._guard_ipc_shutdown_locked()
@@ -588,6 +651,7 @@ class CameraWorkerRuntime:
             return callback(worker)
         finally:
             self._lock.release()
+            self._configuration_lock.release()
 
     def run_sony_optics_read(self, rig_id, mac, callback, *, trigger_busy):
         """One explicit SDK read and canonical optics update under owner admission."""
@@ -595,8 +659,9 @@ class CameraWorkerRuntime:
 
     def run_usb_optics_read(self, callback):
         from backend.generic_worker import BusyDeviceError
-        with self._lock:
+        with self._configuration_lock, self._lock:
             self._guard_characterization_locked()
+            self._guard_exclusive_mutation_locked()
             if self._ipc_session_ids or self._ipc_closing_session_ids:
                 raise BusyDeviceError("Camera IPC is active")
             self._guard_ipc_shutdown_locked()
@@ -605,7 +670,7 @@ class CameraWorkerRuntime:
     def persist_optics_update(self, config, persist):
         """Publish canonical optics without replacing any worker or leased plan."""
         from backend.generic_worker import BusyDeviceError
-        with self._lock:
+        with self._configuration_lock, self._lock:
             self._guard_characterization_locked()
             if self._ipc_session_ids or self._ipc_closing_session_ids:
                 raise BusyDeviceError("Camera IPC is active")
@@ -694,7 +759,7 @@ class CameraWorkerRuntime:
         """Return an ascending snapshot of active camera rig identifiers."""
 
         with self._lock:
-            return tuple(sorted(self._registry))
+            return tuple(sorted(set(self._registry) - self._reconfiguring_rigs))
 
     def open_ipc_session(self, rig_ids=None, *, sony_dry_run=False, sony_production=False,
                          sony_background=False, sony_recovery=False) -> CameraIpcSession:
@@ -735,6 +800,9 @@ class CameraWorkerRuntime:
                         "camera worker unavailable for RIG(s): "
                         + ", ".join(str(rig_id) for rig_id in sorted(missing))
                     )
+
+            if self._reconfiguring_rigs.intersection(allowed) or (rig_ids is None and self._reconfiguring_rigs):
+                raise RuntimeError("camera worker reconfiguration is in progress for requested RIG(s)")
 
             # Only internal Trigger admission can arm a Sony lease, and only
             # for an explicit RIG scope. Generic portal IPC remains closed.
@@ -783,14 +851,28 @@ class CameraWorkerRuntime:
                     clock=self._clock,
                     log_fn=self._log,
                 )
+                require_session = getattr(server, "require_active_session", None)
+                if callable(require_session):
+                    require_session()
                 server.start()
                 self._ipc_server = server
 
             session_id = secrets.token_urlsafe(24)
-            armed = []
-            try:
+            self._leased_policy_configs.update(frozen_policies)
+            self._ipc_session_ids.add(session_id)
+            self._ipc_session_rigs[session_id] = requested_scope
+            self._ipc_opening_session_ids.add(session_id)
+            workers = {rig_id: self._registry[rig_id] for rig_id in sony_ids}
+
+        armed = []
+        try:
+            # Scope reservation pins these workers; the per-RIG lock serializes
+            # admission with a preflight already using that physical owner.
+            with ExitStack() as locks:
+                for rig_id in allowed:
+                    locks.enter_context(self._rig_locks[rig_id])
                 for rig_id in sony_ids:
-                    worker = self._registry[rig_id]
+                    worker = workers[rig_id]
                     armed.append(worker)
                     begin = worker.begin_sony_production if sony_production else worker.begin_sony_dry_run
                     options = ({"background": True} if sony_background else {})
@@ -802,47 +884,62 @@ class CameraWorkerRuntime:
                     server.activate_session(session_id)
                 else:
                     server.activate_session(session_id, allowed)
-            except BaseException as activation_exc:
-                for worker in armed:
-                    try:
-                        worker.end_sony_dry_run()
-                    except Exception as exc:
-                        self._log(f"Sony lease admission cleanup failed: {exc}")
-                if not self._ipc_session_ids:
-                    cleanup_error = None
-                    try:
-                        stopped = _stop_ipc_server(server, timeout=2.0)
-                        if stopped is False:
-                            cleanup_error = RuntimeError(
-                                "camera IPC server cleanup did not drain "
-                                "after session activation failed"
-                            )
-                    except BaseException as exc:
-                        cleanup_error = exc
+                with self._lock:
+                    self._ipc_opening_session_ids.discard(session_id)
+        except BaseException as activation_exc:
+            for worker in armed:
+                try:
+                    worker.end_sony_dry_run()
+                except Exception as exc:
+                    self._log(f"Sony lease admission cleanup failed: {exc}")
+            with self._lock:
+                self._ipc_opening_session_ids.discard(session_id)
+                self._drop_session_locked(session_id, requested_scope)
+                stop_server = self._reserve_last_server_stop_locked(server)
+            if stop_server:
+                try:
+                    self._finish_reserved_server_stop(server)
+                except BaseException as exc:
+                    raise RuntimeError(
+                        "camera IPC session activation failed and server "
+                        f"cleanup did not complete: {type(exc).__name__}: {exc}"
+                    ) from activation_exc
+            raise
 
-                    if cleanup_error is None:
-                        if self._ipc_server is server:
-                            self._ipc_server = None
-                    else:
-                        # Fail closed: keep the server authoritative until a
-                        # later shutdown retry confirms that all IPC ownership
-                        # has drained.  Never lose a partially stopping server.
-                        self._ipc_server = server
-                        raise RuntimeError(
-                            "camera IPC session activation failed and server "
-                            "cleanup did not complete: "
-                            f"{type(cleanup_error).__name__}: {cleanup_error}"
-                        ) from activation_exc
-                raise
+        return CameraIpcSession(socket_path=str(Path(server.socket_path).absolute()),
+                                session_id=session_id)
 
-            self._leased_policy_configs.update(frozen_policies)
-            self._ipc_session_ids.add(session_id)
-            self._ipc_session_rigs[session_id] = requested_scope
-            socket_path = str(Path(server.socket_path).absolute())
-            return CameraIpcSession(
-                socket_path=socket_path,
-                session_id=session_id,
-            )
+    def _drop_session_locked(self, session_id, scope):
+        self._ipc_session_ids.discard(session_id)
+        self._ipc_session_rigs.pop(session_id, None)
+        self._ipc_closing_session_ids.discard(session_id)
+        if scope is None:
+            self._leased_policy_configs.clear()
+        else:
+            for rig_id in scope:
+                self._leased_policy_configs.pop(rig_id, None)
+
+    def _reserve_last_server_stop_locked(self, server):
+        # Reserve the transition before releasing the registry lock. Otherwise
+        # a new disjoint lease can open in the gap before server.stop().
+        if (self._ipc_server is server and not self._ipc_session_ids
+                and self._ipc_stop_reserved is None):
+            self._ipc_stop_reserved = server
+            return True
+        return False
+
+    def _finish_reserved_server_stop(self, server):
+        stopped = False
+        try:
+            stopped = _stop_ipc_server(server, timeout=2.0) is not False
+            if not stopped:
+                raise RuntimeError("camera IPC server shutdown did not drain active handlers")
+        finally:
+            with self._lock:
+                if stopped and self._ipc_server is server:
+                    self._ipc_server = None
+                if self._ipc_stop_reserved is server:
+                    self._ipc_stop_reserved = None
 
     def close_ipc_session(self, session_id: str) -> None:
         """Revoke an IPC lease and stop the server after its final session."""
@@ -855,6 +952,10 @@ class CameraWorkerRuntime:
         with self._lock:
             if session_id not in self._ipc_session_ids or self._ipc_server is None:
                 raise ValueError("camera IPC session is not active")
+            if self._shutdown_in_progress:
+                raise RuntimeError("camera runtime shutdown is in progress")
+            if session_id in self._ipc_opening_session_ids:
+                raise RuntimeError("camera IPC session admission is still in progress")
             if session_id in self._ipc_closing_session_ids:
                 raise RuntimeError(
                     "camera IPC session close is already in progress"
@@ -878,37 +979,14 @@ class CameraWorkerRuntime:
                 except BaseException as exc:
                     revoke_error = revoke_error or exc
 
-        stop_server = False
         with self._lock:
-            # Runtime ownership ends only after revocation/cleanup completed.
-            self._ipc_session_ids.discard(session_id)
-            self._ipc_session_rigs.pop(session_id, None)
-            self._ipc_closing_session_ids.discard(session_id)
-            if scope is None:
-                self._leased_policy_configs.clear()
-            else:
-                for rig_id in scope:
-                    self._leased_policy_configs.pop(rig_id, None)
-
-            # Another disjoint RIG may have opened a lease while revocation was
-            # in progress. Stop only if this is still the same server and no
-            # runtime leases remain.  Keep the server reference until its
-            # admitted handlers have actually drained.
-            if self._ipc_server is server and not self._ipc_session_ids:
-                stop_server = True
+            self._drop_session_locked(session_id, scope)
+            stop_server = self._reserve_last_server_stop_locked(server)
 
         stop_error = None
         if stop_server:
             try:
-                stopped = _stop_ipc_server(server, timeout=2.0)
-                if stopped is False:
-                    stop_error = RuntimeError(
-                        "camera IPC server shutdown did not drain active handlers"
-                    )
-                else:
-                    with self._lock:
-                        if self._ipc_server is server and not self._ipc_session_ids:
-                            self._ipc_server = None
+                self._finish_reserved_server_stop(server)
             except BaseException as exc:
                 stop_error = exc
 
@@ -930,8 +1008,9 @@ class CameraWorkerRuntime:
         process. An active Trigger lease makes that unsafe and is rejected.
         """
 
-        with self._lock:
+        with self._configuration_lock, self._lock:
             self._guard_characterization_locked()
+            self._guard_exclusive_mutation_locked()
             server = self._guard_ipc_shutdown_locked()
             if self._ipc_session_ids or self._ipc_closing_session_ids:
                 raise RuntimeError(
@@ -985,6 +1064,19 @@ class CameraWorkerRuntime:
         device.
         """
 
+        with self._configuration_lock:
+            with self._lock:
+                if self._ipc_opening_session_ids or self._ipc_closing_session_ids or self._ipc_stop_reserved is not None:
+                    raise RuntimeError("camera IPC admission or revocation is in progress")
+                self._guard_exclusive_mutation_locked()
+                self._shutdown_in_progress = True
+            try:
+                self._shutdown_owned_workers()
+            finally:
+                with self._lock:
+                    self._shutdown_in_progress = False
+
+    def _shutdown_owned_workers(self):
         with self._lock:
             if self._sony_characterization_cleanup_failed:
                 self.release_sony_characterization(self._sony_characterization_owner)

@@ -58,7 +58,7 @@ def console(tmp_path, monkeypatch):
                              emit_fn=lambda *args: None)
     active = set()
 
-    def start(rig_id, selected):
+    def start(rig_id, selected, _admission_cancelled=None):
         starts.append((rig_id, selected))
         active.add(rig_id)
         return True
@@ -287,7 +287,7 @@ def test_http_stop_all_cancels_preflight_while_start_request_is_pending(console,
 def test_override_bypasses_inputs_and_gps_but_stop_all_cancels_pending_handoff(console, monkeypatch):
     operator, _, _, active, starts, stops, logs = console
     calls = []
-    monkeypatch.setattr(operator.trigger, "start_totality_only", lambda rig_id: calls.append(rig_id) or "started")
+    monkeypatch.setattr(operator.trigger, "start_totality_only", lambda rig_id, _admission_cancelled=None: calls.append(rig_id) or "started")
     operator.trigger.state.update_section("gps", {"synced": False})
     token = uuid.uuid4().hex
     operator.reserve_override({"rig_id": 1, "token": token})

@@ -756,6 +756,7 @@ class IndiDeviceManager:
     def _autoconnect_mounts(
         self,
         devices: dict[str, dict[str, dict[str, str]]],
+        *, protected_devices: Iterable[str] = (),
     ) -> bool:
         """Connect disconnected mount drivers to distinct serial transports.
 
@@ -774,6 +775,7 @@ class IndiDeviceManager:
         ]
         bindings = self._load_mount_bindings()
         reconnect_required = self._load_reconnect_required()
+        protected = set(protected_devices)
 
         connected_bindings = {
             name: path
@@ -794,8 +796,17 @@ class IndiDeviceManager:
         claimed = {
             path
             for name, path in connected_bindings.items()
-            if name not in reconnect_required
+            if name not in reconnect_required or name in protected
         }
+        # A configured owner may not currently be connected. Reserve its
+        # learned and configured transport even then; never try it on a second
+        # logical driver while the owner is responsible for recovery.
+        for name in protected:
+            if bindings.get(name):
+                claimed.add(bindings[name])
+            port = _text(devices.get(name, {}).get("DEVICE_PORT", {}), "PORT")
+            if port and (stable := _stable_serial_path(port)):
+                claimed.add(stable)
 
         # A live INDI connection on an existing stable by-id transport is
         # authoritative ownership evidence. Learn it even when the driver was
@@ -829,6 +840,8 @@ class IndiDeviceManager:
         # process/manager instance) knows it must force a full reconnect.
         recovery_changed = False
         for device_name, properties in devices.items():
+            if device_name in protected:
+                continue
             if self._is_photo_camera(properties):
                 continue
             if "mount" not in self._categories(properties):
@@ -878,6 +891,8 @@ class IndiDeviceManager:
         changed = False
 
         for device_name in sorted(devices):
+            if device_name in protected:
+                continue
             properties = devices[device_name]
             if self._is_photo_camera(properties):
                 continue
@@ -981,94 +996,23 @@ class IndiDeviceManager:
                     break
         return changed
 
-    def _disable_tracking_on_detected_mounts(
-        self,
-        devices: Mapping[str, Mapping[str, Mapping[str, Any]]],
-    ) -> bool:
-        """Force tracking OFF as soon as a connected mount is detected.
+    def provision_unowned_mounts(self, *, protected_devices=()) -> list[dict[str, Any]]:
+        """Explicit transport provisioning, not discovery.
 
-        Discovery is a safety boundary: a mount may have retained tracking
-        from a previous INDI/client session or from its own controller. Only
-        mounts that explicitly advertise TELESCOPE_TRACK_STATE are touched.
-        The write is unconditional because the discovery snapshot may be stale.
+        The caller must hold runtime-wide idle admission. Bound logical
+        drivers and their serial transports are excluded; their owner alone
+        may connect/recover them. Never write tracking state here.
         """
-        changed = False
-        for device_name in sorted(devices):
-            properties = devices.get(device_name)
-            if not isinstance(properties, Mapping):
-                continue
-            if self._is_photo_camera(properties):
-                continue
-            if "mount" not in self._categories(properties):
-                continue
-            connected = str(
-                _raw(properties.get("CONNECTION", {}).get("CONNECT", "Off"))
-            ).casefold() in {"on", "true", "1"}
-            if not connected:
-                continue
-            tracking = properties.get("TELESCOPE_TRACK_STATE", {})
-            if not isinstance(tracking, Mapping) or not tracking:
-                continue
-            # Do not trust the value in the discovery snapshot here. Runtime
-            # controls may have changed tracking after that snapshot was
-            # collected. Detection is an explicit safety boundary: every
-            # connected mount advertising TRACK_STATE receives TRACK_OFF.
-            try:
-                if _is_onstep_driver(properties):
-                    client = IndiSubprocessClient(
-                        host=self.host,
-                        port=self.port,
-                        device=str(device_name),
-                        timeout_s=max(
-                            self.timeout_s,
-                            _ONSTEP_SUBPROCESS_TIMEOUT_S,
-                        ),
-                    )
-                    client.set_props({
-                        "TELESCOPE_TRACK_STATE": {
-                            "TRACK_ON": "Off",
-                            "TRACK_OFF": "On",
-                        },
-                    })
-                    changed = self._wait_subprocess_value(
-                        client,
-                        "TELESCOPE_TRACK_STATE",
-                        "TRACK_ON",
-                        {"Off", "false", "0"},
-                        max(self.timeout_s, 1.0),
-                    ) or changed
-                else:
-                    with IndiTcpSession(
-                        host=self.host,
-                        port=self.port,
-                        device=str(device_name),
-                        timeout_s=self.timeout_s,
-                    ) as session:
-                        session.set_switch(
-                            "TELESCOPE_TRACK_STATE",
-                            {"TRACK_ON": "Off", "TRACK_OFF": "On"},
-                        )
-                        changed = session.wait_for(
-                            "TELESCOPE_TRACK_STATE",
-                            "TRACK_ON",
-                            {"Off", "false", "0"},
-                            max(self.timeout_s, 1.0),
-                        ) or changed
-            except Exception:
-                # Discovery must remain available even if a driver disappears
-                # between the snapshot and this safety write. Runtime connect
-                # enforces the same invariant before publishing connected.
-                continue
-        return changed
+        devices = self.client.get_all_devices()
+        if self._autoconnect_mounts(devices, protected_devices=protected_devices):
+            devices = self.client.get_all_devices()
+        return self._catalogue(devices)
 
     def discover(self) -> list[dict[str, Any]]:
-        devices = self.client.get_all_devices()
-        if self._autoconnect_mounts(devices):
-            devices = self.client.get_all_devices()
-        if self._disable_tracking_on_detected_mounts(devices):
-            # Refresh only after a real safety state transition; ordinary
-            # discovery keeps its previous snapshot count/latency.
-            devices = self.client.get_all_devices()
+        """Read-only catalogue; safe even while a mount is tracking the Sun."""
+        return self._catalogue(self.client.get_all_devices())
+
+    def _catalogue(self, devices):
         result = []
         for device_name in sorted(devices):
             properties = devices.get(device_name)
