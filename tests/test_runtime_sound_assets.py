@@ -13,6 +13,8 @@ SCHEDULED_RUNTIME_FILE = (
     ROOT / "scripts" / "eclipse_trigger.py"
 )
 
+GLOBAL_AUDIO_FILE = ROOT / "backend" / "eclipse_audio.py"
+
 WAV_LITERAL = re.compile(
     r"""['"]([^'"]+\.wav)['"]""",
     re.IGNORECASE,
@@ -32,10 +34,10 @@ def _referenced_wav_names(paths):
 
 
 def _scheduled_wav_literals():
-    text = SCHEDULED_RUNTIME_FILE.read_text(encoding="utf-8")
     return {
         match.group(1)
-        for match in WAV_LITERAL.finditer(text)
+        for path in (SCHEDULED_RUNTIME_FILE, GLOBAL_AUDIO_FILE)
+        for match in WAV_LITERAL.finditer(path.read_text(encoding="utf-8"))
     }
 
 
@@ -74,7 +76,7 @@ def test_trigger_scheduled_audio_is_allowed_to_be_missing():
 
 
 def test_new_trigger_announcements_live_under_human_wav():
-    source = SCHEDULED_RUNTIME_FILE.read_text(
+    source = GLOBAL_AUDIO_FILE.read_text(
         encoding="utf-8"
     )
 
@@ -85,7 +87,10 @@ def test_new_trigger_announcements_live_under_human_wav():
     assert 'f"{human}/end_partiality_minus_' in source
     assert 'f"{human}/last_contact.wav"' in source
     assert 'f"{human}/sequence_started.wav"' in source
-    assert '_play_audio_alert("human_wav/sequence_ended.wav")' in source
+    assert 'alerts.append((schedule.tend, "human_wav/sequence_ended.wav"))' in source
+    # The unmanaged CLI still announces TEND locally.
+    legacy_source = SCHEDULED_RUNTIME_FILE.read_text(encoding="utf-8")
+    assert '_play_audio_alert("human_wav/sequence_ended.wav")' in legacy_source
     assert '"filter_on.wav"' in source
     assert '"filter_off.wav"' in source
 
