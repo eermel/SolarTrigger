@@ -10,6 +10,7 @@ import math
 import time
 
 from backend.sony_sdk_client import SonyBridgeError
+from backend.camera_timeout_policy import sony_group_watchdog_s
 from backend.sony_wifi_profile import (BRACKET_DRIVE, bracket_views, exposure_seconds,
     timing_budget, timing_model, load_candidate, load_reference_check, DIRECTORY)
 from plugins.camera.base import CaptureResult
@@ -310,7 +311,8 @@ class SonyQualificationExecutor:
             (g.set_ms+g.photo_ms)/1000 for g in groups),
             exposures_s=[v for g in groups for v in g.views_s],
             planned_count=sum(g.count for g in groups), plugin_name='sony_sdk',
-            prepare_lead_s=groups[0].set_ms/1000, target_time=None if asap else intent.target_time)
+            prepare_lead_s=groups[0].set_ms/1000, target_time=None if asap else intent.target_time,
+            watchdog_timeout_s=sum(sony_group_watchdog_s(g.views_s, g.count, g.set_ms/1000) for g in groups) + 5.0)
         if self.timed and self.single_group_only and len(groups) != 1:
             raise SonyBridgeError('TIMED_QUALIFICATION_REQUIRES_ONE_NATIVE_GROUP')
         self._prepared = prepared

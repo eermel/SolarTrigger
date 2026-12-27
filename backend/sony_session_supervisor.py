@@ -18,6 +18,7 @@ from backend.lens_discovery import project_sony_lens
 from backend.sony_camera_maintenance import project_settings
 from backend.sony_camera_registry import SonyRegistryError
 from backend.sony_sdk_client import SonyBridgeError, normalize_mac
+from backend.camera_timeout_policy import sony_native_fire_timeout_s
 
 
 # A connect failure can mean rejected credentials. Until the native SDK maps
@@ -538,7 +539,7 @@ class SonySessionSupervisor:
             t2 = now()
             operation = 'fire_production_timed' if timing_tolerance_ms is not None else 'fire_production'
             result = self._client.call(operation, native_token, 30, int(latest*1e9),
-                timeout_s=max(45, 2*sum(group.views_s)+25+group.count))
+                timeout_s=sony_native_fire_timeout_s(group.views_s, group.count))
             t3 = now()
             _confirmed_result(result, group.count)
             release_error_ms = None

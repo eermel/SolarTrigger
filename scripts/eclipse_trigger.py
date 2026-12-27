@@ -149,6 +149,9 @@ def _capture_watchdog_timeout_s(
     floor_s = float(DEFAULT_STAGE_TIMEOUTS_S["capture.begin"])
     estimate = getattr(prepared, "estimated_total_s", None)
     known_wait_s = max(0.0, float(wait_s))
+    watchdog = getattr(prepared, "watchdog_timeout_s", None)
+    if isinstance(watchdog, (int, float)) and 0 < watchdog < float("inf"):
+        floor_s = max(floor_s, watchdog + 20.0 + known_wait_s)
     if (
         isinstance(estimate, bool)
         or not isinstance(estimate, (int, float))
@@ -1112,6 +1115,17 @@ def main() -> int:
         else:
             try:
                 heartbeat.pulse("runtime.begin")
+                # Queue the initial Sony configuration while waiting for TSTART.
+                # The persistent owner performs it off the scheduling thread;
+                # an unavailable camera must not delay the phase clock.
+                if sony_scheduled and clock.now() < schedule.tstart:
+                    initial = phase_config(schedule.windows[0])
+                    try:
+                        camera.initialize(aperture=initial.get("aperture", "f/8"),
+                                          iso=str(initial.get("iso", "100")))
+                        camera_initialized = True
+                    except Exception:
+                        log("INFO Sony initialization pending; future slots only")
                 PhaseRuntime(
                     schedule,
                     now=clock.now,
@@ -1129,7 +1143,6 @@ def main() -> int:
                     next_capture_log=log_next_capture,
                     reserve_future_target=sony_scheduled,
                     log_timing=log,
-                    maintain_phase=reconcile_phase if sony_scheduled else None,
                 ).run()
                 heartbeat.pulse("runtime.end")
             except EmergencyTotalityRequested:

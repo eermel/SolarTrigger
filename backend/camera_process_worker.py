@@ -177,6 +177,7 @@ def _camera_process_main(
                             getattr(result, "prepare_lead_s", 0.0) or 0.0
                         ),
                         target_time=getattr(result, "target_time", None),
+                        watchdog_timeout_s=getattr(result, "watchdog_timeout_s", None),
                     )
 
                 elif operation == "prepare_sony_diagnostic":
@@ -368,6 +369,18 @@ class ProcessCameraWorker:
         # Parent-owned state survives a killed camera child generation.
         # It contains configuration only; PHOTO commands are never replayed.
         self._runtime_init_settings: dict[str, Any] | None = None
+        # Trigger admission belongs to the persistent parent, not a child
+        # generation. Only a granted lease may be restored by the watchdog.
+        self._sony_run_lease = None
+        self._sony_run_evidence = None
+        self._sony_lease_generation = None
+        self._sony_run_settings = None
+        self._sony_initialized_generation = None
+        self._sony_init_result = None
+        self._sony_background = False
+        self._sony_recovery_cancel = threading.Event()
+        self._sony_recovery_cancel.set()
+        self._sony_recovery_error = None
 
     @property
     def running(self) -> bool:
@@ -434,9 +447,9 @@ class ProcessCameraWorker:
                     raise
 
     def _watch_sony_child(self, stop):
-        """Restore an idle dead Sony child without requiring a portal poll.
+        """Restore a dead Sony child and any granted run configuration.
 
-        Only restart the owner. Never resubmit the command that was lost.
+        Never resubmit the capture command that was lost.
         The native bridge independently watches its parent and locks the MAC.
         """
         backoff = 1.0
@@ -446,19 +459,98 @@ class ProcessCameraWorker:
             try:
                 if stop.is_set() or not self._started:
                     return
-                if self._process is not None and self._process.is_alive():
-                    backoff = 1.0
-                    continue
                 try:
-                    self._ensure_process_locked(cancel_event=stop)
+                    if self._process is None or not self._process.is_alive():
+                        self._ensure_process_locked(cancel_event=stop)
+                    self._restore_sony_run_locked()
                     backoff = 1.0
-                except Exception:
-                    self._kill_current_locked()
-                    backoff = min(30.0, backoff * 2)
+                except Exception as exc:
+                    # Physical readiness and qualification failures are not
+                    # grounds to repeatedly kill a healthy camera process.
+                    reason = f"{type(exc).__name__}: {exc}"
+                    if reason != self._sony_recovery_error:
+                        self._emit_log(f"SONY_RUN_RECOVERY_WAIT RIG {self.rig_id}: {reason}")
+                    self._sony_recovery_error = reason
+                    backoff = min(5.0, backoff * 2)
             finally:
                 self._lock.release()
 
+    def _restore_sony_run_locked(self):
+        """One event-driven recovery attempt; never rearm a revoked lease.
+
+        The worker's separate watchdog thread owns this potentially slow
+        operation. Trigger calls fail fast while this thread owns the lock.
+        A healthy admitted session does not generate any polling/SET traffic.
+        """
+        lease = self._sony_run_lease
+        cancel = self._sony_recovery_cancel
+        if lease is None or cancel.is_set():
+            return
+        rearm = self._sony_lease_generation != self._generation
+        initialize = (self._sony_run_settings is not None and
+                      self._sony_initialized_generation != self._generation)
+        if not (rearm or initialize):
+            return
+        info = self._remote_call("read_info", _expected_generation=self._generation,
+                                 _cancel_event=cancel)
+        if not info.get("diagnostic_ready"):
+            return
+        if rearm:
+            operation, args = lease
+            if operation == "begin_sony_production":
+                proof = (info.get("sony") or {}).get("production_qualification") or {}
+                evidence = proof.get("evidence_digest")
+                if proof.get("status") != "PASS" or not evidence:
+                    raise SonyBridgeError("SONY_WIFI_QUALIFICATION_REQUIRED")
+                if self._sony_run_evidence is not None and evidence != self._sony_run_evidence:
+                    raise SonyBridgeError("SONY_WIFI_QUALIFICATION_REQUIRED")
+                self._sony_run_evidence = evidence
+            if self._remote_call(operation, *args, _expected_generation=self._generation,
+                                 _cancel_event=cancel) is not True:
+                raise SonyBridgeError("SONY_LEASE_ADMISSION_FAILED")
+            self._sony_lease_generation = self._generation
+        if initialize and not cancel.is_set():
+            self._sony_init_result = self._remote_call(
+                "init_settings", **self._sony_run_settings, _timeout_s=130.0,
+                _expected_generation=self._generation, _cancel_event=cancel)
+            self._sony_initialized_generation = self._generation
+            self._emit_log(f"SONY_RUN_RECOVERED RIG {self.rig_id}; future slots only")
+        self._sony_recovery_error = None
+
+    def _forget_sony_run_locked(self):
+        self._sony_recovery_cancel.set()
+        self._sony_run_lease = None
+        self._sony_run_evidence = None
+        self._sony_lease_generation = None
+        self._sony_run_settings = None
+        self._sony_initialized_generation = None
+        self._sony_init_result = None
+        self._sony_background = False
+        self._sony_recovery_error = None
+
+    @contextmanager
+    def _trigger_operation_lock(self):
+        """Never wait behind slow recovery on an operational Sony lease."""
+        background = self._sony_background
+        if not self._lock.acquire(blocking=not background):
+            raise BusyDeviceError(f"Sony RIG {self.rig_id} recovery in progress")
+        try:
+            if background and (self._sony_run_lease is None or
+                               self._sony_recovery_cancel.is_set()):
+                raise SonyBridgeError("SONY_WIFI_PROFILE_REQUIRED")
+            yield
+        finally:
+            self._lock.release()
+
+    def _sony_run_ready_locked(self):
+        return (self._sony_run_lease is not None and
+                not self._sony_recovery_cancel.is_set() and
+                self._sony_lease_generation == self._generation and
+                self._sony_initialized_generation == self._generation and
+                self._process is not None and self._process.is_alive())
+
     def stop(self, timeout: float | None = 2.0) -> bool:
+        self._sony_recovery_cancel.set()
         if self._sony_watchdog_stop is not None:
             self._sony_watchdog_stop.set()
         effective_timeout = 2.0 if timeout is None else max(
@@ -471,6 +563,7 @@ class ProcessCameraWorker:
             # respawns use _kill_current_locked() and deliberately retain this
             # snapshot, but stop()/start() must never resurrect a previous run.
             self._runtime_init_settings = None
+            self._forget_sony_run_locked()
             process = self._process
             conn = self._conn
 
@@ -637,9 +730,12 @@ class ProcessCameraWorker:
         *args,
         _expected_generation: int | None = None,
         _timeout_s: float | None = None,
+        _cancel_event=None,
         **kwargs,
     ):
         with self._lock, self._trace_ipc_owner(operation):
+            if _cancel_event is not None and _cancel_event.is_set():
+                raise WorkerUnavailableError("Sony recovery cancelled")
             if _expected_generation is None:
                 self._ensure_process_locked()
             else:
@@ -691,6 +787,9 @@ class ProcessCameraWorker:
             deadline = time.monotonic() + response_timeout_s
 
             while time.monotonic() < deadline:
+                if _cancel_event is not None and _cancel_event.is_set():
+                    self._kill_current_locked()
+                    raise WorkerUnavailableError("Sony recovery cancelled")
                 if not process.is_alive():
                     self._last_failure = (
                         f"camera child exited during {operation} "
@@ -861,7 +960,9 @@ class ProcessCameraWorker:
         CameraService cache as well; a timeout makes that generation
         disposable rather than blocking session teardown indefinitely.
         """
+        self._sony_recovery_cancel.set()
         with self._lock:
+            self._forget_sony_run_locked()
             self._runtime_init_settings = None
             process = self._process
             if (
@@ -886,18 +987,40 @@ class ProcessCameraWorker:
         with self._lock:
             return self._remote_call("sony_characterization_timings", _expected_generation=generation)
 
-    def begin_sony_production(self, focus_mode, directory):
+    def _begin_sony_run(self, operation, focus_mode, directory, *, background=False,
+                        deferred=False):
         with self._lock:
             self._runtime_init_settings = None
-            return self._remote_call("begin_sony_production", focus_mode, directory)
+            self._forget_sony_run_locked()
+            args = (focus_mode, directory)
+            if not deferred:
+                result = self._remote_call(operation, *args)
+                if result is not True:
+                    return result
+                self._sony_lease_generation = self._generation
+                if operation == "begin_sony_production":
+                    info = self._remote_call("read_info", _expected_generation=self._generation)
+                    proof = (info.get("sony") or {}).get("production_qualification") or {}
+                    if proof.get("status") != "PASS" or not proof.get("evidence_digest"):
+                        self._remote_call("end_sony_dry_run", _expected_generation=self._generation)
+                        raise SonyBridgeError("SONY_WIFI_QUALIFICATION_REQUIRED")
+                    self._sony_run_evidence = proof["evidence_digest"]
+            self._sony_run_lease = (operation, args)
+            self._sony_background = background or deferred
+            self._sony_recovery_cancel = threading.Event()
+            return True
 
-    def begin_sony_dry_run(self, focus_mode, directory):
-        with self._lock:
-            self._runtime_init_settings = None
-            return self._remote_call("begin_sony_dry_run", focus_mode, directory)
+    def begin_sony_production(self, focus_mode, directory, *, background=False, deferred=False):
+        return self._begin_sony_run("begin_sony_production", focus_mode, directory,
+                                    background=background, deferred=deferred)
+
+    def begin_sony_dry_run(self, focus_mode, directory, *, background=False):
+        return self._begin_sony_run("begin_sony_dry_run", focus_mode, directory, background=background)
 
     def end_sony_dry_run(self):
+        self._sony_recovery_cancel.set()
         with self._lock:
+            self._forget_sony_run_locked()
             self._runtime_init_settings = None
             if self._process is None or not self._process.is_alive() or self._conn is None:
                 return True  # authorization died with the worker
@@ -920,7 +1043,18 @@ class ProcessCameraWorker:
             "image_format": image_format,
             "white_balance": white_balance,
         }
-        with self._lock:
+        with self._trigger_operation_lock():
+            if self._sony_background:
+                if image_format != "RAW" or white_balance != "Daylight":
+                    raise ValueError("Sony qualification requires RAW and Daylight")
+                if self._sony_run_ready_locked():
+                    # A recovered session may have initialized using the last
+                    # phase. Apply the current phase intent before allowing SET.
+                    if self._sony_run_settings != settings:
+                        self.apply_phase_settings(aperture=aperture, iso=iso)
+                    return self._sony_init_result
+                self._sony_run_settings = settings
+                raise BusyDeviceError(f"Sony RIG {self.rig_id} initialization pending")
             # Explicit initialization begins a new authoritative state. Avoid
             # restoring an older run before applying the new settings.
             previous = self._runtime_init_settings
@@ -932,18 +1066,29 @@ class ProcessCameraWorker:
                 self._runtime_init_settings = previous
                 raise
             self._runtime_init_settings = None if is_sony_sdk(self._camera_entry) else dict(settings)
+            if self._sony_run_lease is not None:
+                self._sony_run_settings = dict(settings)
+                self._sony_initialized_generation = self._generation
+                self._sony_init_result = result
             return result
 
     def apply_phase_settings(self, aperture=None, iso=None):
-        with self._lock:
-            result = self._remote_call(
-                "apply_phase_settings", aperture=aperture, iso=iso
-            )
-            if isinstance(self._runtime_init_settings, dict):
-                if aperture is not None:
-                    self._runtime_init_settings["aperture"] = aperture
-                if iso is not None:
-                    self._runtime_init_settings["iso"] = iso
+        with self._trigger_operation_lock():
+            if self._sony_background and not self._sony_run_ready_locked():
+                raise BusyDeviceError(f"Sony RIG {self.rig_id} recovery pending")
+            try:
+                result = self._remote_call(
+                    "apply_phase_settings", aperture=aperture, iso=iso,
+                    **({"_expected_generation": self._generation} if self._sony_background else {}))
+            except Exception:
+                self._sony_initialized_generation = None
+                raise
+            for settings in (self._runtime_init_settings, self._sony_run_settings):
+                if isinstance(settings, dict):
+                    if aperture is not None:
+                        settings["aperture"] = aperture
+                    if iso is not None:
+                        settings["iso"] = iso
             return result
 
     def prepare_capture(self, *args, **kwargs):
@@ -951,8 +1096,15 @@ class ProcessCameraWorker:
         # created it. Keep the lock across the RPC return and annotation so a
         # concurrent caller cannot respawn the child and make us stamp the
         # token with the wrong generation.
-        with self._lock:
-            prepared = self._remote_call("prepare_capture", *args, **kwargs)
+        with self._trigger_operation_lock():
+            if self._sony_background and not self._sony_run_ready_locked():
+                raise BusyDeviceError(f"Sony RIG {self.rig_id} recovery pending")
+            try:
+                prepared = self._remote_call("prepare_capture", *args, **kwargs,
+                    **({"_expected_generation": self._generation} if self._sony_background else {}))
+            except Exception:
+                self._sony_initialized_generation = None
+                raise
             try:
                 setattr(prepared, "_process_worker_generation", self._generation)
             except Exception:
@@ -1116,23 +1268,19 @@ class ProcessCameraWorker:
         return self._sony_prepared_call("discard_sony_diagnostic", prepared)
 
     def trigger_prepared(self, prepared, *args, **kwargs):
-        expected_generation = getattr(
-            prepared,
-            "_process_worker_generation",
-            None,
-        )
-        if (
-            isinstance(expected_generation, int)
-            and not isinstance(expected_generation, bool)
-        ):
-            return self._remote_call(
-                "trigger_prepared",
-                prepared,
-                *args,
-                _expected_generation=expected_generation,
-                **kwargs,
-            )
-        return self._remote_call("trigger_prepared", prepared, *args, **kwargs)
+        with self._trigger_operation_lock():
+            expected_generation = getattr(prepared, "_process_worker_generation", None)
+            if self._sony_background and (not self._sony_run_ready_locked() or
+                                         expected_generation != self._generation):
+                raise WorkerUnavailableError("prepared capture belongs to an unavailable Sony generation")
+            extra = ({"_expected_generation": expected_generation}
+                     if isinstance(expected_generation, int) and not isinstance(expected_generation, bool) else {})
+            try:
+                return self._remote_call("trigger_prepared", prepared, *args, **kwargs, **extra)
+            except Exception:
+                if expected_generation == self._generation:
+                    self._sony_initialized_generation = None
+                raise
 
     def discard_prepared(self, prepared, *args, **kwargs):
         # Cleanup must never resurrect a camera child just to discard opaque
@@ -1140,23 +1288,28 @@ class ProcessCameraWorker:
         # normal dynamic proxy here could respawn a healthy child, send it the
         # stale token, then kill that new generation when it correctly reports
         # WORKER_UNAVAILABLE.
-        expected_generation = getattr(
-            prepared,
-            "_process_worker_generation",
-            None,
-        )
-        if (
-            isinstance(expected_generation, int)
-            and not isinstance(expected_generation, bool)
-        ):
-            return self._remote_call(
-                "discard_prepared",
-                prepared,
-                *args,
-                _expected_generation=expected_generation,
-                **kwargs,
-            )
-        return self._remote_call("discard_prepared", prepared, *args, **kwargs)
+        try:
+            with self._trigger_operation_lock():
+                expected_generation = getattr(
+                    prepared,
+                    "_process_worker_generation",
+                    None,
+                )
+                if (
+                    isinstance(expected_generation, int)
+                    and not isinstance(expected_generation, bool)
+                ):
+                    return self._remote_call(
+                        "discard_prepared",
+                        prepared,
+                        *args,
+                        _expected_generation=expected_generation,
+                        **kwargs,
+                    )
+                return self._remote_call("discard_prepared", prepared, *args, **kwargs)
+
+        except BusyDeviceError:
+            return False
 
     def __getattr__(self, name: str):
         if name not in self._REMOTE_METHODS:

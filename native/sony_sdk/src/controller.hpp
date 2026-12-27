@@ -72,7 +72,8 @@ private:
     void log_initialization_property(const Property&, U64 expected);
     Result take_prepared(unsigned count,unsigned timeout);
     bool pending() const;
-    void mark_pending();
+    void mark_pending(std::optional<U64> quarantine_ns = std::nullopt);
+    void restore_pending_budget();
     void clear_pending();
 };
 

@@ -1252,6 +1252,9 @@ class CameraIpcServer:
                     "request_id": request_id,
                     "plan_version": version,
                 }
+                watchdog = getattr(prepared, "watchdog_timeout_s", None)
+                if watchdog is not None:
+                    response["watchdog_timeout_s"] = watchdog
                 if augmented is not None:
                     response.update(augmented)
                 return response
@@ -1497,7 +1500,7 @@ class CameraIpcServer:
         except ExpiredJobError as exc:
             raise IpcError("EXPIRED", "camera worker job expired") from exc
         except BusyDeviceError as exc:
-            raise IpcError("BUSY", "camera worker still owns a USB operation") from exc
+            raise IpcError("BUSY", "camera worker still owns an operation") from exc
         except WorkerTimeoutError as exc:
             # Keep worker internals on the server side.  The stable IPC code
             # is sufficient for client logic; raw worker messages may contain

@@ -49,6 +49,9 @@ class PreparedCapture:
     prepare_lead_s: float = 0.0
     # Desired UTC instant at which the physical PHOTO command is admitted.
     target_time: Optional[datetime] = None
+    # Maximum response wait for an atomic sequence, distinct from the
+    # characterized expected duration and physical admission deadline.
+    watchdog_timeout_s: Optional[float] = None
 
 
 def _parse_speed(value):

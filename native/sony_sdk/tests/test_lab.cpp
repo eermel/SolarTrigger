@@ -6,6 +6,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
 #include <sys/stat.h>
 #include <unistd.h>
 namespace {
@@ -45,6 +48,17 @@ int main(){using namespace lab;using namespace std::chrono_literals;try{auto p=m
  // Guarded diagnostics: native generation changes, external settings,
  // and expiration during pre-release work all refuse release.
  auto deadline_ns=[](){timespec t{};if(clock_gettime(CLOCK_MONOTONIC,&t))throw std::runtime_error("clock failure");return static_cast<U64>(t.tv_sec)*1000000000ULL+static_cast<U64>(t.tv_nsec)+5000000000ULL;};
+ // The same-boot production marker records a bounded quarantine. Expiration
+ // permits only idle reconciliation, not replay or accounting of the old PHOTO.
+ {std::ifstream boot("/proc/sys/kernel/random/boot_id");std::string id;boot>>id;expect(!id.empty(),"boot id unavailable");
+  std::ostringstream path;path<<state_dir()<<"/pending-";for(unsigned char ch:d[0].id)path<<std::hex<<std::setw(2)<<std::setfill('0')<<static_cast<unsigned>(ch);
+  auto write_marker=[&](const std::string& bid,U64 time){std::ofstream out(path.str());out<<"production-v2 "<<bid<<" "<<time<<"\n";};
+  write_marker(id,deadline_ns()+30000000000ULL);
+  {Log l(state_dir()+"/quarantine-active");Session session(p->connect(d[0],{}),l);expect(session.info().blocked&&!session.info().reconciliation_required,"known quarantine not restored");throws([&]{session.recover_auto();},"unexpired quarantine cleared");expect(session.info().pending_capture,"pending marker lost");}
+  write_marker(id,deadline_ns()-5000000000ULL);
+  {Log l(state_dir()+"/quarantine-expired");Session session(p->connect(d[0],{}),l);session.recover_auto();expect(!session.info().blocked&&!session.info().pending_capture&&session.info().state.captures==0,"expired quarantine did not reconcile without capture");}
+  write_marker("00000000-0000-0000-0000-000000000000",1);
+  {Log l(state_dir()+"/quarantine-other-boot");Session session(p->connect(d[0],{}),l);expect(session.info().reconciliation_required,"cross-boot marker accepted");throws([&]{session.recover_auto();},"cross-boot marker auto-cleared");session.recover(true);}}
  {Log l(state_dir()+"/stale-diagnostic");auto fault=std::make_shared<Fault>(p->connect(d[0],{}),"none");Session session(fault,l);auto plan=session.prepare_diagnostic(1,65661);fault->force_generation_change=true;expect(!session.matches_diagnostic(plan),"generation changed but preparation valid");throws([&]{session.fire_diagnostic(plan,1,deadline_ns());},"stale native preparation accepted");expect(!fault->down_attempted&&!session.info().pending_capture,"stale token released or marked pending");}
  {Log l(state_dir()+"/during-admission");auto fault=std::make_shared<Fault>(p->connect(d[0],{}),"none");Session session(fault,l);auto plan=session.prepare_diagnostic(1,65661);fault->change_on_property_read=true;auto r=session.fire_diagnostic(plan,1,deadline_ns());expect(!r.ok&&!r.release_attempted&&!fault->down_attempted&&!session.info().pending_capture,"generation race admitted shutter");}
  {Log l(state_dir()+"/external-setting");auto inner=p->connect(d[0],{});auto fault=std::make_shared<Fault>(inner,"none");Session session(fault,l);auto plan=session.prepare_diagnostic(1,65661);inner->set("IsoSensitivity",200);auto r=session.fire_diagnostic(plan,1,deadline_ns());expect(!r.ok&&!r.release_attempted&&!fault->down_attempted&&!session.info().pending_capture,"changed ISO admitted shutter");}

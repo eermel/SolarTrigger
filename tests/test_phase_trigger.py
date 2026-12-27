@@ -328,87 +328,71 @@ def test_sony_periodic_recovery_skips_expired_target_without_shifting_grid():
     assert any("SONY_SLOT_MISSED_DURING_SETTINGS" in line for line in logs)
 
 
-def test_sony_idle_maintenance_recovers_before_next_periodic_slot():
+def test_sony_idle_wait_makes_no_camera_calls_and_recovers_on_original_grid():
     schedule = build_phase_schedule(_timeline(), _photo())
     window = schedule.windows[0]
     clock = _Clock(window.start)
-    captures, maintenance, errors = [], [], []
-    disconnected = False
-    restored = False
+    captures, settings, errors = [], [], []
     def capture(window, started, target):
-        nonlocal disconnected
         captures.append(target)
         clock.current = target + timedelta(seconds=2)
-        if len(captures) == 1:
-            disconnected = True
-    def maintain(window):
-        nonlocal restored
-        maintenance.append(clock.now())
-        if disconnected and not restored:
-            if clock.now() < captures[0] + timedelta(seconds=20):
-                raise RuntimeError("offline")
-            clock.current += timedelta(seconds=2)
-            restored = True
     def reconcile(window):
-        if disconnected and not restored:
+        settings.append(clock.now())
+        # The independent owner recovers during the idle interval. The
+        # scheduler only asks for settings when preparing the next slot.
+        if captures and clock.now() < captures[0] + timedelta(seconds=20):
             raise RuntimeError("recovery required")
     PhaseRuntime(
         schedule, now=clock.now, wait_until=clock.wait_until,
         enter_phase=lambda _: None, reconcile_phase=reconcile,
         capture=lambda *_: None, capture_with_target=capture,
-        log_error=errors.append, log_timing=errors.append,
-        maintain_phase=maintain,
-        capture_lead_s=lambda *_: 1.6, reserve_future_target=True,
-        stopped=lambda: len(captures) >= 2,
+        log_error=errors.append, capture_lead_s=lambda *_: 1.6,
+        reserve_future_target=True, stopped=lambda: len(captures) >= 2,
     ).run()
-    assert restored
+    assert len(settings) == 2
     assert captures[1]-captures[0] == timedelta(seconds=60)
-    assert sum('SONY_IDLE_RECOVERY_WAIT' in line for line in errors) == 1
-    assert all(abs((target-tick).total_seconds()) >= 5
-               for target in captures for tick in maintenance if tick < target)
+    assert not errors
 
 
-def test_sony_idle_maintenance_overrun_never_replays_past_slot():
+def test_sony_recovery_busy_at_phase_boundary_does_not_block_totality():
     schedule = build_phase_schedule(_timeline(), _photo())
-    window = schedule.windows[0]
-    clock = _Clock(window.start)
-    targets, logs = [], []
+    totality = schedule.windows[2]
+    clock = _Clock(totality.start-timedelta(seconds=25))
+    captures, settings, errors = [], [], []
+    def reconcile(window):
+        settings.append((window.name, clock.now()))
+        if clock.now() < totality.start + timedelta(seconds=3):
+            raise RuntimeError("background recovery busy")
     def capture(window, started, target):
-        targets.append(target)
+        captures.append((window.name, target))
         clock.current = target + timedelta(seconds=2)
-    def maintain(_):
-        if len(targets) == 1 and clock.now() < targets[0] + timedelta(seconds=10):
-            clock.current += timedelta(seconds=65)
     PhaseRuntime(
         schedule, now=clock.now, wait_until=clock.wait_until,
-        enter_phase=lambda _: None, reconcile_phase=lambda _: None,
+        enter_phase=lambda _: None, reconcile_phase=reconcile,
         capture=lambda *_: None, capture_with_target=capture,
-        log_error=logs.append, log_timing=logs.append,
-        maintain_phase=maintain, capture_lead_s=lambda *_: 1.6,
-        reserve_future_target=True, stopped=lambda: len(targets) >= 2,
+        log_error=errors.append, capture_lead_s=lambda *_: 1.6,
+        reserve_future_target=True, stopped=lambda: len(captures) == 1,
     ).run()
-    assert targets[1]-targets[0] == timedelta(seconds=120)
-    assert any('SONY_SLOTS_SKIPPED' in line for line in logs)
+    name, target = captures[0]
+    assert name == PHASE_TOTALITY
+    assert totality.start < target < totality.end
+    assert target < totality.start + timedelta(seconds=10)
+    assert errors
 
 
-def test_sony_maintains_idle_tail_before_next_phase():
+def test_sony_idle_tail_has_no_phase_settings_calls():
     schedule = build_phase_schedule(_timeline(), _photo())
     window = schedule.windows[0]
     clock = _Clock(window.end-timedelta(seconds=25))
-    maintenance = []
-    def maintain(active):
-        maintenance.append((active.name, clock.now()))
+    settings = []
     PhaseRuntime(
         schedule, now=clock.now, wait_until=clock.wait_until,
-        enter_phase=lambda _: None, reconcile_phase=lambda _: None,
+        enter_phase=lambda _: None, reconcile_phase=settings.append,
         capture=lambda *_: None, log_error=lambda _: None,
-        maintain_phase=maintain,
         capture_lead_s=lambda *_: 1.6, reserve_future_target=True,
         stopped=lambda: clock.now() >= window.end,
     ).run()
-    assert maintenance
-    assert all(name == window.name and tick < window.end-timedelta(seconds=5)
-               for name, tick in maintenance)
+    assert not settings
 
 
 def test_sony_first_partial_after_is_reserved_without_losing_interval():

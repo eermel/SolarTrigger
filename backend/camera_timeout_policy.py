@@ -167,6 +167,17 @@ def _execute_photo_estimate(params: Any) -> tuple[float | None, int | None]:
     return seconds * frame_count, frame_count
 
 
+def sony_native_fire_timeout_s(exposures_s, count):
+    """Bridge response allowance, not permission to release past a deadline."""
+    return max(45.0, 2 * sum(exposures_s) + 25.0 + count)
+
+
+def sony_group_watchdog_s(exposures_s, count, set_s):
+    # Lock acquisition + pre/post health + SET + cleanup/reconciliation +
+    # target wait + native FIRE. The enclosing process adds transport grace.
+    return 2.0 + 16.0 + 30.0 + 5.0 + 10.0 + max(0.0, set_s) + sony_native_fire_timeout_s(exposures_s, count)
+
+
 def camera_operation_timeout_s(
     operation: str,
     args: tuple[Any, ...],
@@ -179,7 +190,13 @@ def camera_operation_timeout_s(
 
     if operation in {"trigger_prepared", "fire_sony_diagnostic"} and args:
         estimate, count = _prepared_estimate(args[0])
-        return _capture_timeout(estimate, count, base)
+        budget = _capture_timeout(estimate, count, base)
+        # Only locally produced PreparedCapture metadata can extend this
+        # bound. No exposure timing law or release deadline is changed.
+        watchdog = getattr(args[0], "watchdog_timeout_s", None)
+        if isinstance(watchdog, (int, float)) and 0 < watchdog < float("inf"):
+            budget = max(budget, float(watchdog))
+        return budget
 
     if operation in {
         "shoot_speed_list",

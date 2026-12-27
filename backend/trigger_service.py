@@ -1282,8 +1282,9 @@ class TriggerService:
                             mode == "real" and getattr(self.camera_runtime, "is_sony_wifi_rig", lambda _: False)(rig_id)
                         )
                         ipc_session = self.camera_runtime.open_ipc_session(
-                            (rig_id,), **({"sony_dry_run": True} if sony_dry_run else
-                                          {"sony_production": True} if sony_production else {})
+                            (rig_id,), **({"sony_dry_run": True, "sony_background": True} if sony_dry_run else
+                                          {"sony_production": True, "sony_background": True,
+                                           "sony_recovery": _recovery} if sony_production else {})
                         )
                     except Exception as exc:
                         self._starting_by_rig[rig_id] = False
@@ -2226,7 +2227,8 @@ class TriggerService:
                     self.camera_runtime.reconcile(config)
                     sony_production = getattr(self.camera_runtime, "is_sony_wifi_rig", lambda _: False)(rig_id)
                     ipc_session = self.camera_runtime.open_ipc_session(
-                        (rig_id,), **({"sony_production": True} if sony_production else {}))
+                        (rig_id,), **({"sony_production": True, "sony_background": True,
+                                       "sony_recovery": _recovery} if sony_production else {}))
             elif not _recovery:
                 self._freeze_run_inputs(rig_id, snapshot_id, None)
 

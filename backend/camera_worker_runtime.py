@@ -696,7 +696,8 @@ class CameraWorkerRuntime:
         with self._lock:
             return tuple(sorted(self._registry))
 
-    def open_ipc_session(self, rig_ids=None, *, sony_dry_run=False, sony_production=False) -> CameraIpcSession:
+    def open_ipc_session(self, rig_ids=None, *, sony_dry_run=False, sony_production=False,
+                         sony_background=False, sony_recovery=False) -> CameraIpcSession:
         """Start IPC for an explicit subset of configured camera workers.
 
         Without ``rig_ids`` the historical behaviour is preserved and every
@@ -738,6 +739,8 @@ class CameraWorkerRuntime:
             # Only internal Trigger admission can arm a Sony lease, and only
             # for an explicit RIG scope. Generic portal IPC remains closed.
             sony_ids = tuple(r for r in allowed if is_sony_sdk(self._camera_entries.get(r)))
+            if sony_recovery and (not sony_production or not sony_background or not sony_ids):
+                raise ValueError("Deferred Sony recovery requires production admission")
             if sony_dry_run and sony_production:
                 raise ValueError("Conflicting Sony lease modes")
             if sony_ids and ((sony_dry_run is not True and sony_production is not True) or rig_ids is None):
@@ -790,7 +793,10 @@ class CameraWorkerRuntime:
                     worker = self._registry[rig_id]
                     armed.append(worker)
                     begin = worker.begin_sony_production if sony_production else worker.begin_sony_dry_run
-                    if begin("manual", str(self._sony_profile_directory)) is not True:
+                    options = ({"background": True} if sony_background else {})
+                    if sony_recovery:
+                        options["deferred"] = True
+                    if begin("manual", str(self._sony_profile_directory), **options) is not True:
                         raise RuntimeError("SONY_LEASE_ADMISSION_FAILED")
                 if rig_ids is None:
                     server.activate_session(session_id)

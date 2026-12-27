@@ -599,11 +599,25 @@ targets retain their original grid. Continuous phases reserve a new future
 target. No recovery authorizes capture past a phase boundary. No production
 admission is changed.
 
-The follow-up recovery optimization polls local phase readiness at most once
-per two seconds during spare time inside the active phase, including its
-idle tail. Polling is not started within five seconds of the next SET or
-phase boundary. A failed poll never takes a PHOTO or changes the slot grid.
-If a maintenance RPC overruns a slot, the original grid remains authoritative.
+Operational Trigger no longer polls settings in spare time. The persistent
+per-RIG process owner retains the scoped Sony lease and verified initialization
+intent, and performs pending initialization or recovery on its watchdog
+thread. A healthy initialized generation issues no maintenance SET/readback
+from that thread. Trigger calls fail fast while recovery owns the camera; the
+original periodic grid and absolute release deadlines remain authoritative.
+Same-boot journal recovery may defer Sony admission until the registered device
+is READY; no capture is possible until the child independently validates the
+qualification and initializes. STOP revokes the parent lease and cancels any
+non-capture recovery RPC. A new process generation cannot reuse a prepared token.
+
+The native bridge persists a same-boot monotonic quarantine budget for production
+PHOTO admission (before release). A new owner may reconcile only after that
+budget expires and a fresh stable idle readback succeeds. The previous capture
+remains uncertain and is never counted or replayed. Legacy, invalid and cross-boot
+markers remain manual-only. Native FIRE, child/parent watchdogs and the IPC
+response wait use a separate conservative response budget; this does not change
+the characterized capture estimates or the absolute physical release deadline.
+
 The first initialization still uses initialize_eclipse; a verified resume
 uses resume_eclipse to refresh the session identity and compare the actual
 camera settings. Only differing required settings are written. The current

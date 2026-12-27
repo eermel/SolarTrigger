@@ -566,6 +566,32 @@ def test_phase_adapter_through_ipc_and_native_mock(registry, tmp_path, monkeypat
                     assert result.frames == result.planned == 3
             finally:
                 runtime.close_ipc_session(lease.session_id)
+            # Journal recovery admits a scoped deferred lease, with no PHOTO
+            # until the owner has revalidated and initialized the camera.
+            lease = runtime.open_ipc_session((1,), sony_production=True,
+                                             sony_background=True, sony_recovery=True)
+            try:
+                client = CameraIpcClient(lease.socket_path, lease.session_id, clock=clock)
+                with closing(FanoutCameraAdapter(client)) as adapter:
+                    def initialize_when_ready():
+                        try:
+                            adapter.initialize(aperture="f/8", iso="100")
+                            return True
+                        except RuntimeError:
+                            return False
+                    until(initialize_when_ready, timeout=30)
+                    prepared = adapter.prepare_capture(emergency)
+                    assert prepared.watchdog_timeout_s > prepared.estimated_total_s
+                    assert adapter.trigger_prepared(prepared).frames == 3
+                    stale = adapter.prepare_capture(emergency)
+                    old_process = worker._process
+                    old_process.kill(); old_process.join(2)
+                    until(lambda: worker._process is not old_process and initialize_when_ready(), timeout=30)
+                    with pytest.raises(RuntimeError):
+                        adapter.trigger_prepared(stale)
+                    assert adapter.trigger_prepared(adapter.prepare_capture(emergency)).frames == 3
+            finally:
+                runtime.close_ipc_session(lease.session_id)
             runtime.shutdown()
             runtime.reconcile(cfg)
             worker = runtime.get_for_rig(1)

@@ -251,6 +251,7 @@ class CameraIpcClient:
         *,
         deadline: datetime | None = None,
         timeout_s: float = CAPTURE_TIMEOUT_S,
+        await_atomic: bool = False,
     ) -> Any:
         monotonic_deadline = self._deadline_monotonic(
             deadline,
@@ -265,6 +266,13 @@ class CameraIpcClient:
             ),
             "deadline_monotonic": monotonic_deadline,
         }
+        if await_atomic and monotonic_deadline is not None:
+            # Admission is still enforced by the server / native SDK. Only
+            # the response wait can extend past a phase boundary, so an
+            # admitted PHOTO is never made ambiguous by a client timeout.
+            if monotonic_deadline <= time.monotonic():
+                self._raise("TIMEOUT", "trigger_prepared", "deadline has passed", rig_id)
+            return self._call("trigger_prepared", params, timeout_s=timeout_s)
         if monotonic_deadline is None:
             return self._call(
                 "trigger_prepared",

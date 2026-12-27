@@ -18,6 +18,7 @@ from services.camera_service import PreparedCapture
 class _PreparedRig:
     rig_id: int
     token_id: str
+    watchdog_timeout_s: float | None = None
 
 
 class FanoutCameraAdapter:
@@ -101,7 +102,10 @@ class FanoutCameraAdapter:
                     "prepare_capture", rig_id, ValueError("missing prepared token_id")
                 )
                 continue
-            prepared_rigs.append(_PreparedRig(rig_id, token_id))
+            watchdog = result.get("watchdog_timeout_s")
+            if not isinstance(watchdog, (float, int)) or not 0 < watchdog < float("inf"):
+                watchdog = None
+            prepared_rigs.append(_PreparedRig(rig_id, token_id, watchdog))
             successful.append(result)
             plugin_name = result.get("plugin_name")
             exposures_s = result.get("exposures_s")
@@ -173,6 +177,8 @@ class FanoutCameraAdapter:
             planned_count=max(planned_counts, default=None),
             plugin_name="fanout",
             materialized=materialized,
+            watchdog_timeout_s=max((item.watchdog_timeout_s for item in prepared_rigs
+                                    if item.watchdog_timeout_s is not None), default=None),
         )
 
     def _prepare_intent_for_rig(self, rig_id: int, intent: Any) -> Any:
@@ -203,6 +209,8 @@ class FanoutCameraAdapter:
                 item.rig_id,
                 item.token_id,
                 deadline=deadline,
+                **({"timeout_s": item.watchdog_timeout_s + 8.0, "await_atomic": True}
+                   if item.watchdog_timeout_s is not None else {}),
             )
             for item in prepared_rigs
         }

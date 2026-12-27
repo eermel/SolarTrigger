@@ -5,6 +5,8 @@
 #include <ctime>
 #include <fcntl.h>
 #include <future>
+#include <fstream>
+#include <limits>
 #include <iomanip>
 #include <set>
 #include <sstream>
@@ -26,12 +28,20 @@ bool same_session(const State& expected, const State& actual){
         expected.generation==actual.generation && expected.faults==actual.faults &&
         expected.captures==actual.captures;
 }
+U64 monotonic_ns(){
+    timespec t{};
+    if(clock_gettime(CLOCK_MONOTONIC,&t)!=0)throw std::runtime_error("monotonic clock unavailable");
+    return static_cast<U64>(t.tv_sec)*1000000000ULL+static_cast<U64>(t.tv_nsec);
+}
+std::string boot_id(){
+    std::ifstream input("/proc/sys/kernel/random/boot_id");
+    std::string id;
+    if(!(input>>id)||id.size()!=36||id.find_first_not_of("0123456789abcdef-")!=std::string::npos)return {};
+    return id;
+}
 void check_start_deadline(U64 deadline_ns){
     // Linux CLOCK_MONOTONIC is the clock used by Python time.monotonic_ns().
-    timespec t{};
-    if(clock_gettime(CLOCK_MONOTONIC,&t)!=0 ||
-       static_cast<U64>(t.tv_sec)*1000000000ULL+static_cast<U64>(t.tv_nsec)>=deadline_ns)
-        throw std::runtime_error("start deadline expired");
+    if(monotonic_ns()>=deadline_ns)throw std::runtime_error("start deadline expired");
 }
 void check_timeout(unsigned timeout){if(timeout<1||timeout>300)throw std::runtime_error("timeout range: 1..300 seconds");}
 void check_cycles(unsigned count,unsigned max){if(!count||count>max)throw std::runtime_error("cycle count out of range");}
@@ -50,6 +60,7 @@ void sync_parent(){
 }
 Session::Session(std::shared_ptr<Camera> c,Log& log):camera_(std::move(c)),log_(log),pending_(marker_path(camera_->device().id)){
     auto s=camera_->state();generation_=s.generation;faults_=s.faults;blocked_=!s.connected||s.network_degraded||pending();
+    if(pending())restore_pending_budget();
 }
 Session::~Session(){try{disconnect();}catch(...){}}
 Device Session::device()const{return camera_->device();}
@@ -61,10 +72,32 @@ bool Session::pending()const{
     if(errno==ENOENT)return false;
     throw std::runtime_error("cannot inspect pending capture marker");
 }
-void Session::mark_pending(){
+void Session::restore_pending_budget(){
+    // Old, malformed, cross-boot or unbounded markers stay manual-only.
+    // Never use wall time (GPS/NTP may have stepped it since admission).
+    int fd=open(pending_.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if(fd<0)return;
+    char buf[256]{};struct stat st{};
+    auto n=(fstat(fd,&st)==0&&S_ISREG(st.st_mode))?::read(fd,buf,sizeof(buf)-1):-1;
+    close(fd);
+    if(n<=0||n==static_cast<ssize_t>(sizeof(buf)-1)||buf[n-1]!='\n')return;
+    std::istringstream input(std::string(buf,static_cast<std::size_t>(n)));
+    std::string version,id,number,extra;
+    if(!(input>>version>>id>>number)||input>>extra||version!="production-v2"||
+       id.empty()||id!=boot_id()||number.empty()||number.find_first_not_of("0123456789")!=std::string::npos)return;
+    try{
+        auto quarantine=static_cast<U64>(std::stoull(number));auto now=monotonic_ns();
+        if(!quarantine||(quarantine>now&&quarantine-now>3615ULL*1000000000ULL))return;
+        auto remaining=quarantine>now?quarantine-now:0;
+        // Round up to milliseconds so quarantine never expires early.
+        uncertain_until_=Clock::now()+std::chrono::milliseconds((remaining+999999)/1000000);
+    }catch(const std::exception&){/* fail closed */}
+}
+void Session::mark_pending(std::optional<U64> quarantine_ns){
     int fd=open(pending_.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if(fd<0)throw std::runtime_error("cannot create pending capture marker (previous capture or another process may be active)");
-    auto data=utc_now()+" pending capture\n";
+    auto id=boot_id();
+    auto data=quarantine_ns&&!id.empty()?"production-v2 "+id+" "+std::to_string(*quarantine_ns)+"\n":utc_now()+" pending capture\n";
     auto n=write(fd,data.data(),data.size());bool ok=n==static_cast<ssize_t>(data.size())&&fsync(fd)==0;
     ok=close(fd)==0&&ok;if(!ok)throw std::runtime_error("cannot persist pending capture marker");
     sync_parent();
@@ -349,6 +382,9 @@ bool Session::matches_diagnostic(const PreparedDiagnostic& plan)const{
 }
 Result Session::fire_diagnostic(const PreparedDiagnostic& plan,unsigned timeout,U64 deadline_ns){
     check_timeout(timeout);check_start_deadline(deadline_ns);
+    // SET has finished. A production FIRE request has no reason to admit a
+    // release more than five seconds later, even in a long partial phase.
+    if(plan.production)deadline_ns=std::min(deadline_ns,monotonic_ns()+static_cast<U64>(5000000000ULL));
     if(!matches_diagnostic(plan))throw std::runtime_error("stale preparation");
     const auto budget=capture_budget(plan.shutter,plan.count,timeout);
     bool marked=false;
@@ -364,8 +400,19 @@ Result Session::fire_diagnostic(const PreparedDiagnostic& plan,unsigned timeout,
             verify_diagnostic_settings(plan);
             if(!matches_diagnostic(plan))throw std::runtime_error("session changed before release");
             check_start_deadline(deadline_ns);
-            mark_pending();marked=true;
-            uncertain_until_=Clock::now()+budget+5s;
+            // Persist the latest possible release plus the full native
+            // capture budget and quarantine margin *before* admitting PHOTO.
+            // Same-boot process recovery may reconcile future slots only;
+            // a legacy diagnostic or cross-boot marker remains manual-only.
+            if(plan.production){
+                auto quarantine=deadline_ns+static_cast<U64>(budget.count())*1000000ULL+5000000000ULL;
+                mark_pending(quarantine);marked=true;
+                auto now=monotonic_ns();
+                uncertain_until_=Clock::now()+std::chrono::milliseconds((quarantine>now?quarantine-now+999999:0)/1000000);
+            }else{
+                mark_pending();marked=true;
+                uncertain_until_=Clock::now()+budget+5s;
+            }
             if(!same_session(plan.state,camera_->state()))throw std::runtime_error("session changed before release");
             check_start_deadline(deadline_ns);
         };
@@ -417,7 +464,8 @@ void Session::recover(bool acknowledged){
 }
 void Session::recover_auto(){recover_impl(true);}
 void Session::recover_impl(bool automatic){
-    // Never auto-clear a marker inherited from a crashed process: its timing is unknown.
+    // An inherited marker without a validated same-boot production budget
+    // has unknown timing and cannot be automatically reconciled.
     if(automatic&&pending()&&!uncertain_until_)throw std::runtime_error("inherited uncertain capture: manual reconciliation required");
     if(automatic&&uncertain_until_&&Clock::now()<*uncertain_until_)throw std::runtime_error("capture quarantine active; retry recovery after budget expires");
     blocked_=true;auto st=camera_->state();if(!st.connected||st.network_degraded)throw std::runtime_error("camera not connected; wait for SDK reconnection or disconnect/reconnect explicitly");
