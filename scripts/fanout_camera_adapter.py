@@ -329,7 +329,7 @@ class FanoutCameraAdapter:
                 isinstance(exc, CameraIpcError) and exc.initialization_pending
                 for _, exc in failures
             ):
-                raise CameraSettingsPending("Camera initialization pending (BUSY)") from None
+                raise CameraSettingsPending("Camera initialization pending (code=BUSY)") from None
             # Never convert a complete camera outage into an apparently valid
             # empty fan-out result (for example CaptureResult 0/0).  Do not
             # embed the raw exception text or preserve it as __cause__: IPC

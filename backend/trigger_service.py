@@ -2574,11 +2574,14 @@ class TriggerService:
         signal_error = None
         signal_at = None
 
-        def signal_child(target):
+        def signal_child(proc):
             nonlocal signal_sent, signal_error, signal_at
-            self._fence_proc_captures_locked(rig_id, target)
+            self._fence_proc_captures_locked(rig_id, proc)
             try:
-                (target.kill if force else target.terminate)()
+                if force:
+                    proc.kill()
+                else:
+                    proc.terminate()
                 signal_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
                 signal_sent = True
             except Exception as exc:
