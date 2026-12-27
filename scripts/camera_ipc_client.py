@@ -106,6 +106,7 @@ class CameraIpcClient:
         image_format: str = "RAW",
         white_balance: str = "Daylight",
         timeout_s: float = CONTROL_TIMEOUT_S,
+        allow_initialization_pending: bool = False,
     ) -> Any:
         return self._call(
             "camera.initialize",
@@ -117,6 +118,7 @@ class CameraIpcClient:
                 "white_balance": white_balance,
             },
             timeout_s=timeout_s,
+            **({"allow_initialization_pending": True} if allow_initialization_pending else {}),
         )
 
     def initialize_camera(self, rig_id: int, **kwargs: Any) -> Any:
@@ -331,6 +333,7 @@ class CameraIpcClient:
         *,
         timeout_s: float,
         deadline_monotonic: float | None = None,
+        allow_initialization_pending: bool = False,
     ) -> Any:
         rig_id = params.get("rig_id")
         if not isinstance(rig_id, int) or isinstance(rig_id, bool):
@@ -404,6 +407,11 @@ class CameraIpcClient:
             message,
             rig_id=rig_id,
             sensitive_values=sensitive_values,
+            initialization_pending=(
+                allow_initialization_pending
+                and operation == "camera.initialize"
+                and code == "BUSY"
+            ),
         )
 
     def _read_response(
@@ -545,6 +553,7 @@ class CameraIpcClient:
         cause: BaseException | None = None,
         rig_id: int | None = None,
         sensitive_values: tuple[str, ...] = (),
+        initialization_pending: bool = False,
     ) -> None:
         secrets = (self.session_id, *sensitive_values)
         safe_code = _sanitized_log_value(code, secrets)
@@ -556,10 +565,16 @@ class CameraIpcClient:
         error = CameraIpcError(code, operation, message)
         try:
             with self._log_lock:
-                self._log(
-                    f"CAMERA_IPC_ERROR code={safe_code} operation={safe_operation} "
-                    f"rig_id={safe_rig_id} message={safe_message}"
-                )
+                if initialization_pending:
+                    self._log(
+                        "INFO Camera initialization in progress; "
+                        f"rig_id={safe_rig_id}; awaiting confirmation"
+                    )
+                else:
+                    self._log(
+                        f"CAMERA_IPC_ERROR code={safe_code} operation={safe_operation} "
+                        f"rig_id={safe_rig_id} message={safe_message}"
+                    )
                 error.logged = True
         except Exception:
             pass

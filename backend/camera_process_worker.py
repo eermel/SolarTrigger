@@ -514,7 +514,10 @@ class ProcessCameraWorker:
                 "init_settings", **self._sony_run_settings, _timeout_s=130.0,
                 _expected_generation=self._generation, _cancel_event=cancel)
             self._sony_initialized_generation = self._generation
-            self._emit_log(f"SONY_RUN_RECOVERED RIG {self.rig_id}; future slots only")
+            self._emit_log(
+                f"SONY_RUN_RECOVERED RIG {self.rig_id}; "
+                "Camera initialized — ready for capture; future slots only"
+            )
         self._sony_recovery_error = None
 
     def _forget_sony_run_locked(self):

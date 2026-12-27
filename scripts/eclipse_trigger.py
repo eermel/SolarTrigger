@@ -801,6 +801,8 @@ def main() -> int:
                 )
                 camera.initialize(aperture=aperture, iso=iso)
                 camera_initialized = True
+                if sony_scheduled:
+                    log("INFO Camera initialized — ready for capture")
             heartbeat.pulse("phase.ready")
 
         def reconcile_phase(window: PhaseWindow) -> None:
@@ -816,6 +818,8 @@ def main() -> int:
                 )
                 camera.initialize(aperture=aperture, iso=iso)
                 camera_initialized = True
+                if sony_scheduled:
+                    log("INFO Camera initialized — ready for capture")
                 heartbeat.pulse("phase.ready")
                 return
             try:
@@ -1023,10 +1027,14 @@ def main() -> int:
                     initial = phase_config(schedule.windows[0])
                     try:
                         camera.initialize(aperture=initial.get("aperture", "f/8"),
-                                          iso=str(initial.get("iso", "100")))
+                                          iso=str(initial.get("iso", "100")),
+                                          allow_initialization_pending=True)
                         camera_initialized = True
+                        log("INFO Camera initialized — ready for capture")
                     except Exception:
-                        log("INFO Camera initialization pending; future slots only")
+                        # IPC logs the precise pending state or real fault.
+                        # Neither case authorizes any capture.
+                        log("INFO Camera initialization not yet confirmed; future slots only")
                 PhaseRuntime(
                     schedule,
                     now=clock.now,

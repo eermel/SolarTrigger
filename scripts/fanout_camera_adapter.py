@@ -61,6 +61,7 @@ class FanoutCameraAdapter:
         iso: str | None = None,
         image_format: str = "RAW",
         white_balance: str = "Daylight",
+        allow_initialization_pending: bool = False,
     ) -> None:
         rig_ids = self._active_rig_ids()
         futures = self._submit_all(
@@ -70,6 +71,7 @@ class FanoutCameraAdapter:
             iso=iso,
             image_format=image_format,
             white_balance=white_balance,
+            **({"allow_initialization_pending": True} if allow_initialization_pending else {}),
             **({"timeout_s": self._initialize_timeout_s} if self._initialize_timeout_s is not None else {}),
         )
         self._collect("initialize", futures)
