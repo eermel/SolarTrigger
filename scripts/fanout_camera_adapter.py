@@ -21,6 +21,14 @@ class _PreparedRig:
     watchdog_timeout_s: float | None = None
 
 
+def _valid_watchdog_timeout(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not 0 < value < float("inf"):
+        return None
+    return float(value)
+
+
 class FanoutCameraAdapter:
     """Present the camera-service interface for all currently active IPC rigs."""
 
@@ -102,9 +110,7 @@ class FanoutCameraAdapter:
                     "prepare_capture", rig_id, ValueError("missing prepared token_id")
                 )
                 continue
-            watchdog = result.get("watchdog_timeout_s")
-            if not isinstance(watchdog, (float, int)) or not 0 < watchdog < float("inf"):
-                watchdog = None
+            watchdog = _valid_watchdog_timeout(result.get("watchdog_timeout_s"))
             prepared_rigs.append(_PreparedRig(rig_id, token_id, watchdog))
             successful.append(result)
             plugin_name = result.get("plugin_name")
@@ -203,17 +209,19 @@ class FanoutCameraAdapter:
         self, prepared: PreparedCapture, deadline: datetime | None = None
     ) -> CaptureResult:
         prepared_rigs = tuple(prepared.token)
-        futures = {
-            item.rig_id: self._executor.submit(
+        futures = {}
+        for item in prepared_rigs:
+            # Older prepared tokens expose only rig_id and token_id. Missing
+            # watchdog metadata must keep the original IPC call contract.
+            watchdog = _valid_watchdog_timeout(getattr(item, "watchdog_timeout_s", None))
+            options = {"timeout_s": watchdog + 8.0, "await_atomic": True} if watchdog is not None else {}
+            futures[item.rig_id] = self._executor.submit(
                 self._ipc.trigger_prepared,
                 item.rig_id,
                 item.token_id,
                 deadline=deadline,
-                **({"timeout_s": item.watchdog_timeout_s + 8.0, "await_atomic": True}
-                   if item.watchdog_timeout_s is not None else {}),
+                **options,
             )
-            for item in prepared_rigs
-        }
         try:
             results = self._collect("trigger_prepared", futures)
         finally:

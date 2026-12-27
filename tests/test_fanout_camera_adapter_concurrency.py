@@ -191,3 +191,49 @@ def test_fanout_submits_every_rig_before_waiting_for_slow_sony(
         client.allow_sony_completion.set()
         caller.join(timeout=5.0)
         adapter.close()
+
+
+def test_prepare_and_trigger_keep_watchdog_options_scoped_to_each_rig() -> None:
+    """An atomic response wait must not change another rig's IPC contract."""
+
+    class MixedRigClient:
+        def __init__(self) -> None:
+            self.calls = {}
+
+        def list_active_camera_rigs(self):
+            return {"rig_ids": (1, 2, 3)}
+
+        def prepare_capture(self, rig_id, _intent):
+            result = {
+                "token_id": f"prepared-{rig_id}",
+                "estimated_total_s": 1.0,
+                "planned_count": 1,
+            }
+            if rig_id == 1:
+                result["watchdog_timeout_s"] = 45.0
+            elif rig_id == 3:
+                result["watchdog_timeout_s"] = True  # invalid timeout metadata
+            return result
+
+        def trigger_prepared(self, rig_id, token_id, *, deadline=None, **options):
+            self.calls[rig_id] = (token_id, deadline, options)
+            return {"frames": 1, "planned": 1}
+
+    from datetime import datetime, timezone
+
+    client = MixedRigClient()
+    adapter = FanoutCameraAdapter(client, log_fn=lambda _message: None)
+    deadline = datetime.now(timezone.utc)
+    try:
+        prepared = adapter.prepare_capture(object())
+        assert prepared.watchdog_timeout_s == 45.0
+        result = adapter.trigger_prepared(prepared, deadline=deadline)
+    finally:
+        adapter.close()
+
+    assert result.frames == 1
+    assert client.calls == {
+        1: ("prepared-1", deadline, {"timeout_s": 53.0, "await_atomic": True}),
+        2: ("prepared-2", deadline, {}),
+        3: ("prepared-3", deadline, {}),
+    }

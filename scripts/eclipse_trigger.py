@@ -1115,7 +1115,7 @@ def main() -> int:
         else:
             try:
                 heartbeat.pulse("runtime.begin")
-                # Queue the initial Sony configuration while waiting for TSTART.
+                # Queue the initial camera configuration while waiting for TSTART.
                 # The persistent owner performs it off the scheduling thread;
                 # an unavailable camera must not delay the phase clock.
                 if sony_scheduled and clock.now() < schedule.tstart:
@@ -1125,7 +1125,7 @@ def main() -> int:
                                           iso=str(initial.get("iso", "100")))
                         camera_initialized = True
                     except Exception:
-                        log("INFO Sony initialization pending; future slots only")
+                        log("INFO Camera initialization pending; future slots only")
                 PhaseRuntime(
                     schedule,
                     now=clock.now,
