@@ -1,3 +1,4 @@
+import ast
 from pathlib import Path
 
 from tests.frontend_source import frontend_source
@@ -22,8 +23,31 @@ def test_modes_share_individual_start_button():
     assert "startOperatorRig(rigId)" in UI
     assert "/api/trigger/dryrun" not in UI
     assert "/api/trigger/dryrun" not in APP
-    operator = (ROOT / "backend/trigger_operator.py").read_text()
-    assert "self.trigger.start(rig_id=rig_id, selected=selected)" in operator
+    operator = ast.parse((ROOT / "backend/trigger_operator.py").read_text(encoding="utf-8"))
+    # All normal operating modes share exactly one engine handoff. Inspect the
+    # call structure rather than requiring an obsolete textual signature.
+    starts = [
+        node for node in ast.walk(operator)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "start"
+        and isinstance(node.func.value, ast.Attribute)
+        and node.func.value.attr == "trigger"
+        and isinstance(node.func.value.value, ast.Name)
+        and node.func.value.value.id == "self"
+    ]
+    assert len(starts) == 1
+    assert starts[0].args == []
+    keywords = {kw.arg: kw.value for kw in starts[0].keywords}
+    assert set(keywords) == {"rig_id", "selected", "_admission_cancelled"}
+    assert all(
+        isinstance(keywords[key], ast.Name) and keywords[key].id == name
+        for key, name in (
+            ("rig_id", "rig_id"),
+            ("selected", "selected"),
+            ("_admission_cancelled", "cancelled"),
+        )
+    )
 
 
 def test_timeline_uses_pi_authoritative_utc_clock():

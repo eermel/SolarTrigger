@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -5,6 +6,23 @@ import pytest
 
 from backend import device_inventory
 from backend import devices
+from backend import indi_device_manager
+
+
+@pytest.fixture(autouse=True)
+def _isolate_indi_serial_state(monkeypatch, tmp_path):
+    # Inventory tests must not depend on learned bindings from real runs,
+    # other test modules, or the host's /dev/gps0 mapping.
+    monkeypatch.setattr(
+        indi_device_manager,
+        "INDI_MOUNT_BINDINGS_FILE",
+        tmp_path / "indi_mount_bindings.json",
+    )
+    monkeypatch.setattr(
+        indi_device_manager.IndiDeviceManager,
+        "_reserved_serial_transports",
+        staticmethod(lambda: set()),
+    )
 
 
 def _mock_discovery(monkeypatch):
@@ -107,12 +125,33 @@ def test_reserved_mount_is_kept_without_reprobing_owned_serial_path(
     assert inventory["mount"][0]["bindable"] is True
 
 
+@pytest.mark.parametrize(
+    "configured_path,learned_path",
+    [
+        ("/dev/serial/by-id/usb-EQMOD", None),
+        ("/dev/serial/by-id/usb-EQMOD", "/dev/serial/by-id/usb-controller"),
+        (None, "/dev/serial/by-id/usb-controller"),
+    ],
+)
 def test_reserved_eqmod_path_is_excluded_from_direct_onstep_probe(
-    monkeypatch,
+    monkeypatch, tmp_path, configured_path, learned_path,
 ):
     from plugins import mount as mount_registry
 
-    eqmod_path = "/dev/serial/by-id/usb-EQMOD"
+    gps_path = "/dev/serial/by-id/usb-GPS"
+    monkeypatch.setattr(
+        indi_device_manager.IndiDeviceManager,
+        "_reserved_serial_transports",
+        staticmethod(lambda: {gps_path}),
+    )
+    # A configured INDI name alone still reserves its learned transport.
+    # An unassigned INDI driver's historical mapping does not reserve a port.
+    learned = {"Unassigned Mount": "/dev/serial/by-id/usb-unassigned"}
+    if learned_path:
+        learned["EQMod Mount"] = learned_path
+    (tmp_path / "indi_mount_bindings.json").write_text(
+        json.dumps({"bindings": learned}), encoding="utf-8",
+    )
     calls = []
 
     def inventory_mounts(**kwargs):
@@ -130,7 +169,7 @@ def test_reserved_eqmod_path_is_excluded_from_direct_onstep_probe(
         "backend": "indi",
         "device_name": "EQMod Mount",
         "device_id": "indi:127.0.0.1:7624:EQMod Mount",
-        "fallback_physical_path": eqmod_path,
+        "fallback_physical_path": configured_path,
     }
 
     assert device_inventory._discover_mounts(
@@ -138,7 +177,8 @@ def test_reserved_eqmod_path_is_excluded_from_direct_onstep_probe(
         indi_catalog=[],
     ) == []
     assert calls[0]["candidates"] == ["onstep"]
-    assert set(calls[0]["exclude_physical_paths"]) == {eqmod_path}
+    expected = {path for path in (configured_path, learned_path, gps_path) if path}
+    assert set(calls[0]["exclude_physical_paths"]) == expected
 
 
 def test_reserved_eqmod_indi_binding_presence_comes_from_current_catalog():
