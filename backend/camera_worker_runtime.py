@@ -945,6 +945,22 @@ class CameraWorkerRuntime:
                 if self._ipc_stop_reserved is server:
                     self._ipc_stop_reserved = None
 
+    def ipc_session_idle_since(self, session_id: str) -> float | None:
+        """Nonblocking observation of a single admitted scheduler's IPC lease."""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            if (session_id not in self._ipc_session_ids
+                    or session_id in self._ipc_opening_session_ids
+                    or session_id in self._ipc_closing_session_ids
+                    or self._shutdown_in_progress):
+                return None
+            server = self._ipc_server
+        finally:
+            self._lock.release()
+        observe = getattr(server, "session_idle_since", None)
+        return observe(session_id) if callable(observe) else None
+
     def close_ipc_session(self, session_id: str) -> bool:
         """Revoke an IPC lease and stop the server after its final session."""
 

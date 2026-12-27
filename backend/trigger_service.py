@@ -1724,6 +1724,18 @@ class TriggerService:
                         pass
                     heartbeat_write_fd = None
 
+            # Only the authoritative runtime can attest that this scheduler's
+            # scoped camera IPC work has finished. No device I/O is performed
+            # by the watchdog. Emergency-only and simulation keep their
+            # existing supervision policy.
+            idle_observer = getattr(
+                getattr(self, "camera_runtime", None), "ipc_session_idle_since", None
+            )
+            observe_idle = None
+            if (ipc_session is not None and not simulate and not totality_only
+                    and not dry_run and callable(idle_observer)):
+                observe_idle = lambda: idle_observer(ipc_session.session_id)
+
             heartbeat = HeartbeatSupervisor(
                 read_fd=heartbeat_read_fd,
                 proc=proc,
@@ -1731,6 +1743,7 @@ class TriggerService:
                 manual_stop_fn=lambda: self._manual_stop_requested_by_rig[rig_id],
                 log_fn=lambda message: self._log_rig(rig_id, message, "critical"),
                 thread_factory=_HeartbeatThread,
+                ipc_idle_since_fn=observe_idle,
             ).start()
             heartbeat_read_fd = None
 

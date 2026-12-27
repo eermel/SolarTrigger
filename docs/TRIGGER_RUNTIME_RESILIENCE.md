@@ -90,6 +90,16 @@ There is no replay of the failed PHOTO request. Emergency Totality has no
 absolute future schedule, so a watchdog timeout in that mode remains
 fail-closed rather than automatically allowing a new group.
 
+For scheduled real-camera runs, the watchdog also observes the exact scoped
+camera IPC lease. During phase setup, capture preparation and capture, it
+does not shorten the hardware timeout while a request remains in flight.
+Once that lease is idle, five seconds without any scheduler heartbeat are
+enough to kill only the scheduler child (plus watchdog polling latency).
+Unavailable or contended lease metadata retains the original hard budget.
+The existing lease-drain proof and single future-slot recovery policy still
+apply. Other RIGs, camera workers, graceful STOP, simulation and standalone
+Emergency Totality keep their own policies.
+
 ## Global audio (lot 3)
 
 Managed per-RIG scheduler children no longer own audio. The standalone

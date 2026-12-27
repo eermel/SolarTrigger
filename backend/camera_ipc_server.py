@@ -197,6 +197,7 @@ class CameraIpcServer:
         # must never publish state into the new one (ABA protection).
         self._session_leases: dict[str, object] = {}
         self._inflight_leases = {}
+        self._lease_idle_since: dict[object, float] = {}
         self._tokens: dict[
             str,
             tuple[str | None, int, Any]
@@ -327,7 +328,8 @@ class CameraIpcServer:
                     )
 
             self._active_sessions[candidate] = allowed
-            self._session_leases[candidate] = object()
+            lease = self._session_leases[candidate] = object()
+            self._lease_idle_since[lease] = time.monotonic()
         return candidate
 
     def revoke_session(self, session_id: str | None = None) -> bool:
@@ -347,6 +349,7 @@ class CameraIpcServer:
                 raise IpcError("INVALID_SESSION", "camera IPC session is not active")
             allowed = self._active_sessions.pop(target)
             revoked_lease = self._session_leases.pop(target, None)
+            self._lease_idle_since.pop(revoked_lease, None)
             abandoned = [
                 value
                 for value in self._tokens.values()
@@ -416,6 +419,25 @@ class CameraIpcServer:
 
         with self._state_lock:
             return cleanup_ok and revoked_lease not in self._inflight_leases
+
+    def session_idle_since(self, session_id: str) -> float | None:
+        """Observe completed IPC work for one live lease, without touching hardware.
+
+        None means busy, unknown, revoked, or unavailable; never interpret
+        metadata contention as evidence of quiescence. The timestamp is local
+        monotonic time and is reset even by requests shorter than a poll cycle.
+        """
+        if not self._state_lock.acquire(blocking=False):
+            return None
+        try:
+            if self._stopping.is_set():
+                return None
+            lease = self._session_leases.get(session_id)
+            if lease is None or lease in self._inflight_leases:
+                return None
+            return self._lease_idle_since.get(lease)
+        finally:
+            self._state_lock.release()
 
     def has_inflight_scope(self, rig_ids):
         """Detect revoked requests still executing against this physical scope."""
@@ -561,6 +583,7 @@ class CameraIpcServer:
         with self._state_lock:
             self._active_sessions.clear()
             self._session_leases.clear()
+            self._lease_idle_since.clear()
             self._tokens.clear()
             self._prepare_reservations.clear()
             self._rig_iso_targets.clear()
@@ -803,6 +826,7 @@ class CameraIpcServer:
             if lease is not None:
                 scope, count = self._inflight_leases.get(lease, (allowed, 0))
                 self._inflight_leases[lease] = (scope, count + 1)
+                self._lease_idle_since.pop(lease, None)
         try:
             return self._dispatch_validated(operation, params, session, allowed, lease)
         finally:
@@ -811,6 +835,10 @@ class CameraIpcServer:
                     scope, count = self._inflight_leases[lease]
                     if count == 1:
                         del self._inflight_leases[lease]
+                        # A revoked incarnation must never publish an idle
+                        # observation for a newly activated session.
+                        if self._session_leases.get(session) is lease:
+                            self._lease_idle_since[lease] = time.monotonic()
                     else:
                         self._inflight_leases[lease] = (scope, count - 1)
 

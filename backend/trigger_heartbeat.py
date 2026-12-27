@@ -12,6 +12,13 @@ import time
 HEARTBEAT_ENV = "SOLARTRIGGER_HEARTBEAT_FD"
 DEFAULT_HEARTBEAT_TIMEOUT_S = 180.0
 STOP_SHUTDOWN_GRACE_S = 5.0
+# A scheduler blocked in a synchronous camera IPC call is allowed the full
+# hardware budget while its lease has outstanding work. When that work has
+# finished (or never reached the server), prolonged silence is not legitimate.
+IPC_IDLE_GRACE_S = 5.0
+IPC_WAIT_STAGES = frozenset({
+    "phase.setup.begin", "capture.prepare.begin", "capture.begin",
+})
 
 # Scheduler states that should never remain silent for the generic 180 s
 # fallback. Camera operations keep a larger budget because the IPC layer
@@ -98,6 +105,7 @@ class HeartbeatSupervisor:
         manual_stop_fn=lambda: False,
         log_fn=lambda _message: None,
         thread_factory=threading.Thread,
+        ipc_idle_since_fn=None,
     ):
         self.read_fd = read_fd
         self.proc = proc
@@ -105,6 +113,7 @@ class HeartbeatSupervisor:
         self.manual_stop_fn = manual_stop_fn
         self.log_fn = log_fn
         self.thread_factory = thread_factory
+        self.ipc_idle_since_fn = ipc_idle_since_fn
         self.last_seen = time.monotonic()
         self.last_stage = None
         self.last_stage_timeout_s = None
@@ -239,7 +248,24 @@ class HeartbeatSupervisor:
                 manual_stop = bool(self.manual_stop_fn())
             except Exception:
                 manual_stop = False
+            # Probe lease metadata outside the heartbeat lock. A new pulse
+            # invalidates the probe; unknown/busy never shortens a timeout.
+            with self._lock:
+                observed_pulse = (self.last_seen, self.last_stage)
+            idle_since = None
+            if (not manual_stop and self.ipc_idle_since_fn is not None
+                    and observed_pulse[1] in IPC_WAIT_STAGES
+                    and time.monotonic() - observed_pulse[0] >= IPC_IDLE_GRACE_S):
+                try:
+                    value = self.ipc_idle_since_fn()
+                    if (type(value) in (float, int) and isfinite(value)
+                            and 0 <= value <= time.monotonic()):
+                        idle_since = float(value)
+                except Exception:
+                    pass  # fall back to the original hard watchdog budget
+
             now = time.monotonic()
+            idle_timeout = False
             with self._lock:
                 age = now - self.last_seen
                 stage = self.last_stage
@@ -260,9 +286,14 @@ class HeartbeatSupervisor:
                     if now <= self._stop_deadline:
                         continue
                     self.stop_escalated = True
-                elif age <= effective_timeout_s:
-                    continue
                 else:
+                    idle_timeout = (
+                        idle_since is not None
+                        and observed_pulse == (self.last_seen, self.last_stage)
+                        and now - max(self.last_seen, idle_since) > IPC_IDLE_GRACE_S
+                    )
+                    if age <= effective_timeout_s and not idle_timeout:
+                        continue
                     self.timed_out = True
             if manual_stop:
                 self._kill_child()
@@ -273,12 +304,22 @@ class HeartbeatSupervisor:
                 if self.proc.poll() is not None:
                     return
                 continue
-            self._terminate_child()
+            if idle_timeout:
+                # The scheduler has made no progress after its own IPC lease
+                # became idle. Kill only that child, not the camera worker.
+                # Recovery still demands authoritative lease revocation/drain.
+                self._kill_child()
+            else:
+                self._terminate_child()
             try:
+                detail = (
+                    f"IPC idle for {now - max(observed_pulse[0], idle_since):.1f}s "
+                    f"> {IPC_IDLE_GRACE_S:.1f}s; hardware budget {effective_timeout_s:.1f}s"
+                    if idle_timeout else f"{age:.1f}s > {effective_timeout_s:.1f}s"
+                )
                 self.log_fn(
                     "Trigger scheduler heartbeat timeout "
-                    f"({age:.1f}s > {effective_timeout_s:.1f}s, "
-                    f"last_stage={stage or 'none'})."
+                    f"({detail}, last_stage={stage or 'none'})."
                 )
             except Exception:
                 pass
