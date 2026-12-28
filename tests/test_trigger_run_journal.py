@@ -51,7 +51,7 @@ def test_journal_lifecycle_is_atomic_and_low_state(tmp_path):
     assert journal.claim_runtime_recovery(
         rig_id=2,
         run_id=started["run_id"],
-    ) is None
+    )["runtime_recovery_count"] == 2
 
     child = journal.note_child_recovery(
         rig_id=2,
@@ -61,7 +61,7 @@ def test_journal_lifecycle_is_atomic_and_low_state(tmp_path):
     assert journal.note_child_recovery(
         rig_id=2,
         run_id=started["run_id"],
-    ) is None
+    )["child_recovery_count"] == 2
 
     final = journal.finish(
         rig_id=2,

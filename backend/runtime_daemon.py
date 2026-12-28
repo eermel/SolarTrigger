@@ -407,7 +407,8 @@ class RuntimeController:
         self._recover_active_trigger_runs()
 
     def _recover_active_trigger_runs(self):
-        # Recover at most once, and only inside the same Linux boot.
+        # Recover active runs only inside the same Linux boot. Each claim is
+        # counted durably; systemd spaces runtime restarts.
         current_boot = self.run_journal.boot_id
         try:
             active_entries = self.run_journal.active_entries()
@@ -454,17 +455,8 @@ class RuntimeController:
                 run_id=run_id,
             )
             if claimed is None:
-                detail = "automatic runtime recovery attempt was already consumed"
-                self.run_journal.finish(
-                    rig_id=rig_id,
-                    run_id=run_id,
-                    status="failed",
-                    failure_code="RECOVERY_LIMIT_REACHED",
-                    detail=detail,
-                )
-                self.trigger.publish_external_failure(
-                    rig_id, "RECOVERY_LIMIT_REACHED", detail
-                )
+                # The active identity changed (e.g. STOP); never overwrite
+                # a terminal or newer run with a stale recovery failure.
                 continue
             self._runtime_log(
                 f"RIG {rig_id}: same-boot runtime recovery claimed.",

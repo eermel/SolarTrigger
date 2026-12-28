@@ -3,7 +3,7 @@ from pathlib import Path
 from contextlib import nullcontext
 import hashlib
 import re
-import json, os, shutil, signal, subprocess, sys, threading, uuid
+import json, os, shutil, signal, subprocess, sys, threading, time, uuid
 from threading import Thread as _HeartbeatThread
 from datetime import datetime, timezone
 from backend.timeline import build_timeline, sequence_seconds
@@ -343,6 +343,9 @@ class TriggerService:
         self._procs = {rig_id: None for rig_id in range(1, 5)}
         self._proc_sessions = {}
         self._override_procs = {}
+        self._control_ready_procs = {}
+        self._override_requests = set()
+        self._admitted_sessions = {}
         self._finalizing_by_rig = {}
         self.audio_supervisor = audio_supervisor
         self._starting_by_rig = {
@@ -686,31 +689,34 @@ class TriggerService:
         recovery_window_open=None,
         lease_verified=False,
     ):
-        if recovery_attempt >= 1:
-            return False
         stage = str(last_stage or "")
-        safe = (
-            stage == "startup"
-            or stage == "ipc.ready"
-            or stage == "runtime.begin"
-            or stage == "runtime.end"
-            or stage == "wait"
-            or stage == "phase.ready"
-            or stage == "capture.end"
-        )
-        if not safe:
-            # A timed operation can be abandoned only after the old scoped
-            # IPC lease is explicitly quiescent. Never repeat the ambiguous
-            # group: the recovered scheduled child uses future slots only.
-            safe = bool(heartbeat_timed_out and lease_verified and not totality_only
-                        and stage in {"capture.begin", "capture.prepare.begin", "phase.setup.begin"})
+        safe = stage in {
+            "startup", "control.ready", "ipc.ready", "runtime.begin",
+            "runtime.end", "wait", "phase.ready", "capture.end",
+        }
+        # A verified revoked lease proves that no old camera operation can
+        # run concurrently. Discard its tokens and use a NEW capture intent
+        # (or future scheduled slots), never repeat an ambiguous request.
+        if lease_verified:
+            safe = True
         if not safe:
             return False
         if totality_only:
-            return not heartbeat_timed_out
+            return not heartbeat_timed_out or lease_verified
         if recovery_window_open is None:
             recovery_window_open = self._recovery_window_open(rig_id)
         return bool(recovery_window_open)
+
+    def _wait_recovery_backoff(self, rig_id, attempt):
+        # Recovery is rate-limited, not limited to one crash per eclipse.
+        # STOP can cancel this wait promptly; no service lock is held.
+        deadline = time.monotonic() + min(5.0, 0.5 * (2 ** min(attempt, 4)))
+        while not self._manual_stop_requested_by_rig[rig_id]:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            time.sleep(min(0.1, remaining))
+        return False
 
     def recover_persisted_run(self, entry):
         # Resume one same-boot persisted run without replaying past phases.
@@ -1407,10 +1413,15 @@ class TriggerService:
                     name=f"eclipse-trigger-process-rig-{rig_id}",
                     daemon=True,
                 )
-                self._supervisor_threads[rig_id] = thread
+                with self._lock:
+                    self._supervisor_threads[rig_id] = thread
+                    self._admitted_sessions[rig_id] = ipc_session
                 thread.start()
             except Exception as start_exc:
-                self._supervisor_threads[rig_id] = None
+                with self._lock:
+                    self._supervisor_threads[rig_id] = None
+                    self._admitted_sessions.pop(rig_id, None)
+                    self._override_requests.discard(rig_id)
                 self._journal_finish(
                     rig_id, run_id, "failed",
                     failure_code="START_FAILED", detail=str(start_exc),
@@ -1589,6 +1600,7 @@ class TriggerService:
         heartbeat = None
         heartbeat_last_stage = None
         heartbeat_timed_out = False
+        emergency_entered = False
         supervisor_error = None
         recovery_selection = None
         health = None
@@ -1716,6 +1728,7 @@ class TriggerService:
                     if not hasattr(self, "_proc_sessions"):
                         self._proc_sessions = {}
                     self._proc_sessions[rig_id] = (proc, ipc_session)
+                    getattr(self, "_admitted_sessions", {}).pop(rig_id, None)
                     if self._cancel_start_requested_by_rig[rig_id]:
                         self._fence_proc_captures_locked(rig_id, proc)
             finally:
@@ -1752,6 +1765,7 @@ class TriggerService:
                 log_fn=lambda message: self._log_rig(rig_id, message, "critical"),
                 thread_factory=_HeartbeatThread,
                 ipc_idle_since_fn=observe_idle,
+                control_ready_fn=lambda: self._mark_control_ready(rig_id, proc),
             ).start()
             heartbeat_read_fd = None
 
@@ -1816,32 +1830,24 @@ class TriggerService:
                 except Exception as exc:
                     self._log_rig(None, f"Global audio admission failed: {exc}", "warning")
             reported_frames = previous_health.get("confirmed_frames", 0)
-            self.state.update_trigger_rig(
-                rig_id,
-                {
-                    "frames_reported": reported_frames,
-                    "frames_simulated": bool(simulate),
-                    "running": True,
-                    "phase": (
-                        "totality_override"
-                        if totality_only
-                        else "waiting"
-                    ),
-                    "mode": mode,
-                    "speed": speed if simulate else 1.0,
-                },
-            )
-            self.emit(
-                "trigger_phase",
-                {
-                    "rig_id": rig_id,
-                    "phase": (
-                        "totality_override"
-                        if totality_only
-                        else "waiting"
-                    ),
-                },
-            )
+            with getattr(self.state, "lock", nullcontext()):
+                emergency_requested = totality_only or rig_id in getattr(self, "_override_requests", set())
+                phase = (
+                    "stopping" if self._manual_stop_requested_by_rig[rig_id]
+                    else "totality_override" if emergency_requested else "waiting"
+                )
+                self.state.update_trigger_rig(
+                    rig_id,
+                    {
+                        "frames_reported": reported_frames,
+                        "frames_simulated": bool(simulate),
+                        "running": True,
+                        "phase": phase,
+                        "mode": "totality_override" if emergency_requested else mode,
+                        "speed": speed if simulate else 1.0,
+                    },
+                )
+            self.emit("trigger_phase", {"rig_id": rig_id, "phase": phase})
             label = (
                 f"🌑 RIG {rig_id} — Emergency Totality sequence started."
                 if totality_only
@@ -1979,6 +1985,7 @@ class TriggerService:
                     heartbeat.stop()
                     heartbeat_last_stage, heartbeat_timed_out = heartbeat.snapshot()
                     stop_escalated = getattr(heartbeat, "stop_escalated", False)
+                    emergency_entered = getattr(heartbeat, "emergency_entered", False)
                 if stdout_stream is not None:
                     try:
                         stdout_stream.close()
@@ -2026,13 +2033,23 @@ class TriggerService:
                         )
                         or (proc is None and self._starting_by_rig[rig_id])
                     )
-                    override_preempted = (proc is not None and
-                                          getattr(self, "_override_procs", {}).get(rig_id) is proc)
+                    override_requested = (
+                        rig_id in getattr(self, "_override_requests", set())
+                        or (proc is not None and
+                            getattr(self, "_override_procs", {}).get(rig_id) is proc)
+                    )
+                    # Signal delivery is not proof that the scheduler entered
+                    # emergency mode (e.g. delivery during normal shutdown).
+                    override_pending = override_requested and not emergency_entered
+                    recovery_totality = totality_only or override_requested
                     if owns_process and not process_still_alive:
                         if proc is not None and self._procs[rig_id] is proc:
                             self._procs[rig_id] = None
                             getattr(self, "_proc_sessions", {}).pop(rig_id, None)
                             getattr(self, "_override_procs", {}).pop(rig_id, None)
+                            getattr(self, "_control_ready_procs", {}).pop(rig_id, None)
+                        getattr(self, "_override_requests", set()).discard(rig_id)
+                        getattr(self, "_admitted_sessions", {}).pop(rig_id, None)
                         self._starting_by_rig[rig_id] = False
                         self._clear_active_inputs(rig_id)
                         self._analysis_suppressed_by_rig[rig_id] = False
@@ -2047,21 +2064,23 @@ class TriggerService:
                 failed = bool(
                     supervisor_error is not None
                     or heartbeat_timed_out
+                    or (override_pending and not manual_stop_requested)
                     or (code is not None and code != 0)
                     or (proc is None and not manual_stop_requested)
                 )
                 can_recover = bool(
                     owns_process
+                    and proc is not None
                     and not process_still_alive
                     and failed
                     and session_drained
+                    and (ipc_session is None or lease_verified)
                     and not manual_stop_requested
-                    and not override_preempted
                     and not simulate
                     and not dry_run
                     and self._child_recovery_safe(
                         rig_id=rig_id,
-                        totality_only=totality_only,
+                        totality_only=recovery_totality,
                         recovery_attempt=recovery_attempt,
                         last_stage=heartbeat_last_stage,
                         heartbeat_timed_out=heartbeat_timed_out,
@@ -2090,7 +2109,7 @@ class TriggerService:
                         {
                             "running": True,
                             "phase": "recovering",
-                            "mode": "totality_override" if totality_only else "real",
+                            "mode": "totality_override" if recovery_totality else "real",
                             "speed": 1.0,
                         },
                     )
@@ -2101,11 +2120,13 @@ class TriggerService:
                     self._log_rig(
                         rig_id,
                         "Unexpected trigger child exit at a safe boundary — "
-                        "starting the single permitted recovery attempt.",
+                        f"starting recovery attempt {recovery_attempt + 1}.",
                         "warning",
                     )
                     try:
-                        if totality_only:
+                        if not self._wait_recovery_backoff(rig_id, recovery_attempt):
+                            recovered = False
+                        elif recovery_totality:
                             recovered = self.start_totality_only(
                                 rig_id=rig_id,
                                 _recovery=True,
@@ -2286,78 +2307,97 @@ class TriggerService:
                             self._cancel_start_requested_by_rig[rig_id] = False
                             self._stopping_by_rig[rig_id] = False
 
+    def _mark_control_ready(self, rig_id, proc):
+        """Acknowledge the exact child, not merely a PID or RIG number."""
+        with self._lock:
+            if self._procs.get(rig_id) is not proc or proc.poll() is not None:
+                return
+            self._control_ready_procs[rig_id] = proc
+            if (rig_id in self._override_requests
+                    and not self._manual_stop_requested_by_rig[rig_id]):
+                self._deliver_override_locked(rig_id, proc, deferred=True)
+
+    def _deliver_override_locked(self, rig_id, proc, *, deferred):
+        if self._override_procs.get(rig_id) is proc:
+            return True
+        try:
+            proc.send_signal(signal.SIGUSR1)
+        except Exception as exc:
+            self._log_rig(rig_id, f"Totality override error: {exc}", "error")
+            if deferred:
+                # A previously accepted request must not be silently lost.
+                # Fence fresh normal operations and let the existing finalizer
+                # recover the persisted emergency mode after lease cleanup.
+                self._fence_proc_captures_locked(rig_id, proc)
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            return False
+        self._override_procs[rig_id] = proc
+        return True
+
     def override_totality(self, rig_id=1):
-        """Interrupt one RIG photo scheduler; preserve global audio."""
-
-        if (
-            not isinstance(rig_id, int)
-            or isinstance(rig_id, bool)
-            or not 1 <= rig_id <= 4
-        ):
+        """Accept or queue emergency control, preserving global audio."""
+        if (not isinstance(rig_id, int) or isinstance(rig_id, bool)
+                or not 1 <= rig_id <= 4 or not hasattr(signal, "SIGUSR1")):
             return False
 
-        if not hasattr(signal, "SIGUSR1"):
-            return False
-
-        signal_error = None
         with self._lock:
             proc = self._procs[rig_id]
-            if (proc is None or proc.poll() is not None
-                    or getattr(self, "_starting_by_rig", {}).get(rig_id)
-                    or getattr(self, "_stopping_by_rig", {}).get(rig_id)
-                    or getattr(self, "_manual_stop_requested_by_rig", {}).get(rig_id)):
+            live = proc is not None and proc.poll() is None
+            admitted = (rig_id in self._admitted_sessions
+                        and self._starting_by_rig[rig_id])
+            if (not (live or admitted)
+                    or self._stopping_by_rig.get(rig_id)
+                    or self._manual_stop_requested_by_rig.get(rig_id)):
                 return False
             if self.camera_runtime is not None and getattr(
                 self.camera_runtime, "is_sony_wifi_rig", lambda _: False
             )(rig_id):
-                # Only this exact scheduler's admitted production lease may
-                # switch to Emergency Totality. Experimental leases cannot.
-                owner, session = getattr(self, "_proc_sessions", {}).get(rig_id, (None, None))
-                if owner is not proc or getattr(session, "sony_production", False) is not True:
+                if live:
+                    owner, session = self._proc_sessions.get(rig_id, (None, None))
+                    if owner is not proc:
+                        return False
+                else:
+                    session = self._admitted_sessions.get(rig_id)
+                if getattr(session, "sony_production", False) is not True:
+                    return False
+
+            if rig_id in self._override_requests:
+                return True
+            # Persist BEFORE sending: an abrupt runtime crash must never
+            # recover a normal schedule after accepting emergency control.
+            journal = getattr(self, "run_journal", None)
+            run_id = getattr(self, "_run_ids_by_rig", {}).get(rig_id)
+            durable = journal is not None and run_id is not None
+            if durable:
+                try:
+                    if journal.note_totality_override(rig_id=rig_id, run_id=run_id) is None:
+                        return False
+                except Exception as exc:
+                    self._log_rig(rig_id, f"Totality override journal error: {exc}", "error")
                     return False
 
             previous_suppression = self._analysis_suppressed_by_rig[rig_id]
             self._analysis_suppressed_by_rig[rig_id] = True
+            self._override_requests.add(rig_id)
+            ready = live and self._control_ready_procs.get(rig_id) is proc
+            if ready and not self._deliver_override_locked(rig_id, proc, deferred=durable):
+                if not durable:
+                    self._override_requests.discard(rig_id)
+                    self._analysis_suppressed_by_rig[rig_id] = previous_suppression
+                    return False
 
-            try:
-                # Keep this short syscall inside the lock so STOP and another
-                # override cannot race a rollback after failed signal delivery.
-                proc.send_signal(signal.SIGUSR1)
-                if not hasattr(self, "_override_procs"):
-                    self._override_procs = {}
-                self._override_procs[rig_id] = proc
-            except Exception as exc:
-                self._analysis_suppressed_by_rig[rig_id] = previous_suppression
-                signal_error = exc
-
-        if signal_error is not None:
-            self._log_rig(rig_id,
-                f"Totality override error: {signal_error}",
-                "error",
-            )
-            return False
-
-        # STOP can race notification after the signal; the stopping/idle
-        # state remains authoritative in that case.
+        # STOP remains authoritative, including a STOP during queued startup.
         with getattr(self.state, "lock", nullcontext()):
-            publish_override = (proc.poll() is None and not
-                                getattr(self, "_manual_stop_requested_by_rig", {}).get(rig_id))
+            publish_override = (rig_id in self._override_requests and not
+                                self._manual_stop_requested_by_rig.get(rig_id))
             if publish_override:
-                self.state.update_trigger_rig(
-                    rig_id,
-                    {"phase": "totality_override"},
-                )
-        if publish_override and not getattr(self, "_manual_stop_requested_by_rig", {}).get(rig_id):
-            self.emit(
-                "trigger_phase",
-                {"rig_id": rig_id, "phase": "totality_override"},
-            )
-
-        self._log_rig(rig_id,
-            f"🌑 RIG {rig_id} — Totality override sent to the photo scheduler — audio preserved.",
-            "warning",
-        )
-
+                self.state.update_trigger_rig(rig_id, {"phase": "totality_override"})
+        if publish_override and not self._manual_stop_requested_by_rig.get(rig_id):
+            self.emit("trigger_phase", {"rig_id": rig_id, "phase": "totality_override"})
+        self._log_rig(rig_id, "Emergency Totality requested (audio preserved).", "warning")
         return True
 
     def start_totality_only(self, rig_id=1, _recovery=False, _run_id=None,
@@ -2380,12 +2420,14 @@ class TriggerService:
                 raise TriggerValidationError("START cancelled before admission.", "TRIGGER_START_CANCELLED")
             self._guard_camera_characterization()
             self._guard_system_maintenance()
-            # A Popen-created child is published immediately for ownership
-            # safety, but a RIG still in startup is not yet safe to preempt.
-            if self._starting_by_rig[rig_id]:
-                return False
             proc = self._procs[rig_id]
             running = proc is not None and proc.poll() is None
+            if self._starting_by_rig[rig_id]:
+                admitted = rig_id in getattr(self, "_admitted_sessions", {})
+                owner, _session = getattr(self, "_proc_sessions", {}).get(rig_id, (None, None))
+                if not admitted and not (running and owner is proc):
+                    return False
+                running = True
         if running:
             if not self.override_totality(rig_id=rig_id):
                 raise TriggerValidationError(
@@ -2493,6 +2535,7 @@ class TriggerService:
             )
             with self._lock:
                 self._supervisor_threads[rig_id] = thread
+                self._admitted_sessions[rig_id] = ipc_session
             thread.start()
             return "started"
         except Exception as start_exc:
@@ -2506,6 +2549,8 @@ class TriggerService:
                 self._manual_stop_requested_by_rig[rig_id] = False
                 self._cancel_start_requested_by_rig[rig_id] = False
                 self._supervisor_threads[rig_id] = None
+                self._admitted_sessions.pop(rig_id, None)
+                self._override_requests.discard(rig_id)
                 self._clear_active_inputs(rig_id)
                 self._discard_run_snapshot(snapshot_id)
 

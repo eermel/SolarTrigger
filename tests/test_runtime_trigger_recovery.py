@@ -90,7 +90,7 @@ def test_runtime_fails_closed_across_boot_boundary(tmp_path, monkeypatch):
     assert final["status"] == "failed"
 
 
-def test_runtime_recovery_is_single_attempt(tmp_path, monkeypatch):
+def test_runtime_recovery_can_repeat_in_same_boot(tmp_path, monkeypatch):
     root = _prepare_project(tmp_path)
     path = root / "var" / "state" / "trigger_state.json"
     journal = TriggerRunJournal(path)
@@ -103,9 +103,10 @@ def test_runtime_recovery_is_single_attempt(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime_daemon, "TriggerService", FakeTriggerService)
     runtime_daemon.RuntimeController(root)
 
-    assert FakeTriggerService.recovered == []
-    assert FakeTriggerService.failures[0][1] == "RECOVERY_LIMIT_REACHED"
-    assert TriggerRunJournal(path).active_entries() == ()
+    assert len(FakeTriggerService.recovered) == 1
+    assert FakeTriggerService.recovered[0]["runtime_recovery_count"] == 2
+    assert FakeTriggerService.failures == []
+    assert TriggerRunJournal(path).active_entries()[0]["runtime_recovery_count"] == 2
 
 
 def test_runtime_restores_final_failure_after_repeated_restart(tmp_path, monkeypatch):

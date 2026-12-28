@@ -262,11 +262,11 @@ class TriggerRunJournal:
         *,
         rig_id: int,
         run_id: str,
-        max_recoveries: int = 1,
+        max_recoveries: int | None = None,
     ) -> dict | None:
         def mutate(entry):
             count = int(entry.get("runtime_recovery_count", 0) or 0)
-            if count >= int(max_recoveries):
+            if max_recoveries is not None and count >= int(max_recoveries):
                 raise RuntimeError("runtime recovery already consumed")
             entry["runtime_recovery_count"] = count + 1
 
@@ -280,11 +280,11 @@ class TriggerRunJournal:
         *,
         rig_id: int,
         run_id: str,
-        max_recoveries: int = 1,
+        max_recoveries: int | None = None,
     ) -> dict | None:
         def mutate(entry):
             count = int(entry.get("child_recovery_count", 0) or 0)
-            if count >= int(max_recoveries):
+            if max_recoveries is not None and count >= int(max_recoveries):
                 raise RuntimeError("child recovery already consumed")
             entry["child_recovery_count"] = count + 1
 
@@ -292,6 +292,19 @@ class TriggerRunJournal:
             return self._mutate_active(rig_id, run_id, mutate)
         except RuntimeError:
             return None
+
+    def note_totality_override(self, *, rig_id: int, run_id: str) -> dict | None:
+        """Persist the operator's mode before delivering the override command.
+
+        Keep the original frozen inputs and identity; future recovery must
+        enter emergency capture directly, never the scheduled phase engine.
+        """
+        def mutate(entry):
+            if entry.get("mode") not in {"real", "totality_override"}:
+                raise ValueError("non-real run cannot persist an emergency override")
+            entry["mode"] = "totality_override"
+            entry["totality_only"] = True
+        return self._mutate_active(rig_id, run_id, mutate)
 
     def note_stop_intent(self, *, rig_id: int, run_id: str) -> dict | None:
         """Prevent automatic recovery if runtime crashes during graceful STOP."""

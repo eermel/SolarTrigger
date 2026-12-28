@@ -383,6 +383,7 @@ def run_emergency_totality(
     log_fn=log,
     heartbeat_fn=lambda _stage: None,
     capture_health=None,
+    setup_timeout_s: float | None = None,
 ) -> dict[str, int]:
     """Run the last-resort Totality sequence without wall-clock dependencies.
 
@@ -429,8 +430,15 @@ def run_emergency_totality(
     # still be usable.  However, a failed setup or PHOTO makes the next cycle
     # retry a *full* initialization so a respawned process/direct writer is not
     # left permanently unprimed for the rest of totality.
+    def setup_begin():
+        if setup_timeout_s is None:
+            heartbeat_fn("phase.setup.begin")
+        else:
+            heartbeat_fn("phase.setup.begin", timeout_s=setup_timeout_s)
+
+    heartbeat_fn("emergency.begin")
     camera_configured = False
-    heartbeat_fn("phase.setup.begin")
+    setup_begin()
     try:
         if camera_already_initialized:
             camera.apply_phase_settings(aperture=aperture, iso=iso)
@@ -483,16 +491,19 @@ def run_emergency_totality(
         # failure, retry initialization before every following capture until it
         # succeeds.  Even a failed retry never suppresses the PHOTO attempt.
         if retry_full_initialize:
+            setup_begin()
             try:
                 camera.initialize(aperture=aperture, iso=iso)
                 camera_configured = True
                 retry_full_initialize = False
+                heartbeat_fn("phase.ready")
                 log_fn(
                     "TRIGGER_CONFIG Emergency Totality camera reinitialized "
                     f"aperture={aperture} ISO={iso}"
                 )
             except Exception as exc:
                 camera_configured = False
+                heartbeat_fn("phase.setup.error")
                 log_fn(
                     "WARNING Emergency Totality camera reinitialization failed; "
                     f"capture will still be attempted: {type(exc).__name__}: {exc}"
@@ -580,6 +591,14 @@ def run_emergency_totality(
 def main() -> int:
     heartbeat = HeartbeatEmitter.from_environment()
     heartbeat.pulse("startup")
+    stopped = threading.Event()
+    override = threading.Event()
+
+    signal.signal(signal.SIGTERM, lambda _sig, _frame: stopped.set())
+    signal.signal(signal.SIGINT, lambda _sig, _frame: stopped.set())
+    if hasattr(signal, "SIGUSR1"):
+        signal.signal(signal.SIGUSR1, lambda _sig, _frame: override.set())
+    heartbeat.pulse("control.ready")
     capture_health = CaptureHealth(log)
     capture_health.publish()
     args = parse_args()
@@ -596,13 +615,6 @@ def main() -> int:
             clock.restore_anchor(json.loads(anchor))
         else:
             clock.configure(args.simulate, args.speed)
-    stopped = threading.Event()
-    override = threading.Event()
-
-    signal.signal(signal.SIGTERM, lambda _sig, _frame: stopped.set())
-    signal.signal(signal.SIGINT, lambda _sig, _frame: stopped.set())
-    if hasattr(signal, "SIGUSR1"):
-        signal.signal(signal.SIGUSR1, lambda _sig, _frame: override.set())
 
     photo_setup = load_json(args.camera, "Photo Setup")
     emergency_photo_setup = load_json(
@@ -1014,7 +1026,7 @@ def main() -> int:
             )
 
         emergency_stats = None
-        if args.totality_only:
+        if args.totality_only or override.is_set():
             emergency_stats = run_emergency_totality(
                 camera,
                 emergency_photo_setup,
@@ -1024,6 +1036,7 @@ def main() -> int:
                 log_fn=log,
                 heartbeat_fn=heartbeat.pulse,
                 capture_health=capture_health,
+                setup_timeout_s=150.0 if sony_scheduled else None,
             )
         else:
             try:
@@ -1077,6 +1090,7 @@ def main() -> int:
                     log_fn=log,
                     heartbeat_fn=heartbeat.pulse,
                     capture_health=capture_health,
+                    setup_timeout_s=150.0 if sony_scheduled else None,
                 )
             except Exception as exc:
                 heartbeat.pulse("runtime.error")

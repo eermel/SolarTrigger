@@ -50,6 +50,7 @@ def test_failed_override_signal_restores_unsuppressed_state(tmp_path):
     service, state, emitted, logs = _service(tmp_path)
     proc = _Proc(fail=True)
     service._procs[1] = proc
+    service._mark_control_ready(1, proc)
     service._analysis_suppressed_by_rig[1] = False
 
     assert service.override_totality(1) is False
@@ -65,6 +66,7 @@ def test_failed_override_signal_preserves_preexisting_suppression(tmp_path):
     service, _state, _emitted, _logs = _service(tmp_path)
     proc = _Proc(fail=True)
     service._procs[1] = proc
+    service._mark_control_ready(1, proc)
     service._analysis_suppressed_by_rig[1] = True
 
     assert service.override_totality(1) is False
@@ -75,6 +77,7 @@ def test_successful_override_keeps_suppression_and_publishes_override(tmp_path):
     service, state, emitted, _logs = _service(tmp_path)
     proc = _Proc(fail=False)
     service._procs[1] = proc
+    service._mark_control_ready(1, proc)
 
     assert service.override_totality(1) is True
 
@@ -101,6 +104,7 @@ def test_override_signal_delivery_is_serialized_by_service_lock(tmp_path):
 
     proc = _BlockingProc()
     service._procs[1] = proc
+    service._mark_control_ready(1, proc)
 
     result = {}
 

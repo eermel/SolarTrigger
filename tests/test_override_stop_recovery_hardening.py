@@ -40,6 +40,9 @@ def _service():
     svc._procs = dict.fromkeys(range(1, 5))
     svc._proc_sessions = {}
     svc._override_procs = {}
+    svc._control_ready_procs = {}
+    svc._override_requests = set()
+    svc._admitted_sessions = {}
     svc._starting_by_rig = dict.fromkeys(range(1, 5), False)
     svc._stopping_by_rig = dict.fromkeys(range(1, 5), False)
     svc._manual_stop_requested_by_rig = dict.fromkeys(range(1, 5), False)
@@ -58,6 +61,7 @@ class OverrideStopRecoveryTests(unittest.TestCase):
     def test_sony_override_requires_exact_production_process(self):
         svc = _service()
         proc = svc._procs[1] = _Proc()
+        svc._mark_control_ready(1, proc)
         self.assertFalse(svc.override_totality(1))
         svc._proc_sessions[1] = (proc, CameraIpcSession("socket", "experimental"))
         self.assertFalse(svc.override_totality(1))

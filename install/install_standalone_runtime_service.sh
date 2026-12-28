@@ -134,6 +134,14 @@ SyslogIdentifier=solartrigger-runtime
 WantedBy=multi-user.target
 EOF
 
+# Repeated same-boot recovery must not hit systemd's start-burst limit.
+# RestartSec in the runtime unit continues to bound restart frequency.
+mkdir -p /etc/systemd/system/solartrigger-runtime.service.d
+cat > /etc/systemd/system/solartrigger-runtime.service.d/runtime-recovery.conf <<EOF
+[Unit]
+StartLimitIntervalSec=0
+EOF
+
 # Existing installations may still have a legacy WSGI entrypoint that only
 # imports the Flask app. The autonomous runtime relay depends on the portal
 # background threads, so keep the production WSGI entrypoint canonical.

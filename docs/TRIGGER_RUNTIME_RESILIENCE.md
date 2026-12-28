@@ -44,7 +44,7 @@ replaying ambiguous captures are unchanged.
 The scheduler publishes absolute, per-child capture-accounting snapshots to
 the runtime. A PHOTO is counted only from the returned camera result; the
 legacy human-readable PHOTO log is not counted a second time. The runtime
-retains these counters across one scheduler-child recovery and distinguishes:
+retains these counters across scheduler-child recoveries and distinguishes:
 
 * waiting, successful captures, degraded captures, and camera unavailable for
   capture (two consecutive failed capture/settings attempts);
@@ -93,21 +93,29 @@ per-RIG stops concurrently. `STOP_SIGNAL_SENT` includes the UTC timestamp
 of successful signal delivery, not the later journal publication time.
 
 An active Sony Wi-Fi scheduler can receive Emergency Totality only when the
-exact child owns a production-admitted Sony lease. Experimental or unknown
-leases remain refused. The existing scheduler switches at its safe boundary
-and global audio remains unchanged. If an in-process emergency override dies,
-the child supervisor does not silently restart the abandoned scheduled run.
+exact child or its completed startup admission owns a production-admitted Sony
+lease. Experimental or unknown leases remain refused. The existing scheduler
+switches at its safe boundary and global audio remains unchanged. The runtime
+queues an emergency request received during admitted startup until the exact
+child emits `control.ready` after installing its signal handlers. STOP takes
+priority over that pending request. In real mode the journal records the
+override before command delivery, using the existing immutable snapshot and
+run identity; a scheduler or runtime restart therefore resumes emergency,
+never the abandoned scheduled run. A journal transition that cannot be
+persisted is refused rather than silently accepting an unrecoverable override.
 
-After a scheduler failure/watchdog timeout, a single recovery attempt is
-allowed within the remaining scheduled eclipse window. The previous scoped
-camera IPC lease must be revoked successfully. For an ambiguous timed
-operation, recovery additionally requires positive evidence that its lease
-has no remaining request in flight. Otherwise recovery is refused; another
-RIG is unaffected. The recovered scheduler uses the frozen input snapshot,
-future target admission, and its normal settings initialization/reconciliation.
-There is no replay of the failed PHOTO request. Emergency Totality has no
-absolute future schedule, so a watchdog timeout in that mode remains
-fail-closed rather than automatically allowing a new group.
+After a scheduler failure/watchdog timeout, recovery may repeat while the
+original scheduled window remains open or Emergency Totality remains active.
+Recovery is paced by a cancellable 0.5/1/2/4/5-second backoff (maximum five
+seconds). For real camera runs the old scheduler must have exited and its
+exact scoped IPC lease must be positively verified as drained and revoked.
+If this proof is missing, recovery is refused; another RIG is unaffected.
+An ambiguous operation is never replayed: scheduled recovery admits future
+slots only, and emergency recovery constructs new capture intents. Failure to
+spawn/admit a new scheduler, invalid frozen inputs, STOP and a different
+Linux boot remain terminal or non-recoverable conditions. The emergency
+setup and every full retry publish their own setup heartbeat and completion
+or failure, with the longer Sony SDK setup allowance where needed.
 
 For scheduled real-camera runs, the watchdog also observes the exact scoped
 camera IPC lease. During phase setup, capture preparation and capture, it
@@ -115,8 +123,7 @@ does not shorten the hardware timeout while a request remains in flight.
 Once that lease is idle, five seconds without any scheduler heartbeat are
 enough to kill only the scheduler child (plus watchdog polling latency).
 Unavailable or contended lease metadata retains the original hard budget.
-The existing lease-drain proof and single future-slot recovery policy still
-apply. Other RIGs, camera workers, graceful STOP, simulation and standalone
+The existing lease-drain proof and future-slot recovery policy still apply. Other RIGs, camera workers, graceful STOP, simulation and standalone
 Emergency Totality keep their own policies.
 
 A scheduled Sony initialization returning BUSY is pending, not successful.
@@ -158,6 +165,11 @@ thread while the main loop still progresses is not by itself a watchdog
 failure; the existing per-operation and scheduler watchdogs remain responsible
 for those faults. Release installation and rollback select the matching
 watchdog configuration so pre-watchdog releases do not restart repeatedly.
+The runtime's same-boot recovery claim is counted durably without a one-shot
+cap. Installation/upgrades set a dedicated systemd drop-in to remove the
+start-burst limit while retaining the two-second service restart delay.
+Rollback to an older release removes that drop-in. Reboot recovery is not
+enabled.
 
 ## Same-boot execution time and GPS (lot 4)
 
@@ -170,8 +182,8 @@ frozen Photo Setup and circumstances to determine the original TEND, including
 the configured margin and midnight rollover. A missing, malformed or
 different-boot anchor refuses scheduled recovery; no legacy journal is
 silently re-anchored. Normal emergency Totality remains clock-independent.
-Simulation retains its virtual clock. Existing recovery limits, lease safety
-and future-only capture admission are unchanged. Diagnostic wall-clock log
+Simulation retains its virtual clock and is not automatically recovered;
+lease safety and future-only capture admission are unchanged. Diagnostic wall-clock log
 timestamps are not redefined by the execution anchor.
 
 The legacy GPS state POST returns HTTP 405 without changing persisted state;

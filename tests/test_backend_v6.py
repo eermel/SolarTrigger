@@ -411,6 +411,7 @@ def test_totality_override_signals_only_selected_rig(tmp_path):
 
     svc._procs[1] = rig1
     svc._procs[2] = rig2
+    svc._mark_control_ready(2, rig2)
 
     assert svc.override_totality(rig_id=2) is True
 

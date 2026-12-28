@@ -25,11 +25,14 @@ IPC_WAIT_STAGES = frozenset({
 # legitimately permits long captures.
 DEFAULT_STAGE_TIMEOUTS_S = {
     "startup": 30.0,
+    "control.ready": 30.0,
+    "emergency.begin": 30.0,
     "ipc.ready": 20.0,
     "runtime.begin": 20.0,
     "wait": 20.0,
     "phase.setup.begin": 40.0,
     "phase.ready": 20.0,
+    "phase.setup.error": 20.0,
     "capture.prepare.begin": 40.0,
     "capture.begin": 125.0,
     "capture.error": 20.0,
@@ -106,6 +109,7 @@ class HeartbeatSupervisor:
         log_fn=lambda _message: None,
         thread_factory=threading.Thread,
         ipc_idle_since_fn=None,
+        control_ready_fn=None,
     ):
         self.read_fd = read_fd
         self.proc = proc
@@ -114,10 +118,12 @@ class HeartbeatSupervisor:
         self.log_fn = log_fn
         self.thread_factory = thread_factory
         self.ipc_idle_since_fn = ipc_idle_since_fn
+        self.control_ready_fn = control_ready_fn
         self.last_seen = time.monotonic()
         self.last_stage = None
         self.last_stage_timeout_s = None
         self.timed_out = False
+        self.emergency_entered = False
         self.stop_escalated = False
         self._stop_deadline = None
         self._stop_capture_budget_seen = False
@@ -196,6 +202,8 @@ class HeartbeatSupervisor:
                     with self._lock:
                         self.last_seen = time.monotonic()
                         self.last_stage = stage
+                        if stage == "emergency.begin":
+                            self.emergency_entered = True
                         if custom_timeout_s is not None:
                             # A capture-specific budget may legitimately exceed
                             # the generic watchdog timeout. It is derived from
@@ -209,6 +217,16 @@ class HeartbeatSupervisor:
                                 else min(self.timeout_s, float(stage_timeout))
                             )
                     self._pulse_event.set()
+                    if stage == "control.ready" and self.control_ready_fn is not None:
+                        # Called outside the heartbeat mutex: STOP/override
+                        # serialize on the TriggerService ownership lock.
+                        try:
+                            self.control_ready_fn()
+                        except Exception as exc:
+                            try:
+                                self.log_fn(f"Trigger control handshake failed: {exc}")
+                            except Exception:
+                                pass
         finally:
             try:
                 os.close(fd)
@@ -358,6 +376,14 @@ class HeartbeatSupervisor:
             return self.last_stage, bool(self.timed_out)
 
     def stop(self):
+        # If the child is already gone, give the reader a bounded chance to
+        # consume its final acknowledgement before setting the stop flag.
+        # This avoids mistaking a completed emergency for an undelivered
+        # override simply because stdout/process exit was observed first.
+        reader = self._reader_thread
+        if (reader is not None and reader is not threading.current_thread()
+                and self.proc.poll() is not None):
+            reader.join(timeout=0.25)
         self._stop.set()
         self._pulse_event.set()
         for thread in (self._watchdog_thread, self._reader_thread):

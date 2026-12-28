@@ -1200,6 +1200,14 @@ SyslogIdentifier=solartrigger-runtime
 WantedBy=multi-user.target
 EOL
 
+# Repeated same-boot recovery must not hit systemd's start-burst limit.
+# RestartSec in the runtime unit continues to bound restart frequency.
+mkdir -p /etc/systemd/system/solartrigger-runtime.service.d
+cat > /etc/systemd/system/solartrigger-runtime.service.d/runtime-recovery.conf <<EOF
+[Unit]
+StartLimitIntervalSec=0
+EOF
+
 # Portail web : client du runtime, jamais propriétaire du matériel caméra.
 cat > /etc/systemd/system/solareclipse.service <<EOL
 [Unit]

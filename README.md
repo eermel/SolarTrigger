@@ -17,7 +17,7 @@ Solar Trigger calculates local eclipse circumstances, prepares photographic sequ
 - Independent RIG start, stop and emergency totality override, plus a global STOP ALL command.
 - Eclipse timeline with UTC and local times, current/next phase and countdown; individual capture counters and logs, and a General log for shared events.
 - Global voice announcements independent of individual RIG execution.
-- Autonomous runtime supervision, bounded recovery and versioned offline updates with rollback.
+- Autonomous runtime supervision, rate-limited recovery and versioned offline updates with rollback.
 - Optional export and community submission of saved camera characterizations.
 
 ## Supported equipment and limitations
@@ -63,7 +63,7 @@ Camera connections:
 
 The local Wi-Fi network serves **both** the operator interface and optional Sony camera control. USB-only installations can use the Pi hotspot too. An external local router is an alternative; the Pi, browsers and network cameras must be able to reach each other. Ethernet Internet access is normally needed during initial installation and system maintenance, not during an eclipse.
 
-The runtime owns execution, clock anchoring, hardware admission and capture state. The browser does not make scheduling decisions. Captures are phase-driven; a failed or ambiguous capture is never blindly replayed. A scheduler may recover once for future scheduled slots when the previous operation is proven safe to abandon. Recovery is bounded, not a guarantee of uninterrupted capture. Global audio is separate from individual RIG recovery and override. See the [runtime resilience contract](docs/TRIGGER_RUNTIME_RESILIENCE.md) for precise guarantees and limits.
+The runtime owns execution, clock anchoring, hardware admission and capture state. The browser does not make scheduling decisions. Captures are phase-driven; a failed or ambiguous capture is never blindly replayed. A scheduler may recover repeatedly for future scheduled slots, or resume a persisted Emergency Totality override, when the previous camera lease is proven safe to abandon. Recovery is rate-limited and remains subject to STOP and the original execution window, not a guarantee of uninterrupted capture. Global audio is separate from individual RIG recovery and override. See the [runtime resilience contract](docs/TRIGGER_RUNTIME_RESILIENCE.md) for precise guarantees and limits.
 
 ## Installation
 

@@ -748,6 +748,17 @@ WatchdogSec=0
 EOF
     fi
 
+    # Match the active release's repeat-recovery capability. Remove only
+    # our dedicated drop-in when rolling back to a single-recovery release.
+    if grep -q '^    def note_totality_override(' "$ACTIVE/backend/trigger_run_journal.py" 2>/dev/null; then
+        cat > /etc/systemd/system/solartrigger-runtime.service.d/runtime-recovery.conf <<EOF
+[Unit]
+StartLimitIntervalSec=0
+EOF
+    else
+        rm -f /etc/systemd/system/solartrigger-runtime.service.d/runtime-recovery.conf
+    fi
+
     mkdir -p /etc/tmpfiles.d
     cat > /etc/tmpfiles.d/solartrigger.conf <<EOF
 d /run/solartrigger 0770 root $app_group -

@@ -135,7 +135,7 @@ class TestTriggerResilienceLot3(unittest.TestCase):
         self.assertTrue(service._child_recovery_safe(last_stage="capture.begin", **dict(args, lease_verified=True)))
         self.assertFalse(service._child_recovery_safe(last_stage="capture.prepare.begin", **args))
         self.assertFalse(service._child_recovery_safe(last_stage="wait", **dict(args, recovery_window_open=False)))
-        self.assertFalse(service._child_recovery_safe(last_stage="wait", **dict(args, recovery_attempt=1)))
+        self.assertTrue(service._child_recovery_safe(last_stage="wait", **dict(args, recovery_attempt=1)))
 
     def _service(self):
         script = self.root / "scripts" / "eclipse_trigger.py"

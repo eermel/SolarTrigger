@@ -67,6 +67,7 @@ def test_totality_override_only_signals_selected_running_rig(
 
     service._procs[1] = rig1
     service._procs[2] = rig2
+    service._mark_control_ready(2, rig2)
 
     assert service.override_totality(rig_id=2) is True
 
@@ -91,6 +92,7 @@ def test_totality_override_does_not_replace_selected_inputs(
     service, _logs, _emits = _service(tmp_path)
 
     service._procs[3] = _Process()
+    service._mark_control_ready(3, service._procs[3])
 
     selected = tmp_path / "circumstances.json"
     service._active_circumstances_paths[3] = selected

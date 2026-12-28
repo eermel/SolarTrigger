@@ -109,10 +109,10 @@ def test_child_recovery_requires_safe_heartbeat_boundary(tmp_path):
         recovery_attempt=1,
         last_stage="wait",
         heartbeat_timed_out=False,
-    ) is False
+    ) is True
 
 
-def test_totality_child_restarts_once_from_safe_boundary(tmp_path, monkeypatch):
+def test_totality_child_restarts_from_safe_boundary(tmp_path, monkeypatch):
     events = []
     service = _service(tmp_path, events)
     emergency = tmp_path / "emergency.json"
