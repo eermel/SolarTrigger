@@ -8173,3 +8173,97 @@ async function rollbackSolarTriggerRelease() {
 // Maintenance state is only relevant while an update/rollback operation is
 // active.  Do not poll it continuously from every idle browser.
 setTimeout(() => { void pollMaintenanceStatus(); }, 250);
+
+// Community contribution is explicit, offline-first and never starts hardware.
+let communitySession = null;
+let communityTimer = null;
+const communityStatus = message => {
+  document.getElementById('community-camera-status').textContent = message;
+};
+async function communityRequest(action, payload = {}, download = false) {
+  const response = await fetch('/api/camera-community/' + action, {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
+  });
+  if (response.ok && download) return response.blob();
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Contribution request failed');
+  return data;
+}
+async function refreshCameraCommunity() {
+  try {
+    const data = await communityRequest('list');
+    const select = document.getElementById('community-camera-select');
+    select.replaceChildren(...data.cameras.map(camera => {
+      const option = document.createElement('option');
+      option.value = camera.id;
+      option.textContent = camera.model + ' · ' + camera.transport.toUpperCase() + ' · ' + camera.evidence.replaceAll('_', ' ');
+      return option;
+    }));
+    document.getElementById('community-github-start').disabled = !data.github_available || !data.cameras.length || !!communitySession;
+    communityStatus(!data.cameras.length ? 'No shareable saved references.' :
+      data.github_available ? 'Select a reference.' : 'Offline export available. GitHub authorization is not configured.');
+  } catch (error) { communityStatus(error.message); }
+}
+async function exportCameraCommunity() {
+  const id = document.getElementById('community-camera-select').value;
+  if (!id) return communityStatus('Refresh and select a saved reference.');
+  try {
+    const blob = await communityRequest('export', {id}, true);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url; link.download = 'solartrigger-camera-' + id.slice(0,12) + '.zip';
+    link.click(); setTimeout(() => URL.revokeObjectURL(url), 30000);
+    communityStatus('Contribution ZIP ready for review.');
+  } catch (error) { communityStatus(error.message); }
+}
+async function startCameraCommunity() {
+  const id = document.getElementById('community-camera-select').value;
+  if (!id || communitySession) return;
+  if (!await confirmTriggerCommand('Public camera contribution',
+      'Publish the selected model characterization in a public GitHub issue using your GitHub account? GitHub requests public repository access. The contribution will require maintainer review.', 'Authorize GitHub')) return;
+  const button = document.getElementById('community-github-start');
+  button.disabled = true;
+  try {
+    const data = await communityRequest('start', {id, confirmed: true});
+    communitySession = data.session;
+    document.getElementById('community-camera-code').textContent = data.user_code;
+    document.getElementById('community-camera-auth').hidden = false;
+    communityStatus('Waiting for authorization on GitHub.');
+    communityTimer = setTimeout(pollCameraCommunity, data.interval * 1000);
+  } catch (error) { communityStatus(error.message); button.disabled = false; }
+}
+function finishCameraCommunity() {
+  clearTimeout(communityTimer);
+  communitySession = null;
+  document.getElementById('community-camera-auth').hidden = true;
+  document.getElementById('community-camera-code').textContent = '';
+  document.getElementById('community-github-start').disabled = false;
+}
+async function pollCameraCommunity() {
+  const session = communitySession;
+  if (!session) return;
+  try {
+    const data = await communityRequest('poll', {session});
+    if (session !== communitySession) return;
+    if (data.status === 'pending') {
+      communityTimer = setTimeout(pollCameraCommunity, data.interval * 1000);
+      return;
+    }
+    finishCameraCommunity();
+    communityStatus(data.status === 'submitted' ? 'Submitted for review: ' + data.url :
+      data.message || 'Authorization ' + data.status + '.');
+  } catch (error) {
+    if (session !== communitySession) return;
+    communityStatus(error.message + ' Cancel or wait for expiration before retrying.');
+  }
+}
+async function cancelCameraCommunity() {
+  const session = communitySession;
+  clearTimeout(communityTimer);
+  if (!session) return;
+  try {
+    await communityRequest('cancel', {session});
+    finishCameraCommunity();
+    communityStatus('Authorization cancelled. If submission was already in flight, check GitHub.');
+  } catch (error) { communityStatus(error.message); }
+}

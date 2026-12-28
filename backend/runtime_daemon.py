@@ -727,6 +727,25 @@ class RuntimeController:
                 force=force,
             )
 
+        if operation == "camera.community.references":
+            # The runtime can read owner-only characterization files. Only
+            # sanitized review data crosses RPC; no device operations here.
+            if set(payload) not in ({"action"}, {"action", "id"}):
+                raise ValueError("Invalid community request")
+            if ((operator or self.trigger).any_active_or_starting()
+                    or self.sony_characterization.snapshot().get("running")):
+                raise RuntimeError("Camera community requires idle runtime")
+            action = payload.get("action")
+            if action == "idle":
+                return True
+            from backend.camera_community import catalog, catalog_entries
+            docs = catalog()
+            if action == "list":
+                return catalog_entries(docs)
+            if action == "get" and isinstance(payload.get("id"), str):
+                return docs.get(payload["id"])
+            raise ValueError("Invalid community action")
+
         if operation.startswith('camera.sony_characterization.'):
             action = operation.rsplit('.', 1)[-1]
             job = self.sony_characterization

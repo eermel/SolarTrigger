@@ -151,6 +151,22 @@
             <button class="btn btn-danger" onclick="answerCameraValidation('incorrect')">MISSING / INCORRECT</button>
           </div>
           <button class="btn btn-danger btn-full" id="camera-validation-delete-files" type="button" hidden style="margin-top:10px" onclick="deleteFailedCameraValidationFiles()">Delete generated camera profile/timing after FAIL</button>
+          <details class="system-advanced">
+            <summary>Share camera characterization</summary>
+            <p class="maintenance-note">Export saved model data for community review. No camera identity or credentials are included.</p>
+            <button type="button" class="btn" onclick="refreshCameraCommunity()">Refresh saved references</button>
+            <select id="community-camera-select" class="config-file-select" aria-label="Saved camera reference"></select>
+            <div class="characterization-actions">
+              <button type="button" class="btn" onclick="exportCameraCommunity()">Export ZIP</button>
+              <button type="button" class="btn btn-primary" id="community-github-start" onclick="startCameraCommunity()" disabled>Contribute to GitHub</button>
+            </div>
+            <p id="community-camera-status" role="status"></p>
+            <div id="community-camera-auth" hidden>
+              <p>Enter this code on GitHub: <strong id="community-camera-code"></strong></p>
+              <a href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">Open GitHub authorization</a>
+              <button type="button" class="btn" onclick="cancelCameraCommunity()">Cancel</button>
+            </div>
+          </details>
         </div>
 
           </div>

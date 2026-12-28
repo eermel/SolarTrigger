@@ -99,6 +99,27 @@ def register_characterization_routes(app, trigger_snapshot, emit_fn=None):
         if callable(emit_fn):
             emit_fn("camera_characterization_status", status_snapshot())
 
+    from backend.camera_community_routes import register_camera_community, local_reference
+
+    def community_idle():
+        from backend.camera_validation import JOB as VALIDATION_JOB
+        from backend.system_maintenance import JOB as SYSTEM_JOB, maintenance_helper_running
+        if JOB.running or VALIDATION_JOB.running or SYSTEM_JOB.snapshot().get("running") or maintenance_helper_running():
+            return False
+        if runtime_client_enabled():
+            return RuntimeClient().call("camera.community.references", {"action": "idle"}, timeout=3) is True
+        return not _trigger_running(trigger_snapshot)
+
+    def community_reference(action, key=None):
+        if runtime_client_enabled():
+            payload = {"action": action}
+            if key is not None:
+                payload["id"] = key
+            return RuntimeClient().call("camera.community.references", payload, timeout=10)
+        return local_reference(action, key)
+
+    register_camera_community(app, community_idle, community_reference)
+
     JOB.set_notify_fn(notify_status)
     @app.before_request
     def characterization_exclusive_access():
