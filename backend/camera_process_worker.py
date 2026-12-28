@@ -1385,9 +1385,13 @@ class ProcessCameraWorker:
                 raise WorkerUnavailableError("prepared capture belongs to an unavailable Sony generation")
             extra = ({"_expected_generation": expected_generation}
                      if isinstance(expected_generation, int) and not isinstance(expected_generation, bool) else {})
+            # Keep the legacy call shape when no lease fence was supplied.
+            # Real STOP/override fences must still reach the process owner.
+            if capture_fences:
+                extra["_capture_fences"] = capture_fences
             eligible = getattr(prepared, "totality_recovery", False) is True
             try:
-                result = self._remote_call("trigger_prepared", prepared, *args, _capture_fences=capture_fences, **kwargs, **extra)
+                result = self._remote_call("trigger_prepared", prepared, *args, **kwargs, **extra)
             except Exception:
                 if eligible:
                     self._prefer_long_totality = not prepared.long_first

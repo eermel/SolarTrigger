@@ -126,3 +126,34 @@ def test_prepare_capture_stamps_generation_atomically(monkeypatch):
 
     assert result is prepared
     assert result._process_worker_generation == 9
+
+
+@pytest.mark.parametrize("generation", [None, 4])
+@pytest.mark.parametrize("with_fences", [False, True])
+def test_trigger_prepared_forwards_only_supplied_capture_fences(
+    monkeypatch, generation, with_fences
+):
+    from backend.capture_control import CaptureFence
+
+    worker = _worker()
+    prepared = _prepared()
+    if generation is not None:
+        worker._generation = generation
+        prepared._process_worker_generation = generation
+
+    fences = (CaptureFence(), CaptureFence()) if with_fences else ()
+    calls = []
+
+    def fake_remote(operation, *args, **kwargs):
+        calls.append((operation, args, kwargs))
+        return "ok"
+
+    monkeypatch.setattr(worker, "_remote_call", fake_remote)
+    assert worker.trigger_prepared(prepared, deadline=None, capture_fences=fences) == "ok"
+
+    expected = {"deadline": None}
+    if generation is not None:
+        expected["_expected_generation"] = generation
+    if with_fences:
+        expected["_capture_fences"] = fences
+    assert calls == [("trigger_prepared", (prepared,), expected)]
