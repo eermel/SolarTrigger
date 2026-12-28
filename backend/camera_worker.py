@@ -246,10 +246,11 @@ class CameraWorker:
             recover_connection=True,
         )
 
-    def prepare_capture(self, intent):
+    def prepare_capture(self, intent, *, prefer_long=False):
         return self._call(
             "prepare_capture",
             intent,
+            **({"prefer_long": True} if prefer_long else {}),
             priority=PRIORITY_SEQUENCER,
             recover_connection=True,
         )

@@ -13,7 +13,7 @@ from .base import (
     _parse_speed,
     seconds_until_deadline,
 )
-from backend.capture_control import capture_group, capture_interrupted
+from backend.capture_control import capture_group, capture_interrupted, report_capture_frames
 from backend.camera_profiles import validate_profile
 
 
@@ -2117,8 +2117,34 @@ class ProfilePlugin(CameraPlugin):
 
         return tuple(effective)
 
-    def trigger_prepared(self, prepared, deadline=None):
+    def prioritize_long_groups(self, prepared):
+        """Reorder complete v3 groups of a fresh plan, never the active bracket."""
+        groups = list(self._capture_groups(self.audit_prepared_capture(prepared)))
+        entries = []
+        offset = 0
+        for group in groups:
+            photo = group[-1]
+            views = photo.get("physical_views") or [photo["shutter"]]
+            count = len(views)
+            exposures = prepared.exposures_s[offset:offset + count]
+            materialized = prepared.materialized[offset:offset + count]
+            if len(exposures) != count or len(materialized) != count:
+                raise ValueError("inconsistent prepared group metadata")
+            entries.append((max(_parse_speed(view) for view in views), group, exposures, materialized))
+            offset += count
+        if offset != prepared.planned_count:
+            raise ValueError("inconsistent prepared group count")
+        entries.sort(key=lambda entry: entry[0], reverse=True)
+        prepared.token = ("profile", [op for _, group, _, _ in entries for op in group])
+        prepared.exposures_s = [value for _, _, exposures, _ in entries for value in exposures]
+        prepared.materialized = [value for _, _, _, materialized in entries for value in materialized]
+        prepared.long_first = True
+
+    def trigger_prepared(self, prepared, deadline=None, *, recover_group=None):
         frames = 0
+        failed = False
+        recovery_attempted = False
+        recovery_required = False
         truncated = False
         interrupted = False
         settle_until = None
@@ -2128,6 +2154,7 @@ class ProfilePlugin(CameraPlugin):
             self._capture_groups(self.audit_prepared_capture(prepared))
         )
         for group_index, group in enumerate(groups):
+            uncertain_until = None
             if capture_interrupted():
                 # A qualified early rearm may have returned before the full
                 # PHOTO budget. Without the following SET, wait out that tail.
@@ -2147,6 +2174,8 @@ class ProfilePlugin(CameraPlugin):
                         "truncated before SET (ok)"
                     )
                     truncated = True
+                    if settle_until is not None:
+                        time.sleep(max(0.0, settle_until - time.monotonic()))
                     break
 
             try:
@@ -2175,7 +2204,9 @@ class ProfilePlugin(CameraPlugin):
                                 remaining = seconds_until_deadline(target_time)
                                 while remaining is not None and remaining > 0:
                                     if capture_interrupted():
-                                        return CaptureResult(frames, prepared.planned_count, "interrupted")
+                                        return CaptureResult(frames, prepared.planned_count,
+                                                             "partial_failure" if failed else "interrupted",
+                                                             recovery_required=recovery_required)
                                     time.sleep(min(0.05, remaining))
                                     remaining = seconds_until_deadline(target_time)
                                 first_photo_pending = False
@@ -2195,6 +2226,8 @@ class ProfilePlugin(CameraPlugin):
                             if release_after_rearm and not operation.get("duration_ms"):
                                 release_after_rearm = False
                             photo_started = time.monotonic()
+                            if recover_group is not None:
+                                uncertain_until = photo_started + float(operation["duration_ms"]) / 1000
                             self._early_rearm_settle_until = None
                             try:
                                 if release_after_rearm:
@@ -2216,19 +2249,58 @@ class ProfilePlugin(CameraPlugin):
                                     f"{context} failed: {type(exc).__name__}: {exc}"
                                 ) from exc
                             frames += result.frames
+                            if recover_group is not None and result.frames != int(
+                                    operation.get("expected_frames", operation.get("frames", 1))):
+                                # A finished but incomplete group is not
+                                # retried; continue with the remaining groups.
+                                failed = True
+                            report_capture_frames(frames)
+                            uncertain_until = None
                             settle_until = ((self._early_rearm_settle_until or
                                              photo_started + float(operation["duration_ms"]) / 1000)
                                             if release_after_rearm else None)
-            except Exception:
+            except Exception as exc:
                 self._wake_state_valid = False
                 self._known_settings.clear()
                 self._writable_cache.clear()
-                raise
+                if recover_group is None:
+                    raise
+                failed = True
+                recovery_required = True
+                self.log(f"TOTALITY_GROUP_FAILED group={group_index + 1}; no replay: {exc}")
+                # A preceding early-rearm PHOTO may still own its full tail.
+                # Never disconnect it early just because the next SET failed.
+                tail = max(settle_until or 0.0, uncertain_until or 0.0)
+                if tail:
+                    time.sleep(max(0.0, tail - time.monotonic()))
+                settle_until = None
+                remaining = seconds_until_deadline(deadline)
+                reconnect = (not recovery_attempted and group_index + 1 < len(groups)
+                             and not capture_interrupted()
+                             and (remaining is None or remaining > 10.0))
+                # Recovery itself is a bounded operation under the original
+                # aggregate capture deadline. No unbounded reconnect loop.
+                try:
+                    with capture_group(watchdog_s=10.0):
+                        recovered = recover_group(self, reconnect=reconnect)
+                except Exception as recovery_error:
+                    self.log(f"TOTALITY_GROUP_RECOVERY_FAILED: {recovery_error}")
+                    break
+                if recovered is None:
+                    break
+                recovery_attempted = True
+                recovery_required = False
+                self = recovered
+                self.log(f"TOTALITY_GROUP_RECOVERED; continuing at group={group_index + 2}")
+                # The next raw group carries all characterized SET commands.
+                # Do not retry the failed group or re-plan its exposure.
+                continue
 
         return CaptureResult(
             frames,
             prepared.planned_count,
-            detail="interrupted" if interrupted else "deadline" if truncated else None,
+            detail="partial_failure" if failed else "interrupted" if interrupted else "deadline" if truncated else None,
+            recovery_required=recovery_required,
         )
 
     def shoot_speeds(

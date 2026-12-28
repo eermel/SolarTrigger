@@ -31,6 +31,7 @@ from backend.generic_worker import (
     WorkerUnavailableError,
 )
 from backend.trigger_runtime import RuntimeClock
+from plugins.camera.base import CaptureResult
 from services.camera_service import PreparedCapture
 from backend.sony_sdk_client import SonyBridgeError
 from backend.sony_worker_binding import is_sony_sdk, sony_binding_mac
@@ -189,6 +190,8 @@ def _camera_process_main(
                         ),
                         target_time=getattr(result, "target_time", None),
                         watchdog_timeout_s=getattr(result, "watchdog_timeout_s", None),
+                        totality_recovery=getattr(result, "totality_recovery", False),
+                        long_first=getattr(result, "long_first", False),
                     )
 
                 elif operation == "prepare_sony_diagnostic":
@@ -244,6 +247,9 @@ def _camera_process_main(
                         # whole-call allowance (e.g. legacy long exposures).
                         camera_operation_timeout_s("trigger_prepared",
                                                    (real_prepared,), kwargs, call_timeout_s),
+                        report_frames=(lambda frames: send({
+                            "kind": "capture_frames", "frames": frames,
+                        })) if getattr(real_prepared, "totality_recovery", False) else None,
                     )
                     result = worker.trigger_prepared(
                         real_prepared,
@@ -392,6 +398,7 @@ class ProcessCameraWorker:
         # Parent-owned state survives a killed camera child generation.
         # It contains configuration only; PHOTO commands are never replayed.
         self._runtime_init_settings: dict[str, Any] | None = None
+        self._prefer_long_totality = False
         # Trigger admission belongs to the persistent parent, not a child
         # generation. Only a granted lease may be restored by the watchdog.
         self._sony_run_lease = None
@@ -832,6 +839,10 @@ class ProcessCameraWorker:
             group_index = 0
             group_timeout_s = None
             active_group = False
+            reported_frames = 0
+            recovery_plan = args[0] if operation == "trigger_prepared" and args else None
+            planned = getattr(recovery_plan, "planned_count", None)
+            recoverable = getattr(recovery_plan, "totality_recovery", False) is True and type(planned) is int and planned > 0
 
             while time.monotonic() < min(hard_deadline, group_deadline or hard_deadline):
                 # Compatibility with plain Event test doubles; production
@@ -847,6 +858,9 @@ class ProcessCameraWorker:
                         f"(exitcode={process.exitcode})"
                     )
                     self._discard_dead_process_locked()
+                    if recoverable:
+                        self._emit_log(self._last_failure)
+                        return CaptureResult(reported_frames, planned, "partial_failure")
                     raise WorkerUnavailableError(self._last_failure)
 
                 remaining = max(0.0, min(hard_deadline, group_deadline or hard_deadline) - time.monotonic())
@@ -860,6 +874,9 @@ class ProcessCameraWorker:
                         f"camera child IPC closed during {operation}"
                     )
                     self._kill_current_locked()
+                    if recoverable:
+                        self._emit_log(self._last_failure)
+                        return CaptureResult(reported_frames, planned, "partial_failure")
                     raise WorkerUnavailableError(
                         self._last_failure
                     ) from exc
@@ -871,6 +888,12 @@ class ProcessCameraWorker:
 
                 if kind == "log":
                     self._emit_log(message.get("message"))
+                    continue
+
+                if kind == "capture_frames" and recoverable:
+                    count = message.get("frames")
+                    if group_index > 0 and type(count) is int and reported_frames <= count <= planned:
+                        reported_frames = count
                     continue
 
                 if kind == "capture_progress" and operation == "trigger_prepared":
@@ -892,10 +915,19 @@ class ProcessCameraWorker:
                     return message.get("value")
 
                 if kind == "error":
-                    self._raise_remote_error_locked(
-                        operation,
-                        message,
-                    )
+                    try:
+                        self._raise_remote_error_locked(operation, message)
+                    except (WorkerTimeoutError, WorkerUnavailableError) as exc:
+                        if recoverable:
+                            self._emit_log(f"TOTALITY_CAMERA_PROCESS_FAILED: {type(exc).__name__}; no replay")
+                            return CaptureResult(reported_frames, planned, "partial_failure")
+                        raise
+                    except SonyBridgeError as exc:
+                        from backend.sony_wifi_execution import _RECOVERABLE_SESSION_ERRORS
+                        if recoverable and exc.code in _RECOVERABLE_SESSION_ERRORS:
+                            self._emit_log(f"TOTALITY_SONY_SESSION_FAILED code={exc.code}; no replay")
+                            return CaptureResult(reported_frames, planned, "partial_failure")
+                        raise
 
             # Parent watchdog: the child did not even return its own worker
             # timeout.  Kill it.  The command is NOT replayed.
@@ -904,6 +936,9 @@ class ProcessCameraWorker:
                 f"{operation}" + (f" atomic group {group_index}" if active_group else "")
             )
             self._kill_current_locked()
+            if recoverable:
+                self._emit_log(self._last_failure)
+                return CaptureResult(reported_frames, planned, "partial_failure")
             raise WorkerTimeoutError(
                 "camera",
                 self.rig_id,
@@ -1030,6 +1065,7 @@ class ProcessCameraWorker:
         with self._lock:
             self._forget_sony_run_locked()
             self._runtime_init_settings = None
+            self._prefer_long_totality = False
             process = self._process
             if (
                 not self._started
@@ -1165,12 +1201,18 @@ class ProcessCameraWorker:
         with self._trigger_operation_lock():
             if self._sony_background and not self._sony_run_ready_locked():
                 raise BusyDeviceError(f"Sony RIG {self.rig_id} recovery pending")
+            intent = args[0] if args else kwargs.get("intent")
+            if (getattr(self, "_prefer_long_totality", False)
+                    and getattr(intent, "phase", None) == "totality"):
+                kwargs["prefer_long"] = True
             try:
                 prepared = self._remote_call("prepare_capture", *args, **kwargs,
                     **({"_expected_generation": self._generation} if self._sony_background else {}))
             except Exception:
                 self._sony_initialized_generation = None
                 raise
+            if getattr(prepared, "long_first", False) is True:
+                self._emit_log("TOTALITY_LONG_FIRST: fresh bracket after previous failure")
             try:
                 setattr(prepared, "_process_worker_generation", self._generation)
             except Exception:
@@ -1343,12 +1385,21 @@ class ProcessCameraWorker:
                 raise WorkerUnavailableError("prepared capture belongs to an unavailable Sony generation")
             extra = ({"_expected_generation": expected_generation}
                      if isinstance(expected_generation, int) and not isinstance(expected_generation, bool) else {})
+            eligible = getattr(prepared, "totality_recovery", False) is True
             try:
-                return self._remote_call("trigger_prepared", prepared, *args, _capture_fences=capture_fences, **kwargs, **extra)
+                result = self._remote_call("trigger_prepared", prepared, *args, _capture_fences=capture_fences, **kwargs, **extra)
             except Exception:
+                if eligible:
+                    self._prefer_long_totality = not prepared.long_first
                 if expected_generation == self._generation:
                     self._sony_initialized_generation = None
                 raise
+            if eligible:
+                failed = getattr(result, "detail", "") == "partial_failure"
+                self._prefer_long_totality = failed and not prepared.long_first
+                if failed and getattr(result, "recovery_required", True):
+                    self._sony_initialized_generation = None
+            return result
 
     def discard_prepared(self, prepared, *args, **kwargs):
         # Cleanup must never resurrect a camera child just to discard opaque

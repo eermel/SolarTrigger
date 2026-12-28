@@ -11,7 +11,7 @@ import time
 
 from backend.sony_sdk_client import SonyBridgeError
 from backend.camera_timeout_policy import sony_group_watchdog_s
-from backend.capture_control import capture_group, capture_interrupted
+from backend.capture_control import capture_group, capture_interrupted, report_capture_frames
 from backend.sony_wifi_profile import (BRACKET_DRIVE, bracket_views, exposure_seconds,
     timing_budget, timing_model, load_candidate, load_reference_check, DIRECTORY)
 from plugins.camera.base import CaptureResult
@@ -294,7 +294,7 @@ class SonyQualificationExecutor:
         self._prepared = None
         return changed
 
-    def prepare_capture(self, intent):
+    def prepare_capture(self, intent, *, prefer_long=False):
         if self._active is None or self._failed:
             raise SonyBridgeError('SONY_WIFI_INITIALIZATION_REQUIRED')
         # Emergency Totality uses a protocol-only epoch timestamp. It is
@@ -308,12 +308,17 @@ class SonyQualificationExecutor:
             model = {**model, "set_overhead_ms": model["set_overhead_ms"] + OPERATIONAL_SET_MARGIN_MS}
         groups = plan_groups(intent, iso=self._iso, aperture=self._aperture,
                              model=model, capabilities=capabilities)
+        recovery = self.operational_dry_run and intent.phase == "totality"
+        long_first = recovery and prefer_long
+        if long_first:
+            groups = tuple(sorted(groups, key=lambda group: max(group.views_s), reverse=True))
         prepared = PreparedCapture(token=groups, estimated_total_s=sum(
             (g.set_ms+g.photo_ms)/1000 for g in groups),
             exposures_s=[v for g in groups for v in g.views_s],
             planned_count=sum(g.count for g in groups), plugin_name='sony_sdk',
             prepare_lead_s=groups[0].set_ms/1000, target_time=None if asap else intent.target_time,
-            watchdog_timeout_s=sum(sony_group_watchdog_s(g.views_s, g.count, g.set_ms/1000) for g in groups) + 5.0)
+            watchdog_timeout_s=sum(sony_group_watchdog_s(g.views_s, g.count, g.set_ms/1000) for g in groups) + 5.0,
+            totality_recovery=recovery, long_first=long_first)
         if self.timed and self.single_group_only and len(groups) != 1:
             raise SonyBridgeError('TIMED_QUALIFICATION_REQUIRES_ONE_NATIVE_GROUP')
         self._prepared = prepared
@@ -388,6 +393,7 @@ class SonyQualificationExecutor:
                 identity = outcome['identity']
                 self._active = (model, capabilities, identity)
                 frames += group.count
+                report_capture_frames(frames)
                 self._timing_log(f"SONY_QUALIFICATION_GROUP frames={group.count} "
                          f"SET={outcome['prepare_ms']:.1f}/{group.set_ms}ms "
                          f"PHOTO={outcome['photo_ms']:.1f}/{group.photo_ms}ms")

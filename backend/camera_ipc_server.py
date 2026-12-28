@@ -1272,7 +1272,6 @@ class CameraIpcServer:
                         intent.deadline.isoformat() if intent.deadline is not None else None
                     ),
                     "request_id": request_id,
-                    "origin": origin,
                     "exposures_s": prepared.exposures_s,
                     "planned_count": prepared.planned_count,
                     "plugin_name": prepared.plugin_name,
@@ -1281,6 +1280,8 @@ class CameraIpcServer:
                     "warnings": None,
                     "plan_version": version,
                 }
+                if origin is not None:
+                    context["origin"] = origin
                 prepared_generation = getattr(
                     prepared,
                     "_process_worker_generation",
@@ -1355,6 +1356,8 @@ class CameraIpcServer:
                     "request_id": request_id,
                     "plan_version": version,
                 }
+                if getattr(prepared, "long_first", False) is True:
+                    response["long_first"] = True
                 watchdog = getattr(prepared, "watchdog_timeout_s", None)
                 if watchdog is not None:
                     response["watchdog_timeout_s"] = watchdog
@@ -1521,7 +1524,7 @@ class CameraIpcServer:
             end_utc = datetime.now(timezone.utc)
             result = self._capture_response(result)
             payload = self._trigger_trace_payload(metadata, start_utc, end_utc)
-            payload["status"] = "success"
+            payload["status"] = "partial_failure" if result.get("detail") == "partial_failure" else "success"
             for field in ("frames", "planned"):
                 value = result.get(field)
                 if value is not None:
@@ -1652,7 +1655,10 @@ class CameraIpcServer:
                 "INVALID_RESPONSE",
                 "camera operation returned an invalid capture result",
             )
-        return {"frames": frames, "planned": planned, "detail": detail}
+        response = {"frames": frames, "planned": planned, "detail": detail}
+        if detail == "partial_failure":
+            response["recovery_required"] = getattr(result, "recovery_required", True) is not False
+        return response
 
     @staticmethod
     def _trigger_trace_payload(metadata, start_utc, end_utc):

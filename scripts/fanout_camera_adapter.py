@@ -194,6 +194,7 @@ class FanoutCameraAdapter:
             planned_count=max(planned_counts, default=None),
             plugin_name="fanout",
             materialized=materialized,
+            long_first=any(item.get("long_first") is True for item in successful),
             watchdog_timeout_s=max((item.watchdog_timeout_s for item in prepared_rigs
                                     if item.watchdog_timeout_s is not None), default=None),
         )
@@ -373,6 +374,7 @@ class FanoutCameraAdapter:
         frames = []
         planned = []
         details = []
+        recovery_required = False
         for rig_id, result in results:
             if not isinstance(result, dict):
                 self._log_failure(operation, rig_id, ValueError("invalid capture result"))
@@ -383,6 +385,8 @@ class FanoutCameraAdapter:
                 planned.append(result["planned"])
             if isinstance(result.get("detail"), str):
                 details.append(result["detail"])
+                if result["detail"] == "partial_failure" and result.get("recovery_required") is not False:
+                    recovery_required = True
 
         if not frames and not planned:
             raise RuntimeError(
@@ -392,11 +396,12 @@ class FanoutCameraAdapter:
         # Preserve the hard-deadline decision made by the camera plugin.
         # Losing this marker makes the Trigger interpret a safe truncation as
         # a camera failure and immediately retry the same impossible capture.
-        detail = "interrupted" if "interrupted" in details else "timing_skip" if "timing_skip" in details else "deadline" if "deadline" in details else "fanout"
+        detail = "partial_failure" if "partial_failure" in details else "interrupted" if "interrupted" in details else "timing_skip" if "timing_skip" in details else "deadline" if "deadline" in details else "fanout"
         return CaptureResult(
             frames=max(frames, default=0),
             planned=max(planned, default=0),
             detail=detail,
+            recovery_required=recovery_required,
         )
 
     def _log_failure(self, operation: str, rig_id: int, exc: Exception) -> None:

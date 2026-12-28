@@ -36,11 +36,12 @@ class CaptureFence(threading.Event):
 
 
 class CaptureControl:
-    def __init__(self, interrupted, progress, base_timeout_s=30.0):
+    def __init__(self, interrupted, progress, base_timeout_s=30.0, report_frames=None):
         self.interrupted = interrupted
         self.progress = progress
         self.base_timeout_s = base_timeout_s
         self.index = 0
+        self.report_frames = report_frames
 
     @contextmanager
     def group(self, timeout_s):
@@ -90,3 +91,10 @@ def capture_group(duration_s=None, *, watchdog_s=None, wait_s=0.0):
               if watchdog_s is None else watchdog_s + max(0.0, wait_s))
     with control.group(budget):
         yield
+
+
+def report_capture_frames(frames):
+    """Report only frames already returned by the owning hardware adapter."""
+    control = _current.get()
+    if control is not None and control.report_frames is not None:
+        control.report_frames(frames)

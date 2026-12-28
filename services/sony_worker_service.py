@@ -231,8 +231,8 @@ class SonyWorkerService:
 
     apply_phase_settings = set_exposure_settings
 
-    def prepare_capture(self, intent):
-        return self._qualification_call('prepare_capture', intent)
+    def prepare_capture(self, intent, *, prefer_long=False):
+        return self._qualification_call('prepare_capture', intent, **({"prefer_long": True} if prefer_long else {}))
 
     def trigger_prepared(self, prepared, *args, **kwargs):
         return self._qualification_call('trigger_prepared', prepared, *args, **kwargs)

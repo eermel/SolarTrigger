@@ -245,3 +245,39 @@ token cannot release another group after emergency preemption; emergency
 requests ignore only the override fence, never STOP. A partial intentional
 interruption is reported separately from device and deadline failures.
 No UI state participates in these decisions.
+
+### RC7 hardening lot 3: totality group failures and future-bracket fairness
+
+For USB profile timing-contract v3 totality plans, each raw SET+PHOTO group
+is self-contained. On a returned SET/PHOTO failure, the hardware owner drops
+that entire group (including an uncertain PHOTO), waits out any remaining
+characterized exposure/early-rearm tail, invalidates the transport and may
+try **one** reconnect/restore of the last successful initialization per
+bracket. The reconnect has a 10 s group watchdog plus existing transport
+grace, always capped by the original whole-call watchdog. It is not admitted
+with STOP/override pending, no suffix remaining, or <=10 s before a phase
+deadline. The freshly connected profile must match the former profile.
+Only the untouched exact suffix can continue, subject to the original
+monotonic phase deadline. Legacy/unknown timing profiles keep the old
+fail-closed behavior.
+
+For admitted Sony operational totality, the established supervisor recovery
+and native-session reconciliation remain authoritative; an uncertain SDK
+group is never resumed in-place. Offline qualification remains strict.
+
+If a totality process dies or its watchdog kills it, cumulative frame counts
+already reported by the hardware adapter are retained, but the incomplete
+bracket is never replayed and the in-flight uncertain group is not credited.
+The next **new** characterized totality bracket (USB v3 or Sony operational)
+prioritizes whole groups with the longest exposure first after a failure.
+If that bracket also fails, the next one returns to normal order, alternating
+under persistent faults. Native bracket contents, exposures, ISO, timing
+budgets and phase deadlines are unchanged; partial and other phases retain
+their normal order. A successful bracket clears the priority, and session
+teardown clears all run-scoped priority state.
+
+Partial failures remain errors in capture health and trace, even when some
+frames were reported. The scheduler does not print a guessed prefix of
+shutter speeds for a failed or reordered bracket. These frame counts retain
+the adapter's existing semantics: in particular D850 timed-budget returns
+do not establish card-file confirmation.

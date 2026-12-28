@@ -76,10 +76,12 @@ def seconds_until_deadline(deadline):
 
 class CaptureResult:
     """Compte-rendu d'une sequence de prises de vue."""
-    def __init__(self, frames=0, planned=0, detail=None):
+    def __init__(self, frames=0, planned=0, detail=None, *, recovery_required=None):
         self.frames = frames        # vues effectivement declenchees/detectees
         self.planned = planned      # vues prevues par le plan
         self.detail = detail or ""  # texte court pour le log
+        self.recovery_required = (self.detail == "partial_failure" if recovery_required is None
+                                  else bool(recovery_required))
 
     def __repr__(self):
         return f"<CaptureResult {self.frames}/{self.planned} {self.detail!r}>"

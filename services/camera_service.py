@@ -52,6 +52,9 @@ class PreparedCapture:
     # Maximum response wait for an atomic sequence, distinct from the
     # characterized expected duration and physical admission deadline.
     watchdog_timeout_s: Optional[float] = None
+    # Internal, derived from the exact production plan; never from an IPC flag.
+    totality_recovery: bool = False
+    long_first: bool = False
 
 
 def _parse_speed(value):
@@ -428,21 +431,15 @@ class CameraService:
             self._last_init_settings.update(settings)
         return result
 
-    def prepare_capture(self, intent):
+    def prepare_capture(self, intent, *, prefer_long=False):
         if not self.plugin:
             raise RuntimeError("camera is not connected")
 
-        # A materialized plan is already the exact physical sequence.
-        # Do not normalize/deduplicate it back into a logical bracket.
+        # Materialized plans already specify the exact physical exposures.
+        # Only the order of whole characterized groups may change, and only
+        # on a NEW totality capture following a fault.
         if intent.exposure_plan is not None:
-            prepared = self.plugin.prepare_capture(intent)
-            prepared.target_time = intent.target_time
-            lead_fn = getattr(self.plugin, "preparation_lead_s", None)
-            if callable(lead_fn):
-                prepared.prepare_lead_s = max(
-                    0.0, float(lead_fn())
-                )
-            return prepared
+            return self._finish_prepared_capture(intent, prefer_long)
 
         if intent.speeds:
             speeds = [str(speed) for speed in intent.speeds]
@@ -478,14 +475,40 @@ class CameraService:
                 speeds=None,
             )
 
+        return self._finish_prepared_capture(intent, prefer_long)
+
+    def _finish_prepared_capture(self, intent, prefer_long):
+        from plugins.camera.profile import ProfilePlugin
         prepared = self.plugin.prepare_capture(intent)
         prepared.target_time = intent.target_time
         lead_fn = getattr(self.plugin, "preparation_lead_s", None)
         if callable(lead_fn):
-            prepared.prepare_lead_s = max(
-                0.0, float(lead_fn())
-            )
+            prepared.prepare_lead_s = max(0.0, float(lead_fn()))
+        # Restrict recovery to the self-contained SET+PHOTO contract v3.
+        # Legacy/uncharacterized plans may depend on settings from earlier groups.
+        if (intent.phase == "totality" and isinstance(self.plugin, ProfilePlugin)
+                and (self.plugin.profile.get("timing_contract") or {}).get("version") == 3):
+            prepared.totality_recovery = True
+            if prefer_long:
+                self.plugin.prioritize_long_groups(prepared)
         return prepared
+
+    def _recover_totality_group(self, old_plugin, *, reconnect):
+        """Drop the failed handle; restore only previously verified settings."""
+        self.invalidate_connection()
+        if not reconnect or not isinstance(self._last_init_settings, dict):
+            return None
+        try:
+            new_plugin = self.recover_runtime_connection()
+            # A different profile cannot execute opaque operations prepared
+            # under the previous characterization.
+            if (type(new_plugin) is not type(old_plugin)
+                    or new_plugin.profile != old_plugin.profile):
+                raise RuntimeError("camera profile changed during totality recovery")
+            return new_plugin
+        except Exception:
+            self.invalidate_connection()
+            raise
 
     def trigger_prepared(
         self, prepared, deadline=None, *, monotonic_deadline=None
@@ -502,10 +525,10 @@ class CameraService:
                 + max(0.0, self.clock.remaining(deadline))
             )
         try:
-            return self.plugin.trigger_prepared(
-                prepared,
-                deadline=plugin_deadline,
-            )
+            kwargs = {"deadline": plugin_deadline}
+            if getattr(prepared, "totality_recovery", False):
+                kwargs["recover_group"] = self._recover_totality_group
+            return self.plugin.trigger_prepared(prepared, **kwargs)
         finally:
             # A materialized per-view plan may leave the physical camera
             # at its final ISO. Forget only the cached ISO so the next

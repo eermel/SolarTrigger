@@ -543,23 +543,25 @@ def run_emergency_totality(
             planned = getattr(result, "planned", None)
             stats["photos"] += frames
             interrupted = getattr(result, "detail", "") == "interrupted"
+            partial_failure = getattr(result, "detail", "") == "partial_failure"
             if capture_health is not None and (not interrupted or frames):
-                capture_health.capture(frames, frames if interrupted else planned)
-            if not interrupted and planned is not None and frames != planned:
+                capture_health.capture(frames, frames if interrupted else planned, **({"fault": True} if partial_failure else {}))
+            if partial_failure or (not interrupted and planned is not None and frames != planned):
                 stats["errors"] += 1
                 log_fn(
                     'ERROR phase="Totality" stage=photo '
                     f"captured={frames}/{planned}"
+                    + (" reason=group_failure" if partial_failure else "")
                 )
-            exposure_text = "".join(
-                f"[{value}]" for value in planned_speeds[:frames]
-            )
-            log_fn(
-                "TRIGGER_PHOTO totality "
-                f'phase="Totality" PHOTO frames={frames}'
-                + (f" {exposure_text}" if exposure_text else "")
-            )
-            if not camera_configured:
+            exposure_text = ("" if partial_failure or getattr(prepared, "long_first", False) else
+                             "".join(f"[{value}]" for value in planned_speeds[:frames]))
+            if frames or not partial_failure:
+                log_fn(
+                    "TRIGGER_PHOTO totality "
+                    f'phase="Totality" PHOTO frames={frames}'
+                    + (f" {exposure_text}" if exposure_text else "")
+                )
+            if not camera_configured or (partial_failure and getattr(result, "recovery_required", True)):
                 retry_full_initialize = True
             if frames == 0:
                 # Refused (not released) groups must not hammer the worker.
@@ -937,8 +939,12 @@ def main() -> int:
             planned = getattr(result, "planned", None)
             truncated = getattr(result, "detail", "") == "deadline"
             interrupted = getattr(result, "detail", "") == "interrupted"
+            partial_failure = getattr(result, "detail", "") == "partial_failure"
+            if partial_failure and sony_scheduled and getattr(result, "recovery_required", True):
+                camera_initialized = False
             if not interrupted or frames:
-                capture_health.capture(frames, frames if interrupted else planned, deadline=truncated)
+                capture_health.capture(frames, frames if interrupted else planned, deadline=truncated,
+                                       **({"fault": True} if partial_failure else {}))
 
             stats_name = (
                 "totality"
@@ -951,7 +957,7 @@ def main() -> int:
             if interrupted:
                 log(f'INFO phase="{_phase_label(window)}" capture interrupted after {frames} frames')
                 return False
-            if planned is not None and frames != planned:
+            if partial_failure or (planned is not None and frames != planned):
                 if truncated:
                     log(
                         f'INFO phase="{_phase_label(window)}" stage=photo '
@@ -968,17 +974,17 @@ def main() -> int:
                     log(
                         f'ERROR phase="{_phase_label(window)}" stage=photo '
                         f"captured={frames}/{planned}"
+                        + (" reason=group_failure" if partial_failure else "")
                     )
-            exposure_text = "".join(
-                f"[{value}]" for value in planned_speeds[:max(0, int(frames))]
-            )
+            exposure_text = ("" if partial_failure or getattr(prepared, "long_first", False) else
+                             "".join(f"[{value}]" for value in planned_speeds[:max(0, int(frames))]))
             photo_text = (
                 f'phase="{_phase_label(window)}" PHOTO frames={frames}'
                 + (f" {exposure_text}" if exposure_text else "")
             )
             # A deadline refusal is already described by the truncation log.
             # Do not publish a PHOTO event for a group that never fired.
-            if frames or not truncated:
+            if frames or not (truncated or partial_failure):
                 log(
                     f"TRIGGER_PHOTO {photo_log_level(window, photo_instant)} "
                     f"{photo_text}"

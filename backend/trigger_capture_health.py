@@ -18,13 +18,18 @@ class CaptureHealth:
     def publish(self, *, final=False):
         self.log(PREFIX + json.dumps(dict(self.state, final=bool(final)), separators=(",", ":")))
 
-    def capture(self, frames, planned, *, deadline=False):
+    def capture(self, frames, planned, *, deadline=False, fault=False):
         frames = max(0, int(frames or 0))
         missing = max(0, int(planned) - frames) if planned is not None else 0
         self.state["confirmed_frames"] += frames
         if frames:
             self.state["last_capture_utc"] = datetime.now(timezone.utc).isoformat()
-        if deadline:
+        if fault:
+            self.error(f"PHOTO group failure: reported {frames}/{planned}", missed=1,
+                       missing=missing, publish=False)
+            if frames:
+                self.state["capture_health"] = "degraded"
+        elif deadline:
             # Expected safety behavior at a phase boundary, not a camera fault.
             self.state["deadline_truncations"] += 1
             self.state["deadline_omitted_frames"] += missing
