@@ -155,7 +155,7 @@
             <summary>Share camera characterization</summary>
             <p class="maintenance-note">Export saved model data for community review. No camera identity or credentials are included.</p>
             <button type="button" class="btn" onclick="refreshCameraCommunity()">Refresh saved references</button>
-            <select id="community-camera-select" class="config-file-select" aria-label="Saved camera reference"></select>
+            <select id="community-camera-select" class="config-file-select file-select-chevron" aria-label="Saved camera reference"></select>
             <div class="characterization-actions">
               <button type="button" class="btn" onclick="exportCameraCommunity()">Export ZIP</button>
               <button type="button" class="btn btn-primary" id="community-github-start" onclick="startCameraCommunity()" disabled>Contribute to GitHub</button>
@@ -1395,7 +1395,7 @@
         <div class="trigger-prepare-row">
           <div class="field">
             <label for="trigger-mode-select">Sequence mode</label>
-            <select id="trigger-mode-select" class="config-file-select" onchange="triggerSelectionChanged()">
+            <select id="trigger-mode-select" class="config-file-select file-select-chevron" onchange="triggerSelectionChanged()">
               <option value="debug">DEBUG</option>
               <option value="dry-run">DRY-RUN</option>
               <option value="d-day" selected>D-DAY</option>

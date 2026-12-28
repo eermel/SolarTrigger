@@ -32,3 +32,12 @@ def test_device_plugin_selects_use_chevron_wrapper():
         "Each Devices plugin label must be followed by a .select-chev wrapper "
         "containing its selectable field"
     )
+
+
+def test_community_and_sequence_mode_selects_have_uniform_chevron():
+    for identifier in ("community-camera-select", "trigger-mode-select"):
+        match = re.search(r'<select\b[^>]*\bid="' + identifier + r'"[^>]*>', INDEX)
+        assert match, f"Missing selector {identifier}"
+        classes = re.search(r'\bclass="([^"]*)"', match.group(0))
+        assert classes, f"Missing classes for {identifier}"
+        assert {"config-file-select", "file-select-chevron"} <= set(classes.group(1).split())
