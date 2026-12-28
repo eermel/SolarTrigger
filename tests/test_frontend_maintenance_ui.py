@@ -49,12 +49,15 @@ def test_system_tab_has_camera_update_ui_config_log_and_about_sections():
     assert '<div class="system-section-title">Log</div>' in log_section
     assert 'id="camera-add-log"' in log_section
 
-    # About is the last System subsection, outside collapsible Advanced settings.
-    assert "</details>" in log_section
+    # Log and About are both inside the same collapsible Advanced settings.
+    advanced = source.index('<details class="system-advanced"><summary>Advanced settings</summary>')
+    assert advanced < update < log < about < source.index("</details>", advanced) < log_end
+    assert "</details>" not in log_section
     about_section = source[about:log_end]
     assert '<div class="system-section-title">About</div>' in about_section
     assert '<a href="https://github.com/eermel/SolarTrigger" target="_blank" rel="noopener noreferrer"' in about_section
     assert "<details" not in about_section
+    assert about_section.rstrip().endswith("</details>")
     assert 'data-system-section=' not in about_section[len('data-system-section="about"'):]
 
     system_section = source[camera:log_end]
