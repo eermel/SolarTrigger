@@ -340,9 +340,9 @@ new characterization. A new full characterization atomically publishes
 the model reference and invalidates earlier checks by reference digest.
 
 The fresh-install and update ZIPs ship the measured A7 V (SDK model
-`ILCE-7M5`, Wi-Fi) reference from 2026-12-20, including its 70 cells, 210
-confirmed capture operations (426 RAW frames), original evidence and exact
-reference digest `b1130e81d956634b4a7f282de467edafcadfa884d860124155b1f052e51b64a5`.
+`ILCE-7M5`, Wi-Fi) reference from 2026-12-23, including its 15 cells, 45
+confirmed capture operations (171 RAW frames), original evidence and exact
+reference digest `9479a399cf5a7827097c367d678f9ac17d248949c5a16a4db1df9168122eb748`.
 It is stored in the immutable release under
 `configs/sony_wifi_references/models/`, not in a physical-camera registry.
 Resolution prefers the locally characterized model, then a unique valid

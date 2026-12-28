@@ -10,7 +10,7 @@ from backend.sony_wifi_qualification import load_production
 
 MODEL = "ILCE-7M5"
 NEW_MAC = "02:00:00:00:00:99"
-DIGEST = "b1130e81d956634b4a7f282de467edafcadfa884d860124155b1f052e51b64a5"
+DIGEST = "9479a399cf5a7827097c367d678f9ac17d248949c5a16a4db1df9168122eb748"
 
 
 class ShippedSonyReferenceTests(unittest.TestCase):
@@ -28,15 +28,15 @@ class ShippedSonyReferenceTests(unittest.TestCase):
     def test_exact_recorded_measurements_and_cross_camera_reuse(self):
         result = profile.load_candidate(NEW_MAC, MODEL, self.directory)
         self.assertEqual(profile.reference_digest(result), DIGEST)
-        self.assertEqual(len(result["cells"]), 70)
-        self.assertEqual(len(result["observations"]), 210)
-        self.assertEqual(sum(row.get("frames", 1) for row in result["observations"]), 426)
+        self.assertEqual(len(result["cells"]), 15)
+        self.assertEqual(len(result["observations"]), 45)
+        self.assertEqual(sum(row.get("frames", 1) for row in result["observations"]), 171)
         self.assertNotEqual(result["mac_address"], NEW_MAC)
         law = profile.timing_model(result)
-        self.assertEqual(law["set_overhead_ms"], 1000)
-        self.assertEqual(law["single_eclipse_overhead_ms"], 2000)
-        self.assertEqual(law["bracket_overhead_ms"], 1750)
-        self.assertEqual(law["bracket_inter_image_ms"], 200)
+        self.assertEqual(law["set_overhead_ms"], 800)
+        self.assertEqual(law["single_eclipse_overhead_ms"], 1700)
+        self.assertEqual(law["bracket_overhead_ms"], 1700)
+        self.assertEqual(law["bracket_inter_image_ms"], 150)
         # Reconstruct the reference-check selection from the measured SDK
         # capabilities, not invented exposure choices.
         raw = [dict(name=name, **properties)
