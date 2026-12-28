@@ -112,8 +112,9 @@ exact scoped IPC lease must be positively verified as drained and revoked.
 If this proof is missing, recovery is refused; another RIG is unaffected.
 An ambiguous operation is never replayed: scheduled recovery admits future
 slots only, and emergency recovery constructs new capture intents. Failure to
-spawn/admit a new scheduler, invalid frozen inputs, STOP and a different
-Linux boot remain terminal or non-recoverable conditions. The emergency
+spawn/admit a new scheduler, invalid frozen inputs and STOP remain terminal
+or non-recoverable conditions. A different Linux boot requires the additional
+RC7 reboot proof described below. The emergency
 setup and every full retry publish their own setup heartbeat and completion
 or failure, with the longer Sony SDK setup allowance where needed.
 
@@ -168,8 +169,8 @@ watchdog configuration so pre-watchdog releases do not restart repeatedly.
 The runtime's same-boot recovery claim is counted durably without a one-shot
 cap. Installation/upgrades set a dedicated systemd drop-in to remove the
 start-burst limit while retaining the two-second service restart delay.
-Rollback to an older release removes that drop-in. Reboot recovery is not
-enabled.
+Rollback to an older release removes that drop-in. See the RC7 reboot
+recovery contract below for recovery across Linux boot identities.
 
 ## Same-boot execution time and GPS (lot 4)
 
@@ -180,8 +181,9 @@ different wall clock. Camera IPC converts scheduled phase deadlines to the
 monotonic clock using that anchor, as before. Recovery inspects the actual
 frozen Photo Setup and circumstances to determine the original TEND, including
 the configured margin and midnight rollover. A missing, malformed or
-different-boot anchor refuses scheduled recovery; no legacy journal is
+different-boot anchor cannot be restored directly; no legacy journal is
 silently re-anchored. Normal emergency Totality remains clock-independent.
+The explicit RC7 reboot procedure below is the only way to replace an anchor.
 Simulation retains its virtual clock and is not automatically recovered;
 lease safety and future-only capture admission are unchanged. Diagnostic wall-clock log
 timestamps are not redefined by the execution anchor.
@@ -281,3 +283,55 @@ frames were reported. The scheduler does not print a guessed prefix of
 shutter speeds for a failed or reordered bracket. These frame counts retain
 the adapter's existing semantics: in particular D850 timed-budget returns
 do not establish card-file confirmation.
+
+### RC7 hardening lot 4: recovery after power loss / reboot
+
+An active real run can recover on a new Linux boot only with a known previous
+boot identity, an original UTC/monotonic anchor, an intact durable snapshot
+(including the RIG configuration), and a fresh UTC source. The runtime reads
+local gpsd (127.0.0.1:2947) directly; neither the saved GPS-synced flag, the
+system RTC nor an internet connection is used as evidence. Three distinct,
+advancing mode-2/3 TPV timestamps from the same receiver, with consistent
+monotonic arrival cadence, are required. Repeated/cached reports, invalid
+fixes, jumps and missing evidence cannot authorize recovery.
+
+The acquisition has a single 30-second monotonic limit across reconnects
+and is shared by all eligible RIGs. Same-boot runs are recovered first.
+A missing proof produces RECOVERY_CLOCK_UNVERIFIED rather than starting
+from an uncertain clock. During this startup wait the runtime RPC endpoint
+is not yet ready; a deliberate SIGTERM cancels pending recovery and
+persists STOP instead. A GPS cold start exceeding this budget therefore
+requires manual recovery after the runtime is ready. This is a deliberately
+bounded fail-closed policy, not an assurance of uninterrupted photography.
+
+The runtime verifies the frozen original eclipse date and actual schedule,
+including its configured margins and midnight rollover. A fresh clock
+predating the original anchor or too close to/after the end of the
+original window cannot authorize recovery. The journal atomically replaces
+the boot ID and monotonic/UTC mapping while retaining the original run ID,
+snapshot, selection, and incremented recovery counters. A crash after
+that claim is handled by same-boot recovery. STOP, a terminal journal,
+non-real runs, missing legacy metadata and modified snapshots cannot
+be resurrected. Snapshot files and their directory entries are fsynced
+before journal activation; this reduces, but cannot eliminate, media or
+power-loss corruption. No historical capture request is replayed.
+Recovered children use the existing future-slot and lease admission rules.
+
+A scheduled run also freezes its emergency Photo Setup. If an operator
+override was persisted before reboot, automatic recovery requires that
+frozen emergency configuration and the original C3 contact. Recovered
+emergency PHOTO admission is bounded by C3 minus a two-second guard,
+including across child crashes and subsequent runtime restarts. A delayed
+camera setup or preparation cannot authorize a PHOTO after that cutoff,
+and the existing camera IPC monotonic deadline applies to admitted groups.
+A standalone Emergency Totality run has no verified eclipse horizon and
+is never automatically resurrected on a new boot. Freshly operator-requested
+emergency mode and existing same-boot emergency behavior otherwise remain
+unchanged.
+
+The GPS proof reanchors the execution clock, not CLOCK_REALTIME or the
+persisted GPS certification; the UI and wall-clock diagnostic timestamps
+may still need system-clock synchronization. The arrival cadence check
+and two-second guard are not a hardware-qualified absolute GPS latency
+bound. The actual GPS receiver, Pi power recovery, Sony reconnection and
+capture deadlines must be tested together before production qualification.

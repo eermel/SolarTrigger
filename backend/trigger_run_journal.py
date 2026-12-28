@@ -137,6 +137,7 @@ class TriggerRunJournal:
             for counter_name in (
                 "runtime_recovery_count",
                 "child_recovery_count",
+                "reboot_recovery_count",
             ):
                 value = entry.get(counter_name, 0)
                 if (
@@ -275,6 +276,27 @@ class TriggerRunJournal:
         except RuntimeError:
             return None
 
+    def claim_reboot_recovery(self, *, rig_id: int, run_id: str,
+                              previous_boot: str, previous_anchor: dict,
+                              new_anchor: dict) -> dict | None:
+        """Atomically replace the boot-specific clock and claim this same run."""
+        def mutate(entry):
+            boot = self.boot_id
+            if (not boot or not previous_boot or boot == previous_boot
+                    or entry.get("boot_id") != previous_boot
+                    or entry.get("clock_anchor") != previous_anchor
+                    or new_anchor.get("boot_id") != boot):
+                raise RuntimeError("reboot recovery identity changed")
+            entry["boot_id"] = boot
+            entry["clock_anchor"] = copy.deepcopy(new_anchor)
+            entry["runtime_recovery_count"] = entry.get("runtime_recovery_count", 0) + 1
+            entry["reboot_recovery_count"] = entry.get("reboot_recovery_count", 0) + 1
+
+        try:
+            return self._mutate_active(rig_id, run_id, mutate)
+        except RuntimeError:
+            return None
+
     def note_child_recovery(
         self,
         *,
@@ -323,6 +345,7 @@ class TriggerRunJournal:
         failure_code: str | None = None,
         detail: str | None = None,
         exit_code=None,
+        active_only: bool = False,
     ) -> dict | None:
         if status not in FINAL_STATUSES:
             raise ValueError(f"invalid final trigger status: {status}")
@@ -333,6 +356,8 @@ class TriggerRunJournal:
             if not isinstance(entry, dict):
                 return None
             if run_id is not None and entry.get("run_id") != run_id:
+                return None
+            if active_only and entry.get("status") != ACTIVE_STATUS:
                 return None
             entry["status"] = status
             entry["updated_utc"] = utc_now_iso()

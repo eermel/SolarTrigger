@@ -2,13 +2,15 @@ from __future__ import annotations
 from pathlib import Path
 from contextlib import nullcontext
 import hashlib
+import math
 import re
 import json, os, shutil, signal, subprocess, sys, threading, time, uuid
 from threading import Thread as _HeartbeatThread
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from backend.timeline import build_timeline, sequence_seconds
 from backend.phase_trigger import build_phase_schedule
 from backend.trigger_runtime import RuntimeClock, CLOCK_ANCHOR_ENV
+from backend.reboot_recovery_clock import parse_utc
 from backend.trigger_capture_health import CaptureHealth, decode_health, merge_health, incomplete
 from backend.trigger_heartbeat import (
     DEFAULT_HEARTBEAT_TIMEOUT_S,
@@ -356,6 +358,7 @@ class TriggerService:
         self._active_photo_paths = {}
         self._active_exposure_opt_paths = {}
         self._active_rig_config_paths = {}
+        self._active_emergency_photo_paths = {}
         self._validated_input_bytes_by_rig = {}
         self._snapshot_ids_by_rig = {}
         self.snapshot_root = (
@@ -402,6 +405,7 @@ class TriggerService:
             "photo": self._active_photo_paths.get(rig_id),
             "exposure_opt": self._active_exposure_opt_paths.get(rig_id),
             "rig_config": self._active_rig_config_paths.get(rig_id),
+            "emergency_photo": getattr(self, "_active_emergency_photo_paths", {}).get(rig_id),
         }
         fingerprints = {}
         for role, path in paths.items():
@@ -419,6 +423,7 @@ class TriggerService:
         "photo": "photo.json",
         "exposure_opt": "exposure_opt.json",
         "rig_config": "rig_config.json",
+        "emergency_photo": "emergency_photo.json",
     }
 
     def _snapshot_dir(self, snapshot_id):
@@ -447,6 +452,14 @@ class TriggerService:
             os.fsync(handle.fileno())
         os.replace(tmp, path)
 
+    @staticmethod
+    def _sync_snapshot_directory(path):
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
     def _freeze_run_inputs(self, rig_id, snapshot_id, rig_config=None):
         payloads = dict(
             self._validated_input_bytes_by_rig.get(rig_id) or {}
@@ -457,10 +470,16 @@ class TriggerService:
                 "TRIGGER_INPUTS_NOT_LOADED",
             )
 
+        # Emergency override is an input to a scheduled run too. Freeze it
+        # alongside the schedule so reboot/child recovery cannot change it.
+        emergency = self.product_configs_dir / "emergency" / "photo_totality.json"
+        if "circumstances" in payloads and emergency.is_file():
+            payloads["emergency_photo"] = emergency.read_bytes()
+
         directory = self._snapshot_dir(snapshot_id)
         directory.mkdir(parents=True, exist_ok=True)
         frozen = {}
-        for role in ("circumstances", "photo", "exposure_opt"):
+        for role in ("circumstances", "photo", "exposure_opt", "emergency_photo"):
             data = payloads.get(role)
             if data is None:
                 continue
@@ -482,6 +501,14 @@ class TriggerService:
             self._write_snapshot_file(path, encoded)
             frozen["rig_config"] = path
 
+        # Commit directory entries before the durable journal points at them.
+        # The whole path may have been created by mkdir(parents=True).
+        for parent in (directory, self.snapshot_root, self.snapshot_root.parent,
+                       self.snapshot_root.parent.parent, self.project_dir):
+            self._sync_snapshot_directory(parent)
+
+        if "emergency_photo" in frozen:
+            self._active_emergency_photo_paths[rig_id] = frozen["emergency_photo"]
         if "circumstances" in frozen:
             self._active_circumstances_paths[rig_id] = frozen["circumstances"]
         if "photo" in frozen:
@@ -505,6 +532,8 @@ class TriggerService:
             if path.is_file():
                 paths[role] = path
 
+        if "emergency_photo" in paths:
+            self._active_emergency_photo_paths[rig_id] = paths["emergency_photo"]
         if "circumstances" in paths:
             self._active_circumstances_paths[rig_id] = paths["circumstances"]
         if "photo" in paths:
@@ -718,8 +747,57 @@ class TriggerService:
             time.sleep(min(0.1, remaining))
         return False
 
+    def prepare_reboot_recovery(self, entry, proof):
+        """Check frozen inputs and the original absolute window before reanchoring."""
+        rig_id = int(entry["rig_id"])
+        old = entry.get("clock_anchor")
+        try:
+            if not isinstance(old, dict) or old.get("boot_id") != entry.get("boot_id"):
+                raise ValueError("original clock absent")
+            original_utc = parse_utc(old.get("utc"))
+            mono = old.get("monotonic_s")
+            if (isinstance(mono, bool) or not isinstance(mono, (int, float))
+                    or not math.isfinite(mono) or mono < 0):
+                raise ValueError("original monotonic clock invalid")
+            original_date = date.fromisoformat(old.get("execution_date", original_utc.date().isoformat()))
+            clock = self._recovery_clock(proof)
+            now = clock.now()
+            if now < original_utc.replace(tzinfo=None):
+                raise ValueError("fresh UTC predates the original execution clock")
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise TriggerValidationError(str(exc), "RECOVERY_CLOCK_UNVERIFIED") from exc
+
+        try:
+            paths, _ = self._restore_run_snapshot(
+                rig_id, entry["snapshot_id"], entry["input_fingerprints"],
+            )
+            required = {"circumstances", "photo", "exposure_opt", "rig_config"}
+            if entry.get("totality_only") or entry.get("mode") == "totality_override":
+                required.add("emergency_photo")
+            if not required <= paths.keys():
+                raise TriggerValidationError("Incomplete frozen schedule.", "RECOVERY_INPUTS_CHANGED")
+            ecl = json.loads(paths["circumstances"].read_text(encoding="utf-8"))
+            if ecl.get("_date") != original_date.isoformat():
+                raise TriggerValidationError("Frozen eclipse date differs from original run.", "RECOVERY_INPUTS_CHANGED")
+            timeline = build_timeline(ecl, fallback_date=original_date)
+            photo = json.loads(paths["photo"].read_text(encoding="utf-8"))
+            schedule = build_phase_schedule(timeline, photo, honor_timeline_bounds=ecl.get("_debug_scenario") is True)
+            # Emergency mode does not normally use a clock. A reboot must
+            # not resurrect it after the original eclipse's totality window.
+            end = timeline.get("C3") if entry.get("totality_only") or entry.get("mode") == "totality_override" else schedule.tend
+            if end is None or now + timedelta(seconds=2) >= end:
+                raise TriggerValidationError("Original recovery window has ended.", "RECOVERY_WINDOW_ENDED")
+            anchor = {**proof, "execution_date": original_date.isoformat()}
+            if entry.get("totality_only") or entry.get("mode") == "totality_override":
+                anchor["reboot_emergency_deadline_utc"] = (
+                    end - timedelta(seconds=2)
+                ).replace(tzinfo=timezone.utc).isoformat()
+            return anchor
+        finally:
+            self._clear_active_inputs(rig_id)
+
     def recover_persisted_run(self, entry):
-        # Resume one same-boot persisted run without replaying past phases.
+        # Resume a verified persisted run without replaying past phases.
         if not isinstance(entry, dict):
             raise TriggerValidationError("Invalid recovery journal entry.", "RECOVERY_INVALID")
         rig_id = int(entry.get("rig_id"))
@@ -739,12 +817,17 @@ class TriggerService:
                 "RECOVERY_INPUTS_UNVERIFIED",
             )
         if entry.get("totality_only") is True or entry.get("mode") == "totality_override":
+            anchor = entry.get("clock_anchor")
+            bounded = isinstance(anchor, dict) and "reboot_emergency_deadline_utc" in anchor
+            if bounded:
+                anchor = self.prepare_reboot_recovery(entry, anchor)
             return self.start_totality_only(
                 rig_id=rig_id,
                 _recovery=True,
                 _run_id=run_id,
                 _recovery_snapshot_id=snapshot_id,
                 _recovery_input_fingerprints=input_fingerprints,
+                **({"_recovery_clock_anchor": anchor} if bounded else {}),
             )
         if entry.get("mode") != "real":
             raise TriggerValidationError(
@@ -1019,6 +1102,7 @@ class TriggerService:
             "_active_photo_paths",
             "_active_exposure_opt_paths",
             "_active_rig_config_paths",
+            "_active_emergency_photo_paths",
             "_validated_input_bytes_by_rig",
             "_snapshot_ids_by_rig",
         ):
@@ -1245,7 +1329,7 @@ class TriggerService:
                         selected=selected,
                         strict_circumstances_date=not (simulate or dry_run),
                         _resolved_paths=restored_paths,
-                        _execution_date=datetime.fromisoformat(clock_anchor["utc"]).date(),
+                        _execution_date=date.fromisoformat(clock_anchor.get("execution_date", datetime.fromisoformat(clock_anchor["utc"]).date().isoformat())),
                     )
                     if not self._recovery_window_open(rig_id, clock_anchor):
                         raise TriggerValidationError("Original execution timeline has ended.", "RECOVERY_WINDOW_ENDED")
@@ -1686,8 +1770,13 @@ class TriggerService:
             env=self._subprocess_env(ipc_session)
             env["SET_TRIGGER_RIG_ID"] = str(rig_id)
             env.pop(CLOCK_ANCHOR_ENV, None)
-            if clock_anchor is not None and not totality_only and not simulate:
-                env[CLOCK_ANCHOR_ENV] = json.dumps(clock_anchor)
+            env.pop("SOLARTRIGGER_EMERGENCY_PHOTO", None)
+            emergency_path = getattr(self, "_active_emergency_photo_paths", {}).get(rig_id)
+            if emergency_path is not None:
+                env["SOLARTRIGGER_EMERGENCY_PHOTO"] = str(emergency_path)
+            if clock_anchor is not None and not simulate:
+                if not totality_only or "reboot_emergency_deadline_utc" in clock_anchor:
+                    env[CLOCK_ANCHOR_ENV] = json.dumps(clock_anchor)
             if recovering or recovery_attempt:
                 env["SOLARTRIGGER_RESUME_FUTURE"] = "1"
             if getattr(self, "audio_supervisor", None) is not None:
@@ -2017,9 +2106,10 @@ class TriggerService:
                         )
 
                 process_still_alive = proc is not None and proc.poll() is None
+                bounded_emergency = totality_only and isinstance(clock_anchor, dict) and "reboot_emergency_deadline_utc" in clock_anchor
                 recovery_window_open = (
-                    True
-                    if totality_only
+                    self._bounded_emergency_open(clock_anchor) if bounded_emergency
+                    else True if totality_only
                     else self._recovery_window_open(rig_id, clock_anchor)
                 )
                 with self._lock:
@@ -2078,6 +2168,7 @@ class TriggerService:
                     and not manual_stop_requested
                     and not simulate
                     and not dry_run
+                    and (not bounded_emergency or recovery_window_open)
                     and self._child_recovery_safe(
                         rig_id=rig_id,
                         totality_only=recovery_totality,
@@ -2135,6 +2226,7 @@ class TriggerService:
                                 _recovery_input_fingerprints=input_fingerprints,
                                 _child_recovery_attempt=recovery_attempt + 1,
                                 _admission_cancelled=lambda: self._manual_stop_requested_by_rig[rig_id],
+                                **({"_recovery_clock_anchor": clock_anchor} if bounded_emergency else {}),
                             )
                             recovered = recovered == "started"
                         else:
@@ -2410,11 +2502,23 @@ class TriggerService:
         self._log_rig(rig_id, "Emergency Totality requested (audio preserved).", "warning")
         return True
 
+    @staticmethod
+    def _bounded_emergency_open(anchor):
+        try:
+            now = RuntimeClock.from_anchor(anchor).now()
+            end = parse_utc(anchor["reboot_emergency_deadline_utc"]).replace(tzinfo=None)
+            return now < end
+        except (ValueError, KeyError, TypeError, OverflowError):
+            return False
+
     def start_totality_only(self, rig_id=1, _recovery=False, _run_id=None,
                             _child_recovery_attempt=0,
                             _recovery_input_fingerprints=None,
-                            _recovery_snapshot_id=None, _admission_cancelled=None):
+                            _recovery_snapshot_id=None, _admission_cancelled=None,
+                            _recovery_clock_anchor=None):
         """Start emergency Totality now, or preempt an existing photo run."""
+        if _recovery_clock_anchor is not None and not self._bounded_emergency_open(_recovery_clock_anchor):
+            raise TriggerValidationError("Recovered emergency totality window ended.", "RECOVERY_WINDOW_ENDED")
         if (
             not isinstance(rig_id, int)
             or isinstance(rig_id, bool)
@@ -2539,6 +2643,7 @@ class TriggerService:
                     "input_fingerprints": self._active_input_fingerprints(rig_id),
                     "recovery_attempt": _child_recovery_attempt,
                     "recovering": _recovery,
+                    "clock_anchor": _recovery_clock_anchor,
                 },
                 name=f"totality-only-process-rig-{rig_id}",
                 daemon=True,

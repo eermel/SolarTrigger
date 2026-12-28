@@ -455,7 +455,8 @@ class SonySessionSupervisor:
             self._op_lock.release()
 
     def execute_qualified_group(self, group, identity, *, target_monotonic=None,
-                                deadline_monotonic=None, timing_tolerance_ms=None, allow_verified_skip=False, asap=False):
+                                deadline_monotonic=None, timing_tolerance_ms=None, allow_verified_skip=False,
+                                asap=False, bounded_asap=False):
         """One scheduler SET/PHOTO group, with hardware admission deadline.
 
         This path is used by the explicitly authorized phase-qualification
@@ -463,7 +464,13 @@ class SonySessionSupervisor:
         guard. Never retry a failed or uncertain release.
         """
         from backend.sony_wifi_profile import _confirmed_result
-        if asap and any(value is not None for value in (target_monotonic, deadline_monotonic, timing_tolerance_ms)):
+        if bounded_asap:
+            if (not asap or target_monotonic is not None or timing_tolerance_ms is not None
+                    or isinstance(deadline_monotonic, bool)
+                    or not isinstance(deadline_monotonic, (int, float))
+                    or not math.isfinite(deadline_monotonic)):
+                raise SonyBridgeError("INVALID_EMERGENCY_INTENT")
+        elif asap and any(value is not None for value in (target_monotonic, deadline_monotonic, timing_tolerance_ms)):
             raise SonyBridgeError("INVALID_EMERGENCY_INTENT")
         now = time.monotonic
         set_s, photo_s = group.set_ms/1000, group.photo_ms/1000

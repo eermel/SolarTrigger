@@ -384,6 +384,8 @@ def run_emergency_totality(
     heartbeat_fn=lambda _stage: None,
     capture_health=None,
     setup_timeout_s: float | None = None,
+    recovery_clock: RuntimeClock | None = None,
+    recovery_deadline: datetime | None = None,
 ) -> dict[str, int]:
     """Run the last-resort Totality sequence without wall-clock dependencies.
 
@@ -436,6 +438,18 @@ def run_emergency_totality(
         else:
             heartbeat_fn("phase.setup.begin", timeout_s=setup_timeout_s)
 
+    # An automatic emergency recovery after a reboot is not a new
+    # operator override: its original absolute C3 cutoff is mandatory.
+    recovery_end = None
+    if recovery_deadline is not None:
+        if recovery_clock is None:
+            raise ValueError("bounded emergency recovery requires an execution clock")
+        recovery_end = time.monotonic() + recovery_clock.remaining(
+            recovery_deadline.astimezone(timezone.utc).replace(tzinfo=None)
+        )
+        if time.monotonic() >= recovery_end:
+            return {"photos": 0, "errors": 0}
+
     heartbeat_fn("emergency.begin")
     camera_configured = False
     setup_begin()
@@ -470,6 +484,8 @@ def run_emergency_totality(
         if duration_s is None
         else started_monotonic + duration_s
     )
+    if recovery_end is not None:
+        end_monotonic = recovery_end if end_monotonic is None else min(end_monotonic, recovery_end)
     next_capture_monotonic = started_monotonic
 
     while not stopped.is_set():
@@ -509,7 +525,7 @@ def run_emergency_totality(
                     f"capture will still be attempted: {type(exc).__name__}: {exc}"
                 )
 
-        if stopped.is_set():
+        if stopped.is_set() or (end_monotonic is not None and time.monotonic() >= end_monotonic):
             break
         cycle_started_monotonic = time.monotonic()
         intent = CaptureIntent(
@@ -522,8 +538,8 @@ def run_emergency_totality(
             # compatibility.  A fixed constant is used deliberately: it is
             # metadata only and cannot couple emergency capture to wall time.
             target_time=EMERGENCY_TARGET_SENTINEL_UTC,
-            deadline=None,
-            overflow_policy=None,
+            deadline=recovery_deadline,
+            overflow_policy="truncate" if recovery_deadline is not None else None,
             origin="emergency_totality",
             request_id=uuid.uuid4().hex,
         )
@@ -531,22 +547,24 @@ def run_emergency_totality(
         try:
             heartbeat_fn("capture.prepare.begin")
             prepared = camera.prepare_capture(intent)
-            if stopped.is_set():
+            if stopped.is_set() or (recovery_end is not None and time.monotonic() >= recovery_end):
                 discard = getattr(camera, "discard_prepared", None)
                 if callable(discard):
                     discard(prepared)
                 break
             _pulse_capture_begin(heartbeat_fn, prepared)
-            result = camera.trigger_prepared(prepared, deadline=None)
+            result = camera.trigger_prepared(prepared, deadline=recovery_deadline)
             heartbeat_fn("capture.end")
             frames = max(0, int(getattr(result, "frames", 0) or 0))
             planned = getattr(result, "planned", None)
             stats["photos"] += frames
             interrupted = getattr(result, "detail", "") == "interrupted"
             partial_failure = getattr(result, "detail", "") == "partial_failure"
+            cutoff_truncation = recovery_deadline is not None and getattr(result, "detail", "") == "deadline"
             if capture_health is not None and (not interrupted or frames):
-                capture_health.capture(frames, frames if interrupted else planned, **({"fault": True} if partial_failure else {}))
-            if partial_failure or (not interrupted and planned is not None and frames != planned):
+                capture_health.capture(frames, frames if interrupted else planned,
+                                       **({"fault": True} if partial_failure else {"deadline": True} if cutoff_truncation else {}))
+            if partial_failure or (not interrupted and not cutoff_truncation and planned is not None and frames != planned):
                 stats["errors"] += 1
                 log_fn(
                     'ERROR phase="Totality" stage=photo '
@@ -614,19 +632,28 @@ def main() -> int:
         raise ValueError("totality-only cannot be combined with simulation or dry-run")
 
     clock = None
-    if not args.totality_only:
+    recovery_deadline = None
+    anchor = os.environ.get(CLOCK_ANCHOR_ENV)
+    if args.totality_only and anchor:
+        bounded_anchor = json.loads(anchor)
+        from backend.reboot_recovery_clock import parse_utc
+        recovery_deadline = parse_utc(bounded_anchor["reboot_emergency_deadline_utc"])
+        clock = RuntimeClock.from_anchor(bounded_anchor)
+    elif not args.totality_only:
         clock = RuntimeClock()
-        anchor = os.environ.get(CLOCK_ANCHOR_ENV)
         if anchor and not args.simulate:
             clock.restore_anchor(json.loads(anchor))
         else:
             clock.configure(args.simulate, args.speed)
 
     photo_setup = load_json(args.camera, "Photo Setup")
-    emergency_photo_setup = load_json(
-        str(EMERGENCY_PHOTO_CONFIG),
-        "Emergency Totality Photo Setup",
-    )
+    if args.totality_only and photo_setup.get("config_type") == "emergency_totality_photo_setup":
+        emergency_photo_setup = photo_setup
+    else:
+        emergency_photo_setup = load_json(
+            os.environ.get("SOLARTRIGGER_EMERGENCY_PHOTO", str(EMERGENCY_PHOTO_CONFIG)),
+            "Emergency Totality Photo Setup",
+        )
     exposure_opt = (
         {}
         if args.totality_only
@@ -1058,6 +1085,8 @@ def main() -> int:
                 heartbeat_fn=heartbeat.pulse,
                 capture_health=capture_health,
                 setup_timeout_s=150.0 if sony_scheduled else None,
+                recovery_clock=clock if recovery_deadline is not None else None,
+                recovery_deadline=recovery_deadline,
             )
         else:
             try:

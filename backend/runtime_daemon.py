@@ -45,6 +45,7 @@ from backend.runtime_rpc import (
 )
 from backend.state_store import StateStore
 from backend.trigger_service import TriggerService, TriggerValidationError
+from backend.reboot_recovery_clock import acquire_reboot_clock
 from backend.trigger_operator import TriggerOperator
 from backend.runtime_watchdog import RuntimeWatchdog
 from backend.runtime_health import HostHealth, RuntimeHealthMonitor
@@ -407,8 +408,8 @@ class RuntimeController:
         self._recover_active_trigger_runs()
 
     def _recover_active_trigger_runs(self):
-        # Recover active runs only inside the same Linux boot. Each claim is
-        # counted durably; systemd spaces runtime restarts.
+        # Same-boot restarts reuse the original monotonic clock. A new
+        # boot needs fresh UTC evidence and an atomic new anchor.
         current_boot = self.run_journal.boot_id
         try:
             active_entries = self.run_journal.active_entries()
@@ -416,70 +417,88 @@ class RuntimeController:
             self._publish_recovery_journal_invalid(exc)
             return
 
-        for entry in active_entries:
+        proof = None
+        proof_attempted = False
+        cancelled = getattr(self, "_startup_recovery_cancelled", None)
+
+        def fail(entry, code, detail):
+            rig_id = entry["rig_id"]
+            finished = self.run_journal.finish(
+                rig_id=rig_id, run_id=entry["run_id"], status="failed",
+                failure_code=code, detail=detail, active_only=True,
+            )
+            if finished is not None:
+                self.trigger.publish_external_failure(rig_id, code, detail)
+            else:
+                # The admission path may already have finalized START_FAILED.
+                # Publish that exact failure, never an old STOP or newer run.
+                existing = self.run_journal.snapshot()["rigs"].get(str(rig_id), {})
+                if existing.get("run_id") == entry["run_id"] and existing.get("status") == "failed":
+                    self.trigger.publish_external_failure(
+                        rig_id, existing.get("failure_code") or code,
+                        existing.get("detail") or detail,
+                    )
+
+        # Recover same-boot rigs first so GPS acquisition for another RIG
+        # cannot delay a still-valid monotonic clock.
+        for entry in sorted(active_entries, key=lambda e: e.get("boot_id") != current_boot):
             rig_id = int(entry.get("rig_id", 0) or 0)
             run_id = entry.get("run_id")
             if not 1 <= rig_id <= 4 or not isinstance(run_id, str):
                 continue
-            if not current_boot or entry.get("boot_id") != current_boot:
-                detail = (
-                    "active trigger journal belongs to another/unknown boot; "
-                    "automatic recovery is forbidden"
-                )
-                self.run_journal.finish(
-                    rig_id=rig_id,
-                    run_id=run_id,
-                    status="failed",
-                    failure_code="RUNTIME_REBOOT_DURING_RUN",
-                    detail=detail,
-                )
-                self.trigger.publish_external_failure(
-                    rig_id, "RUNTIME_REBOOT_DURING_RUN", detail
-                )
+            if cancelled is not None and cancelled():
+                self.run_journal.note_stop_intent(rig_id=rig_id, run_id=run_id)
+                continue
+            cross_boot = entry.get("boot_id") != current_boot or not current_boot
+            if cross_boot and (
+                not current_boot or not entry.get("boot_id")
+                or not isinstance(entry.get("clock_anchor"), dict)
+                or entry["clock_anchor"].get("boot_id") != entry["boot_id"]
+                or not entry.get("snapshot_id") or not entry.get("input_fingerprints")
+            ):
+                fail(entry, "RUNTIME_REBOOT_DURING_RUN",
+                     "No verifiable original boot, clock or frozen schedule; reboot recovery forbidden.")
                 continue
             if entry.get("mode") not in {"real", "totality_override"}:
-                detail = "non-real trigger modes are never automatically recovered"
-                self.run_journal.finish(
-                    rig_id=rig_id,
-                    run_id=run_id,
-                    status="failed",
-                    failure_code="RECOVERY_MODE_UNSAFE",
-                    detail=detail,
-                )
-                self.trigger.publish_external_failure(
-                    rig_id, "RECOVERY_MODE_UNSAFE", detail
-                )
+                fail(entry, "RECOVERY_MODE_UNSAFE", "Non-real trigger modes are never automatically recovered.")
                 continue
-            claimed = self.run_journal.claim_runtime_recovery(
-                rig_id=rig_id,
-                run_id=run_id,
-            )
-            if claimed is None:
-                # The active identity changed (e.g. STOP); never overwrite
-                # a terminal or newer run with a stale recovery failure.
-                continue
-            self._runtime_log(
-                f"RIG {rig_id}: same-boot runtime recovery claimed.",
-                "warning",
-                "trigger",
-                rig_id=rig_id,
-            )
             try:
+                if cross_boot:
+                    if not proof_attempted:
+                        proof_attempted = True
+                        self._runtime_log("Reboot recovery: waiting for fresh local GPS UTC.", "warning", "trigger")
+                        proof = acquire_reboot_clock(**({"cancelled": cancelled} if cancelled is not None else {}))
+                    if cancelled is not None and cancelled():
+                        self.run_journal.note_stop_intent(rig_id=rig_id, run_id=run_id)
+                        continue
+                    if proof is None:
+                        raise TriggerValidationError(
+                            "No fresh GPS UTC within the recovery acquisition budget.",
+                            "RECOVERY_CLOCK_UNVERIFIED",
+                        )
+                    anchor = self.trigger.prepare_reboot_recovery(entry, proof)
+                    claimed = self.run_journal.claim_reboot_recovery(
+                        rig_id=rig_id, run_id=run_id,
+                        previous_boot=entry["boot_id"],
+                        previous_anchor=entry["clock_anchor"], new_anchor=anchor,
+                    )
+                else:
+                    claimed = self.run_journal.claim_runtime_recovery(rig_id=rig_id, run_id=run_id)
+                if claimed is None:
+                    continue
+                if cancelled is not None and cancelled():
+                    self.run_journal.note_stop_intent(rig_id=rig_id, run_id=run_id)
+                    continue
+                self._runtime_log(
+                    f"RIG {rig_id}: {'new-boot GPS' if cross_boot else 'same-boot'} runtime recovery claimed.",
+                    "warning", "trigger", rig_id=rig_id,
+                )
                 result = self.trigger.recover_persisted_run(claimed)
-                if result is False:
+                if result not in (True, "started"):
                     raise RuntimeError("trigger recovery refused start")
             except Exception as exc:
                 detail = f"runtime recovery failed: {type(exc).__name__}: {exc}"
-                self.run_journal.finish(
-                    rig_id=rig_id,
-                    run_id=run_id,
-                    status="failed",
-                    failure_code="RUNTIME_RECOVERY_FAILED",
-                    detail=detail,
-                )
-                self.trigger.publish_external_failure(
-                    rig_id, "RUNTIME_RECOVERY_FAILED", detail
-                )
+                fail(entry, getattr(exc, "code", "RUNTIME_RECOVERY_FAILED"), detail)
 
     def _runtime_log(self, text, level="info", source="runtime", rig_id=None):
         self.log_journal.append(text, level, source, rig_id)
@@ -1510,7 +1529,20 @@ def main(argv=None) -> int:
             runtime_socket_path=args.socket,
         )
         server.controller = controller
+        startup_cancelled = False
+
+        def request_shutdown(signum, frame):
+            nonlocal startup_cancelled
+            startup_cancelled = True
+            LOG.warning("Runtime shutdown requested by signal %s", signum)
+            server.request_serve_forever_exit()
+
+        signal.signal(signal.SIGTERM, request_shutdown)
+        signal.signal(signal.SIGINT, request_shutdown)
+        controller._startup_recovery_cancelled = lambda: startup_cancelled
         controller._restore_trigger_journal_state()
+        if startup_cancelled:
+            return 0
         try:
             from backend.sony_worker_binding import is_sony_sdk
             config = load_rig_configuration()
@@ -1520,12 +1552,8 @@ def main(argv=None) -> int:
         except Exception:
             LOG.warning("Sony startup reconciliation failed")
 
-        def request_shutdown(signum, frame):
-            LOG.warning("Runtime shutdown requested by signal %s", signum)
-            server.request_serve_forever_exit()
-
-        signal.signal(signal.SIGTERM, request_shutdown)
-        signal.signal(signal.SIGINT, request_shutdown)
+        if startup_cancelled:
+            return 0
 
         LOG.info(
             "Standalone runtime ready pid=%s socket=%s",

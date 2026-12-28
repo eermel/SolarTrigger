@@ -192,6 +192,7 @@ class SonyQualificationExecutor:
         self._active = None
         self._prepared = None
         self._prepared_asap = False
+        self._prepared_emergency_deadline = None
         self._failed = False
         self._reference = None
         self.production_evidence = None
@@ -297,11 +298,17 @@ class SonyQualificationExecutor:
     def prepare_capture(self, intent, *, prefer_long=False):
         if self._active is None or self._failed:
             raise SonyBridgeError('SONY_WIFI_INITIALIZATION_REQUIRED')
-        # Emergency Totality uses a protocol-only epoch timestamp. It is
-        # deliberately independent of GPS/wall-clock and has no phase deadline.
+        # Manual emergency remains wall-clock independent. Automatic
+        # post-reboot emergency may carry an explicit truncation deadline,
+        # but still has no scheduled PHOTO target (ASAP).
         asap = intent.origin == "emergency_totality"
+        bounded_asap = (asap and isinstance(intent.deadline, datetime)
+                        and intent.deadline.tzinfo is not None
+                        and intent.deadline.utcoffset() is not None
+                        and intent.overflow_policy == "truncate")
         if asap and (not self.operational_dry_run or intent.phase != "totality"
-                     or intent.deadline is not None or intent.overflow_policy is not None):
+                     or (not bounded_asap and
+                         (intent.deadline is not None or intent.overflow_policy is not None))):
             raise SonyBridgeError('INVALID_EMERGENCY_INTENT')
         model, capabilities, _ = self._active
         if self.operational_dry_run:
@@ -323,6 +330,7 @@ class SonyQualificationExecutor:
             raise SonyBridgeError('TIMED_QUALIFICATION_REQUIRES_ONE_NATIVE_GROUP')
         self._prepared = prepared
         self._prepared_asap = asap
+        self._prepared_emergency_deadline = intent.deadline if bounded_asap else None
         return prepared
 
     def discard_prepared(self, prepared):
@@ -343,7 +351,16 @@ class SonyQualificationExecutor:
             raise SonyBridgeError('STALE_PREPARATION')
         self._prepared = None  # consume before every attempt
         asap, self._prepared_asap = self._prepared_asap, False
-        if asap and (deadline is not None or monotonic_deadline is not None):
+        emergency_deadline, self._prepared_emergency_deadline = self._prepared_emergency_deadline, None
+        bounded_asap = asap and emergency_deadline is not None
+        if bounded_asap:
+            # Require the exact frozen UTC cutoff and the scheduler's
+            # monotonic conversion; never derive it from a stale worker clock.
+            if (deadline != emergency_deadline or isinstance(monotonic_deadline, bool)
+                    or not isinstance(monotonic_deadline, (float, int))
+                    or not math.isfinite(monotonic_deadline)):
+                raise SonyBridgeError('INVALID_EMERGENCY_INTENT')
+        elif asap and (deadline is not None or monotonic_deadline is not None):
             raise SonyBridgeError('INVALID_EMERGENCY_INTENT')
         timed = self.timed and not asap
         if monotonic_deadline is None and deadline is not None:
@@ -379,6 +396,7 @@ class SonyQualificationExecutor:
                         deadline_monotonic=monotonic_deadline,
                         **({"timing_tolerance_ms": 500} if timed and index == 0 else {}),
                         **({"asap": True} if asap else {}),
+                        **({"bounded_asap": True} if bounded_asap else {}),
                         **({"allow_verified_skip": True} if self.operational_dry_run else {}))
                 if outcome is None:
                     return CaptureResult(frames, prepared.planned_count, 'deadline')

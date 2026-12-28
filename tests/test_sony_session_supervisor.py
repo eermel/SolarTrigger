@@ -285,3 +285,38 @@ def test_memory_card_projection_is_explicit_and_handles_multiple_slots():
     assert project_memory_card([slot("unknown")]) == "unknown"
     assert project_memory_card([]) == "unknown"
     assert project_memory_card(None) == "unknown"
+
+
+def test_reboot_bounded_asap_never_fires_after_slow_set(monkeypatch):
+    from backend.sony_wifi_execution import SonyCaptureGroup
+    clock = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    class SlowClient(FakeClient):
+        operations = []
+        def call(self, operation, *args, **kwargs):
+            self.operations.append(operation)
+            if operation == 'prepare_production':
+                clock[0] += 5.0
+                return dict(token=1, generation=1, faults=0, captures=0)
+            if operation == 'discard_production':
+                return None
+            assert operation == 'health'
+            return super().call(operation, **kwargs)
+
+    client = SlowClient()
+    owner = SonySessionSupervisor(FakeRegistry(client), MACS[0], monotonic=lambda: clock[0])
+    owner.tick()
+    identity = owner._characterization_identity()
+    group = SonyCaptureGroup(65536+1000, 100, 800, (.0005, .001, .002), 1500, 2200)
+    try:
+        # Initially the group fits; the actual SET crosses the cutoff.
+        assert owner.execute_qualified_group(group, identity, deadline_monotonic=104.0,
+                            asap=True, bounded_asap=True, allow_verified_skip=True) is None
+        assert 'prepare_production' in client.operations
+        assert 'fire_production' not in client.operations
+        assert client.operations.count('discard_production') == 1
+        with pytest.raises(SonyBridgeError, match="INVALID_EMERGENCY_INTENT"):
+            owner.execute_qualified_group(group, identity, deadline_monotonic=120, asap=True)
+    finally:
+        owner.stop()

@@ -330,3 +330,27 @@ def test_emergency_asap_ignores_epoch_but_next_normal_slot_remains_timed():
     executor.operational_dry_run = False
     with pytest.raises(SonyBridgeError, match='INVALID_EMERGENCY_INTENT'):
         executor.prepare_capture(emergency)
+
+
+def test_reboot_emergency_asap_requires_exact_monotonic_cutoff():
+    from dataclasses import replace
+    from datetime import timezone
+    calls = []
+    def execute(group, identity, **kw):
+        calls.append(kw)
+        return None  # The native supervisor refuses groups outside the cutoff.
+    executor = SonyQualificationExecutor(SimpleNamespace(execute_qualified_group=execute),
+        'mac', 'test', timed=True, single_group_only=False,
+        operational_dry_run=True, clock=SimpleNamespace(remaining=lambda _: pytest.fail("worker wall clock used")))
+    executor._active = (MODEL, capabilities(), {})
+    executor._iso, executor._aperture = 100, 0
+    deadline = datetime(2027, 8, 2, 10, 21, tzinfo=timezone.utc)
+    emergency = replace(intent(['1/500']), origin='emergency_totality',
+                        target_time=datetime(1970, 1, 1, tzinfo=timezone.utc),
+                        deadline=deadline, overflow_policy='truncate')
+    with pytest.raises(SonyBridgeError, match='INVALID_EMERGENCY_INTENT'):
+        executor.trigger_prepared(executor.prepare_capture(emergency), deadline=deadline)
+    result = executor.trigger_prepared(executor.prepare_capture(emergency), deadline=deadline, monotonic_deadline=120)
+    assert result.frames == 0 and result.detail == 'deadline'
+    assert calls == [dict(target_monotonic=None, deadline_monotonic=120,
+                          asap=True, bounded_asap=True, allow_verified_skip=True)]
