@@ -29,15 +29,21 @@ Unrecognized or non-portable fields are omitted or rejected. Inspect the ZIP bef
 
 ### Optional GitHub submission
 
-The maintainer must register a GitHub OAuth App with **Enable Device Flow**.
-Set its public client ID in the portal's systemd configuration, for example:
+SolarTrigger ships with its registered public OAuth App client ID and Device
+Flow enabled. No per-installation configuration is required. The maintainer
+may override the public client ID (for a different registered OAuth App with
+**Enable Device Flow**) in the portal's systemd configuration, for example:
 
     sudo systemctl edit solareclipse.service
 
     [Service]
     Environment="SOLARTRIGGER_GITHUB_CLIENT_ID=YOUR_PUBLIC_CLIENT_ID"
 
-Reload and restart the portal while idle. No OAuth client secret, shared access
+Set the environment variable to an empty value to disable GitHub submission
+while keeping local ZIP export. Reload and restart the portal while idle.
+The share list reports whether submission is configured, not whether GitHub is
+reachable; no network request is made until the operator explicitly initiates
+a contribution. No OAuth client secret, shared access
 token or GitHub password belongs on the Pi. The client ID is not a secret.
 The GitHub repository must permit issue creation. The Pi needs internet via
 Ethernet; otherwise use the offline ZIP.

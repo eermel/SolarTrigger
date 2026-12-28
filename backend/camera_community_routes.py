@@ -13,6 +13,8 @@ from backend.sony_registry_operations import valid_browser_origin
 
 REPOSITORY = "eermel/SolarTrigger"
 CLIENT_ID_ENV = "SOLARTRIGGER_GITHUB_CLIENT_ID"
+# Public OAuth application identifier, not a credential. An empty override disables submission.
+DEFAULT_CLIENT_ID = "Ov23lifHXUksT6UCzTZ8"
 DEVICE_URL = "https://github.com/login/device/code"
 TOKEN_URL = "https://github.com/login/oauth/access_token"
 ISSUE_URL = f"https://api.github.com/repos/{REPOSITORY}/issues"
@@ -140,7 +142,7 @@ def register_camera_community(app, idle, reference=local_reference):
                 return jsonify(submission.poll(payload.get("session")))
             if action not in ("list", "export", "start"):
                 return jsonify(error="Unknown action"), 404
-            client_id = os.environ.get(CLIENT_ID_ENV, "").strip()
+            client_id = os.environ.get(CLIENT_ID_ENV, DEFAULT_CLIENT_ID).strip()
             if action == "list":
                 return jsonify(github_available=bool(client_id), cameras=reference("list"))
             key = payload.get("id")

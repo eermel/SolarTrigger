@@ -115,3 +115,55 @@ def test_legacy_timing_rejects_invalid_values():
     t["timing"]["set_iso_ms"] = -1
     with pytest.raises(ValueError):
         document("usb", p, usb_timing=t)
+
+
+@pytest.mark.parametrize("override, expected", [
+    (None, "Ov23lifHXUksT6UCzTZ8"),
+    ("  alternative-public-id  ", "alternative-public-id"),
+    ("", ""),
+    ("   ", ""),
+])
+def test_github_default_and_override_offline(monkeypatch, override, expected):
+    from flask import Flask
+    from backend import camera_community_routes as routes
+
+    if override is None:
+        monkeypatch.delenv(routes.CLIENT_ID_ENV, raising=False)
+    else:
+        monkeypatch.setenv(routes.CLIENT_ID_ENV, override)
+
+    starts = []
+    def start(self, client_id, doc):
+        starts.append(client_id)
+        return {"session": "test"}
+    monkeypatch.setattr(routes.Submission, "start", start)
+    # Listing and exporting must never initiate authorization.
+    p = json.loads(next((ROOT / "configs/camera_profiles").glob("*.json")).read_text())
+    doc = document("usb", p)
+    key = doc["measurement_sha256"]
+    idle = [True]
+    app = Flask(__name__)
+    routes.register_camera_community(
+        app, lambda: idle[0],
+        reference=lambda action, identifier=None: (
+            routes.catalog_entries({key: doc}) if action == "list"
+            else doc if identifier == key else None
+        ),
+    )
+    client = app.test_client()
+    prefix = "/api/camera-community/"
+    response = client.post(prefix + "list", json={})
+    assert response.status_code == 200
+    assert response.json["github_available"] is bool(expected)
+    exported = client.post(prefix + "export", json={"id": key})
+    assert exported.status_code == 200
+    assert unpack(exported.data) == doc
+    assert starts == []
+    idle[0] = False
+    assert client.post(prefix + "list", json={}).status_code == 409
+    assert client.post(prefix + "start", json={"id": key, "confirmed": True}).status_code == 409
+    assert starts == []
+    idle[0] = True
+    response = client.post(prefix + "start", json={"id": key, "confirmed": True})
+    assert response.status_code == (200 if expected else 503)
+    assert starts == ([expected] if expected else [])
