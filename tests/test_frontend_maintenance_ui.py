@@ -16,7 +16,7 @@ def test_system_tab_contains_camera_and_maintenance_tools():
     assert "Update Solar Trigger" in source
 
 
-def test_system_tab_has_camera_update_ui_config_and_log_sections():
+def test_system_tab_has_camera_update_ui_config_log_and_about_sections():
     source = frontend_source()
 
     camera = source.index('data-system-section="camera"')
@@ -24,8 +24,10 @@ def test_system_tab_has_camera_update_ui_config_and_log_sections():
     ui_config = source.index('data-system-section="ui-config"')
     log = source.index('data-system-section="log"')
 
-    assert camera < update < ui_config < log
-    assert source.count('data-system-section=') == 4
+    about = source.index('data-system-section="about"')
+
+    assert camera < update < ui_config < log < about
+    assert source.count('data-system-section=') == 5
 
     camera_section = source[camera:update]
     assert "USB device discovery" in camera_section
@@ -43,9 +45,17 @@ def test_system_tab_has_camera_update_ui_config_and_log_sections():
     assert 'id="ui-logs-visible-switch"' in ui_config_section
 
     log_end = source.index("</section>", log)
-    log_section = source[log:log_end]
+    log_section = source[log:about]
     assert '<div class="system-section-title">Log</div>' in log_section
     assert 'id="camera-add-log"' in log_section
+
+    # About is the last System subsection, outside collapsible Advanced settings.
+    assert "</details>" in log_section
+    about_section = source[about:log_end]
+    assert '<div class="system-section-title">About</div>' in about_section
+    assert '<a href="https://github.com/eermel/SolarTrigger" target="_blank" rel="noopener noreferrer"' in about_section
+    assert "<details" not in about_section
+    assert 'data-system-section=' not in about_section[len('data-system-section="about"'):]
 
     system_section = source[camera:log_end]
     assert r"\n" not in system_section
