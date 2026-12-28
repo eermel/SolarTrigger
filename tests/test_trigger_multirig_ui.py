@@ -21,7 +21,8 @@ def test_trigger_log_is_single_panel_for_selected_rig():
     assert "if (rigId !== selectedTriggerRigId) return;" in UI
     assert "rigId = 0;" in UI
     assert "Trigger log — General" in UI
-    assert "triggerLogIcon(entry.level)" in UI
+    assert "triggerLogIcon(level)" in UI
+    assert "? 'audio' : entry.level || 'info';" in UI
 
 
 def test_trigger_log_icons_cover_astronomical_phases():
@@ -29,6 +30,7 @@ def test_trigger_log_icons_cover_astronomical_phases():
     assert "orange: '🌙'" in UI
     assert "purple: '💍'" in UI
     assert "totality: '🌑'" in UI
+    assert "audio: '🔊'" in UI
 
 
 def test_operator_actions_and_confirmation_use_explicit_identity():
