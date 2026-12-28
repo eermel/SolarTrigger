@@ -11,6 +11,7 @@ import time
 
 from backend.sony_sdk_client import SonyBridgeError
 from backend.camera_timeout_policy import sony_group_watchdog_s
+from backend.capture_control import capture_group, capture_interrupted
 from backend.sony_wifi_profile import (BRACKET_DRIVE, bracket_views, exposure_seconds,
     timing_budget, timing_model, load_candidate, load_reference_check, DIRECTORY)
 from plugins.camera.base import CaptureResult
@@ -362,13 +363,18 @@ class SonyQualificationExecutor:
         frames = 0
         try:
             for index, group in enumerate(prepared.token):
+                if capture_interrupted():
+                    return CaptureResult(frames, prepared.planned_count, "interrupted")
                 # Exact phase boundary: never admit a group that cannot fit.
-                outcome = self.supervisor.execute_qualified_group(
-                    group, identity, target_monotonic=target if index == 0 else None,
-                    deadline_monotonic=monotonic_deadline,
-                    **({"timing_tolerance_ms": 500} if timed and index == 0 else {}),
-                    **({"asap": True} if asap else {}),
-                    **({"allow_verified_skip": True} if self.operational_dry_run else {}))
+                with capture_group(watchdog_s=sony_group_watchdog_s(
+                        group.views_s, group.count, group.set_ms / 1000),
+                        wait_s=max(0.0, target - time.monotonic()) if index == 0 and target is not None else 0.0):
+                    outcome = self.supervisor.execute_qualified_group(
+                        group, identity, target_monotonic=target if index == 0 else None,
+                        deadline_monotonic=monotonic_deadline,
+                        **({"timing_tolerance_ms": 500} if timed and index == 0 else {}),
+                        **({"asap": True} if asap else {}),
+                        **({"allow_verified_skip": True} if self.operational_dry_run else {}))
                 if outcome is None:
                     return CaptureResult(frames, prepared.planned_count, 'deadline')
                 if outcome.get("not_admitted"):

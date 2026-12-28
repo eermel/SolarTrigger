@@ -578,8 +578,9 @@ class CameraIpcClient:
                             f"rig_id={safe_rig_id}; awaiting confirmation"
                         )
                         self._pending_initializations.add(rig_id)
-                elif code == "STOP_REQUESTED":
-                    self._log(f"INFO Camera capture admission stopped; rig_id={safe_rig_id}")
+                elif code in {"STOP_REQUESTED", "CAPTURE_PREEMPTED"}:
+                    reason = "stopped" if code == "STOP_REQUESTED" else "preempted"
+                    self._log(f"INFO Camera capture admission {reason}; rig_id={safe_rig_id}")
                 else:
                     if operation == "camera.initialize":
                         self._pending_initializations.discard(rig_id)

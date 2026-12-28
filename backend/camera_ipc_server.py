@@ -24,6 +24,7 @@ from backend.generic_worker import (
     WorkerUnavailableError,
 )
 from backend import rig_trace
+from backend.capture_control import CaptureFence
 from backend.camera_model_resolution import resolve_sensor_entry
 from backend.exposure_selection import (
     DEFAULT_SUPPORTED_ISOS,
@@ -199,6 +200,7 @@ class CameraIpcServer:
         self._inflight_leases = {}
         self._lease_idle_since: dict[object, float] = {}
         self._lease_stop_events: dict[object, threading.Event] = {}
+        self._lease_override_events: dict[object, threading.Event] = {}
         self._tokens: dict[
             str,
             tuple[str | None, int, Any]
@@ -331,7 +333,8 @@ class CameraIpcServer:
             self._active_sessions[candidate] = allowed
             lease = self._session_leases[candidate] = object()
             self._lease_idle_since[lease] = time.monotonic()
-            self._lease_stop_events[lease] = threading.Event()
+            self._lease_stop_events[lease] = CaptureFence()
+            self._lease_override_events[lease] = CaptureFence()
         return candidate
 
     def session_stop_event(self, session_id: str) -> threading.Event:
@@ -341,6 +344,13 @@ class CameraIpcServer:
             if lease is None:
                 raise IpcError("INVALID_SESSION", "camera IPC session is not active")
             return self._lease_stop_events[lease]
+
+    def session_override_event(self, session_id: str) -> threading.Event:
+        with self._state_lock:
+            lease = self._session_leases.get(session_id)
+            if lease is None:
+                raise IpcError("INVALID_SESSION", "camera IPC session is not active")
+            return self._lease_override_events[lease]
 
     def revoke_session(self, session_id: str | None = None) -> bool:
         """Revoke one session without disturbing other running RIGs."""
@@ -360,7 +370,10 @@ class CameraIpcServer:
             allowed = self._active_sessions.pop(target)
             revoked_lease = self._session_leases.pop(target, None)
             self._lease_idle_since.pop(revoked_lease, None)
-            self._lease_stop_events.pop(revoked_lease, None)
+            stop_fence = self._lease_stop_events.pop(revoked_lease, None)
+            if stop_fence is not None:
+                stop_fence.set()
+            self._lease_override_events.pop(revoked_lease, None)
             abandoned = [
                 value
                 for value in self._tokens.values()
@@ -595,7 +608,10 @@ class CameraIpcServer:
             self._active_sessions.clear()
             self._session_leases.clear()
             self._lease_idle_since.clear()
+            for fence in self._lease_stop_events.values():
+                fence.set()
             self._lease_stop_events.clear()
+            self._lease_override_events.clear()
             self._tokens.clear()
             self._prepare_reservations.clear()
             self._rig_iso_targets.clear()
@@ -839,6 +855,8 @@ class CameraIpcServer:
                 if (operation in {"prepare_capture", "trigger_prepared", "shoot_speed_list"}
                         and self._lease_stop_events[lease].is_set()):
                     raise IpcError("STOP_REQUESTED", "camera capture admission stopped")
+                if operation == "shoot_speed_list" and self._lease_override_events[lease].is_set():
+                    raise IpcError("CAPTURE_PREEMPTED", "normal capture preempted by emergency totality")
                 scope, count = self._inflight_leases.get(lease, (allowed, 0))
                 self._inflight_leases[lease] = (scope, count + 1)
                 self._lease_idle_since.pop(lease, None)
@@ -1151,6 +1169,10 @@ class CameraIpcServer:
                 else:
                     session_lease = None
 
+                if (session_lease is not None and origin != "emergency_totality"
+                        and self._lease_override_events[session_lease].is_set()):
+                    raise IpcError("CAPTURE_PREEMPTED", "normal capture preempted by emergency totality")
+
                 outstanding = sum(
                     1
                     for value in self._tokens.values()
@@ -1250,6 +1272,7 @@ class CameraIpcServer:
                         intent.deadline.isoformat() if intent.deadline is not None else None
                     ),
                     "request_id": request_id,
+                    "origin": origin,
                     "exposures_s": prepared.exposures_s,
                     "planned_count": prepared.planned_count,
                     "plugin_name": prepared.plugin_name,
@@ -1416,6 +1439,18 @@ class CameraIpcServer:
                     )
 
                 metadata = dict(token[3]) if len(token) > 3 else {}
+                capture_fences = ()
+                if lease is not None:
+                    if self._session_leases.get(session) is not lease:
+                        raise IpcError("INVALID_SESSION", "camera IPC session is not active")
+                    stop_fence = self._lease_stop_events[lease]
+                    override_fence = self._lease_override_events[lease]
+                    normal = metadata.get("origin") != "emergency_totality"
+                    if stop_fence.is_set():
+                        raise IpcError("STOP_REQUESTED", "camera capture admission stopped")
+                    if normal and override_fence.is_set():
+                        raise IpcError("CAPTURE_PREEMPTED", "normal capture preempted by emergency totality")
+                    capture_fences = (stop_fence, override_fence) if normal else (stop_fence,)
                 prepared_generation = metadata.get("worker_generation")
                 generation_changed = (
                     isinstance(prepared_generation, int)
@@ -1445,6 +1480,8 @@ class CameraIpcServer:
             start_utc = datetime.now(timezone.utc)
             try:
                 trigger_kwargs = {"deadline": deadline}
+                if getattr(worker, "supports_capture_fences", False) is True:
+                    trigger_kwargs["capture_fences"] = capture_fences
                 if monotonic_deadline is not None:
                     trigger_kwargs["monotonic_deadline"] = monotonic_deadline
                 result = self._call_worker(

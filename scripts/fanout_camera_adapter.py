@@ -15,6 +15,10 @@ from scripts.camera_ipc_client import CameraIpcError, _sanitized_log_value
 from services.camera_service import PreparedCapture
 
 
+class CameraCaptureInterrupted(RuntimeError):
+    """Normal capture preempted by emergency control."""
+
+
 class CameraCaptureStopped(RuntimeError):
     """The runtime refused new camera work after an operator STOP."""
 
@@ -206,11 +210,20 @@ class FanoutCameraAdapter:
             rig_id, copied_intent
         )
 
-        origin = "atmos" if added else original_origin
+        origin = "atmos" if added and original_origin != "emergency_totality" else original_origin
         if is_dataclass(transformed_intent):
             return replace(transformed_intent, origin=origin)
         setattr(transformed_intent, "origin", origin)
         return transformed_intent
+
+    def discard_prepared(self, prepared: PreparedCapture) -> None:
+        discard = getattr(self._ipc, "discard_prepared", None)
+        if callable(discard):
+            for item in prepared.token:
+                try:
+                    discard(item.rig_id, item.token_id)
+                except Exception as exc:
+                    self._log_failure("discard_prepared", item.rig_id, exc)
 
     def trigger_prepared(
         self, prepared: PreparedCapture, deadline: datetime | None = None
@@ -325,6 +338,11 @@ class FanoutCameraAdapter:
                 for _, exc in failures
             ):
                 raise CameraCaptureStopped("Capture admission stopped") from None
+            if operation in {"prepare_capture", "trigger_prepared", "shoot_speed_list"} and all(
+                isinstance(exc, CameraIpcError) and exc.code == "CAPTURE_PREEMPTED"
+                for _, exc in failures
+            ):
+                raise CameraCaptureInterrupted("Capture preempted") from None
             if operation == "initialize" and all(
                 isinstance(exc, CameraIpcError) and exc.initialization_pending
                 for _, exc in failures
@@ -374,7 +392,7 @@ class FanoutCameraAdapter:
         # Preserve the hard-deadline decision made by the camera plugin.
         # Losing this marker makes the Trigger interpret a safe truncation as
         # a camera failure and immediately retry the same impossible capture.
-        detail = "timing_skip" if "timing_skip" in details else "deadline" if "deadline" in details else "fanout"
+        detail = "interrupted" if "interrupted" in details else "timing_skip" if "timing_skip" in details else "deadline" if "deadline" in details else "fanout"
         return CaptureResult(
             frames=max(frames, default=0),
             planned=max(planned, default=0),

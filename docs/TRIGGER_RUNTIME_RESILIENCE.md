@@ -223,3 +223,25 @@ legacy standalone-runtime drop-in. Existing custom dependencies outside those
 managed files are not changed. When upgrading with an older installed
 release helper, refresh that helper from the trusted new sources first so the
 migration is executed during the first upgrade.
+
+### RC7 hardening lot 2: in-flight capture fencing
+
+The camera process emits ordered atomic-group begin/end messages over its
+private Pipe. The process owner applies the smaller of the original whole-call
+deadline and the active group's deadline; neither logs nor duplicate progress
+extend either bound. USB groups with a known effective timing budget use
+`max(5s, 1.5 * group_duration + 2s)`, plus first target wait and transport
+grace. Unknown durations retain the original whole-call allowance; Sony qualified groups
+retain their existing SDK safety allowance. These are watchdog budgets, not
+changes to the exposure timing or admission law.
+
+STOP and Emergency Totality set separate one-way fences belonging to the
+exact camera IPC lease. The hardware owner observes the fence at each
+SET+PHOTO boundary. An already admitted native bracket is indivisible;
+a qualified early-rearm PHOTO is allowed its full characterized duration
+when no following SET will be sent. A stalled group is still killed by the
+process watchdog; its uncertain capture is never replayed. A normal prepared
+token cannot release another group after emergency preemption; emergency
+requests ignore only the override fence, never STOP. A partial intentional
+interruption is reported separately from device and deadline failures.
+No UI state participates in these decisions.

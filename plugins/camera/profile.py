@@ -13,6 +13,7 @@ from .base import (
     _parse_speed,
     seconds_until_deadline,
 )
+from backend.capture_control import capture_group, capture_interrupted
 from backend.camera_profiles import validate_profile
 
 
@@ -1165,6 +1166,7 @@ class ProfilePlugin(CameraPlugin):
         else:
             # Characterization defines rearm from trigger_capture() RETURN,
             # not from the start of the native call.
+            self._early_rearm_settle_until = started + budget_s
             deadline = native_returned + rearm_s
             detail = (
                 "timed-budget trigger; released at characterized shutter rearm; "
@@ -2118,16 +2120,25 @@ class ProfilePlugin(CameraPlugin):
     def trigger_prepared(self, prepared, deadline=None):
         frames = 0
         truncated = False
+        interrupted = False
+        settle_until = None
         first_photo_pending = True
         target_time = getattr(prepared, "target_time", None)
         groups = list(
             self._capture_groups(self.audit_prepared_capture(prepared))
         )
         for group_index, group in enumerate(groups):
+            if capture_interrupted():
+                # A qualified early rearm may have returned before the full
+                # PHOTO budget. Without the following SET, wait out that tail.
+                if settle_until is not None:
+                    time.sleep(max(0.0, settle_until - time.monotonic()))
+                interrupted = True
+                break
             effective_group = self._effective_capture_group(group)
+            budget = self._group_budget_seconds(effective_group)
             if deadline is not None:
                 remaining = seconds_until_deadline(deadline)
-                budget = self._group_budget_seconds(effective_group)
                 if remaining <= 0 or (
                     budget is not None and remaining < budget
                 ):
@@ -2139,63 +2150,75 @@ class ProfilePlugin(CameraPlugin):
                     break
 
             try:
-                for operation in effective_group:
-                    if operation["action"] == "set":
-                        try:
-                            self.set_parameter(
-                                operation["parameter"],
-                                operation["value"],
-                            )
-                        except Exception as exc:
-                            parameter = operation.get("parameter", "unknown")
-                            value = operation.get("value")
-                            raise RuntimeError(
-                                f"camera SET {parameter}={value!r} failed: "
-                                f"{type(exc).__name__}: {exc}"
-                            ) from exc
-                    else:
-                        # SET preparation may start before the scheduled slot.
-                        # The first PHOTO command is dispatched at target_time.
-                        # No shutter-lag measurement or compensation exists.
-                        if first_photo_pending and target_time is not None:
-                            remaining = seconds_until_deadline(target_time)
-                            while remaining is not None and remaining > 0:
-                                time.sleep(min(0.05, remaining))
+                wait_s = (max(0.0, seconds_until_deadline(target_time) or 0.0)
+                          if first_photo_pending and target_time is not None else 0.0)
+                with capture_group(budget, wait_s=wait_s):
+                    for operation in effective_group:
+                        if operation["action"] == "set":
+                            try:
+                                self.set_parameter(
+                                    operation["parameter"],
+                                    operation["value"],
+                                )
+                            except Exception as exc:
+                                parameter = operation.get("parameter", "unknown")
+                                value = operation.get("value")
+                                raise RuntimeError(
+                                    f"camera SET {parameter}={value!r} failed: "
+                                    f"{type(exc).__name__}: {exc}"
+                                ) from exc
+                        else:
+                            # SET preparation may start before the scheduled slot.
+                            # The first PHOTO command is dispatched at target_time.
+                            # No shutter-lag measurement or compensation exists.
+                            if first_photo_pending and target_time is not None:
                                 remaining = seconds_until_deadline(target_time)
-                            first_photo_pending = False
-                        release_after_rearm = False
-                        if group_index + 1 < len(groups):
-                            # SETs in the current group have already updated the
-                            # authoritative local cache, so look ahead now to
-                            # determine the first SET that will really be sent.
-                            next_effective_group = self._effective_capture_group(
-                                groups[group_index + 1]
-                            )
-                            release_after_rearm = (
-                                self._rearm_release_allowed_before_group(
-                                    next_effective_group
+                                while remaining is not None and remaining > 0:
+                                    if capture_interrupted():
+                                        return CaptureResult(frames, prepared.planned_count, "interrupted")
+                                    time.sleep(min(0.05, remaining))
+                                    remaining = seconds_until_deadline(target_time)
+                                first_photo_pending = False
+                            release_after_rearm = False
+                            if group_index + 1 < len(groups):
+                                # SETs in the current group have already updated the
+                                # authoritative local cache, so look ahead now to
+                                # determine the first SET that will really be sent.
+                                next_effective_group = self._effective_capture_group(
+                                    groups[group_index + 1]
                                 )
-                            )
-                        try:
-                            if release_after_rearm:
-                                result = self.execute_photo(
-                                    operation,
-                                    release_after_rearm=True,
+                                release_after_rearm = (
+                                    self._rearm_release_allowed_before_group(
+                                        next_effective_group
+                                    )
                                 )
-                            else:
-                                # Preserve the historical call shape for every
-                                # unqualified transition and for non-timed cameras.
-                                result = self.execute_photo(operation)
-                        except Exception as exc:
-                            action = operation.get("action", "PHOTO")
-                            shutter = operation.get("shutter")
-                            context = f"camera PHOTO {action}"
-                            if shutter is not None:
-                                context += f" shutter={shutter}"
-                            raise RuntimeError(
-                                f"{context} failed: {type(exc).__name__}: {exc}"
-                            ) from exc
-                        frames += result.frames
+                            if release_after_rearm and not operation.get("duration_ms"):
+                                release_after_rearm = False
+                            photo_started = time.monotonic()
+                            self._early_rearm_settle_until = None
+                            try:
+                                if release_after_rearm:
+                                    result = self.execute_photo(
+                                        operation,
+                                        release_after_rearm=True,
+                                    )
+                                else:
+                                    # Preserve the historical call shape for every
+                                    # unqualified transition and for non-timed cameras.
+                                    result = self.execute_photo(operation)
+                            except Exception as exc:
+                                action = operation.get("action", "PHOTO")
+                                shutter = operation.get("shutter")
+                                context = f"camera PHOTO {action}"
+                                if shutter is not None:
+                                    context += f" shutter={shutter}"
+                                raise RuntimeError(
+                                    f"{context} failed: {type(exc).__name__}: {exc}"
+                                ) from exc
+                            frames += result.frames
+                            settle_until = ((self._early_rearm_settle_until or
+                                             photo_started + float(operation["duration_ms"]) / 1000)
+                                            if release_after_rearm else None)
             except Exception:
                 self._wake_state_valid = False
                 self._known_settings.clear()
@@ -2205,7 +2228,7 @@ class ProfilePlugin(CameraPlugin):
         return CaptureResult(
             frames,
             prepared.planned_count,
-            detail="deadline" if truncated else None,
+            detail="interrupted" if interrupted else "deadline" if truncated else None,
         )
 
     def shoot_speeds(

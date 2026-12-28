@@ -15,12 +15,13 @@ import os
 import secrets
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from datetime import datetime
 from multiprocessing.connection import Connection
 from typing import Any
 
 from backend.camera_timeout_policy import camera_operation_timeout_s
+from backend.capture_control import CaptureControl
 from backend.camera_worker import CameraWorker
 from backend.device_process_worker import arm_parent_death_signal
 from backend.generic_worker import (
@@ -84,10 +85,13 @@ def _camera_process_bootstrap(
     clock_spec: dict[str, Any] | None,
     call_timeout_s: float,
     expected_parent_pid: int,
+    capture_cancel=None,
 ) -> None:
     """Arm parent-death protection before any camera target touches hardware."""
 
     arm_parent_death_signal(expected_parent_pid)
+    global _child_capture_cancel
+    _child_capture_cancel = capture_cancel
     process_target(
         conn,
         rig_id,
@@ -96,6 +100,8 @@ def _camera_process_bootstrap(
         call_timeout_s,
     )
 
+
+_child_capture_cancel = None
 
 def _camera_process_main(
     conn: Connection,
@@ -110,9 +116,14 @@ def _camera_process_main(
     prepared: dict[str, PreparedCapture] = {}
     diagnostic_prepared: tuple[str, PreparedCapture] | None = None
 
+    send_lock = threading.Lock()
+
+    def send(payload):
+        with send_lock:
+            _safe_send(conn, payload)
+
     def log(message) -> None:
-        _safe_send(
-            conn,
+        send(
             {
                 "kind": "log",
                 "message": str(message),
@@ -140,7 +151,7 @@ def _camera_process_main(
     worker.configure_camera(camera_entry)
     worker.start()
 
-    _safe_send(conn, {"kind": "ready"})
+    send({"kind": "ready"})
 
     try:
         while True:
@@ -223,9 +234,21 @@ def _camera_process_main(
                             "camera worker generation"
                         )
 
+                    control = CaptureControl(
+                        lambda: bool(_child_capture_cancel is not None and _child_capture_cancel.value),
+                        lambda stage, index, budget: send({
+                            "kind": "capture_progress", "stage": stage,
+                            "index": index, "timeout_s": budget,
+                        }),
+                        # Unknown group timing must not shorten the historical
+                        # whole-call allowance (e.g. legacy long exposures).
+                        camera_operation_timeout_s("trigger_prepared",
+                                                   (real_prepared,), kwargs, call_timeout_s),
+                    )
                     result = worker.trigger_prepared(
                         real_prepared,
                         *args[1:],
+                        capture_control=control,
                         **kwargs,
                     )
 
@@ -242,8 +265,7 @@ def _camera_process_main(
                     method = getattr(worker, str(operation))
                     result = method(*args, **kwargs)
 
-                _safe_send(
-                    conn,
+                send(
                     {
                         "kind": "result",
                         "value": result,
@@ -275,7 +297,7 @@ def _camera_process_main(
                 ):
                     error_payload["expected_frames"] = expected_frames
 
-                _safe_send(conn, error_payload)
+                send(error_payload)
                 # Fatal/control-flow BaseException subclasses mean the child
                 # generation is no longer trustworthy.  Do not keep serving
                 # commands after reporting the failure to the parent.
@@ -353,6 +375,7 @@ class ProcessCameraWorker:
         self._process_target = process_target or _camera_process_main
 
         self._process = None
+        self._capture_cancel = None
         self._conn: Connection | None = None
         self._started = False
         self._lock = threading.RLock()
@@ -620,6 +643,9 @@ class ProcessCameraWorker:
 
         self._discard_dead_process_locked()
 
+        # A lockless shared byte cannot strand a semaphore if a wedged
+        # camera child is killed. One parent writes, one child reads.
+        capture_cancel = self._ctx.RawValue("b", 0)
         parent_conn, child_conn = self._ctx.Pipe(duplex=True)
 
         process = self._ctx.Process(
@@ -632,6 +658,7 @@ class ProcessCameraWorker:
                 _clock_snapshot(self._clock),
                 self._call_timeout_s,
                 os.getpid(),
+                capture_cancel,
             ),
             name=f"camera-rig-{self.rig_id}",
             daemon=True,
@@ -654,6 +681,7 @@ class ProcessCameraWorker:
         # immediately so no later parent-side cleanup can lose its handle.
         self._process = process
         self._conn = parent_conn
+        self._capture_cancel = capture_cancel
         self._generation += 1
         try:
             child_conn.close()
@@ -734,9 +762,10 @@ class ProcessCameraWorker:
         _expected_generation: int | None = None,
         _timeout_s: float | None = None,
         _cancel_event=None,
+        _capture_fences=(),
         **kwargs,
     ):
-        with self._lock, self._trace_ipc_owner(operation):
+        with self._lock, self._trace_ipc_owner(operation), ExitStack() as cleanup:
             if _cancel_event is not None and _cancel_event.is_set():
                 raise WorkerUnavailableError("Sony recovery cancelled")
             if _expected_generation is None:
@@ -758,6 +787,17 @@ class ProcessCameraWorker:
             conn = self._conn
             assert process is not None
             assert conn is not None
+            capture_cancel = getattr(self, "_capture_cancel", None) if operation == "trigger_prepared" else None
+            if capture_cancel is not None:
+                capture_cancel.value = 0
+                def cancel_capture():
+                    capture_cancel.value = 1
+                for fence in _capture_fences:
+                    watch = getattr(fence, "watch", None)
+                    if callable(watch):
+                        cleanup.callback(watch(cancel_capture))
+                    elif fence.is_set():
+                        cancel_capture()
 
             try:
                 conn.send(
@@ -787,9 +827,17 @@ class ProcessCameraWorker:
             response_timeout_s = (
                 operation_timeout_s + self._transport_grace_s
             )
-            deadline = time.monotonic() + response_timeout_s
+            hard_deadline = time.monotonic() + response_timeout_s
+            group_deadline = None
+            group_index = 0
+            group_timeout_s = None
+            active_group = False
 
-            while time.monotonic() < deadline:
+            while time.monotonic() < min(hard_deadline, group_deadline or hard_deadline):
+                # Compatibility with plain Event test doubles; production
+                # lease fences update the byte immediately via subscription.
+                if capture_cancel is not None and any(f.is_set() for f in _capture_fences):
+                    capture_cancel.value = 1
                 if _cancel_event is not None and _cancel_event.is_set():
                     self._kill_current_locked()
                     raise WorkerUnavailableError("Sony recovery cancelled")
@@ -801,7 +849,7 @@ class ProcessCameraWorker:
                     self._discard_dead_process_locked()
                     raise WorkerUnavailableError(self._last_failure)
 
-                remaining = max(0.0, deadline - time.monotonic())
+                remaining = max(0.0, min(hard_deadline, group_deadline or hard_deadline) - time.monotonic())
                 if not conn.poll(min(0.1, remaining)):
                     continue
 
@@ -825,6 +873,21 @@ class ProcessCameraWorker:
                     self._emit_log(message.get("message"))
                     continue
 
+                if kind == "capture_progress" and operation == "trigger_prepared":
+                    # Only ordered group boundaries from this exact child
+                    # may shorten the wait. Logs/duplicates cannot extend it.
+                    index, stage = message.get("index"), message.get("stage")
+                    budget = message.get("timeout_s")
+                    if (stage == "begin" and not active_group and type(index) is int
+                            and index == group_index + 1 and type(budget) in (int, float)
+                            and 0 < budget < float("inf")):
+                        group_index, active_group = index, True
+                        group_timeout_s = budget + self._transport_grace_s
+                        group_deadline = min(hard_deadline, time.monotonic() + group_timeout_s)
+                    elif stage == "end" and active_group and type(index) is int and index == group_index:
+                        active_group, group_deadline, group_timeout_s = False, None, None
+                    continue
+
                 if kind == "result":
                     return message.get("value")
 
@@ -838,14 +901,14 @@ class ProcessCameraWorker:
             # timeout.  Kill it.  The command is NOT replayed.
             self._last_failure = (
                 f"camera process for rig {self.rig_id} timed out during "
-                f"{operation}"
+                f"{operation}" + (f" atomic group {group_index}" if active_group else "")
             )
             self._kill_current_locked()
             raise WorkerTimeoutError(
                 "camera",
                 self.rig_id,
-                operation,
-                response_timeout_s,
+                f"{operation} atomic group {group_index}" if active_group else operation,
+                min(response_timeout_s, group_timeout_s) if active_group else response_timeout_s,
             )
 
     def _raise_remote_error_locked(
@@ -1270,7 +1333,9 @@ class ProcessCameraWorker:
     def discard_sony_diagnostic(self, prepared):
         return self._sony_prepared_call("discard_sony_diagnostic", prepared)
 
-    def trigger_prepared(self, prepared, *args, **kwargs):
+    supports_capture_fences = True
+
+    def trigger_prepared(self, prepared, *args, capture_fences=(), **kwargs):
         with self._trigger_operation_lock():
             expected_generation = getattr(prepared, "_process_worker_generation", None)
             if self._sony_background and (not self._sony_run_ready_locked() or
@@ -1279,7 +1344,7 @@ class ProcessCameraWorker:
             extra = ({"_expected_generation": expected_generation}
                      if isinstance(expected_generation, int) and not isinstance(expected_generation, bool) else {})
             try:
-                return self._remote_call("trigger_prepared", prepared, *args, **kwargs, **extra)
+                return self._remote_call("trigger_prepared", prepared, *args, _capture_fences=capture_fences, **kwargs, **extra)
             except Exception:
                 if expected_generation == self._generation:
                     self._sony_initialized_generation = None

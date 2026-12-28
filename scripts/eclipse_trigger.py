@@ -43,7 +43,7 @@ from backend.trigger_heartbeat import (
 )
 from plugins.camera.base import CaptureResult
 from scripts.camera_ipc_client import CameraIpcClient, CameraIpcError
-from scripts.fanout_camera_adapter import CameraCaptureStopped, FanoutCameraAdapter
+from scripts.fanout_camera_adapter import CameraCaptureInterrupted, CameraCaptureStopped, FanoutCameraAdapter
 from services.camera_service import CaptureIntent, PreparedCapture
 
 
@@ -532,6 +532,9 @@ def run_emergency_totality(
             heartbeat_fn("capture.prepare.begin")
             prepared = camera.prepare_capture(intent)
             if stopped.is_set():
+                discard = getattr(camera, "discard_prepared", None)
+                if callable(discard):
+                    discard(prepared)
                 break
             _pulse_capture_begin(heartbeat_fn, prepared)
             result = camera.trigger_prepared(prepared, deadline=None)
@@ -539,9 +542,10 @@ def run_emergency_totality(
             frames = max(0, int(getattr(result, "frames", 0) or 0))
             planned = getattr(result, "planned", None)
             stats["photos"] += frames
-            if capture_health is not None:
-                capture_health.capture(frames, planned)
-            if planned is not None and frames != planned:
+            interrupted = getattr(result, "detail", "") == "interrupted"
+            if capture_health is not None and (not interrupted or frames):
+                capture_health.capture(frames, frames if interrupted else planned)
+            if not interrupted and planned is not None and frames != planned:
                 stats["errors"] += 1
                 log_fn(
                     'ERROR phase="Totality" stage=photo '
@@ -903,6 +907,9 @@ def main() -> int:
             try:
                 prepared = camera.prepare_capture(intent)
                 if stopped.is_set() or override.is_set():
+                    discard = getattr(camera, "discard_prepared", None)
+                    if callable(discard):
+                        discard(prepared)
                     return False
                 target_wait_s = max(
                     0.0,
@@ -914,6 +921,9 @@ def main() -> int:
                     wait_s=target_wait_s,
                 )
                 result = camera.trigger_prepared(prepared, deadline=deadline)
+            except CameraCaptureInterrupted:
+                heartbeat.pulse("capture.end")
+                return False
             except CameraCaptureStopped:
                 stopped.set()
                 return False
@@ -926,7 +936,9 @@ def main() -> int:
             frames = getattr(result, "frames", 0)
             planned = getattr(result, "planned", None)
             truncated = getattr(result, "detail", "") == "deadline"
-            capture_health.capture(frames, planned, deadline=truncated)
+            interrupted = getattr(result, "detail", "") == "interrupted"
+            if not interrupted or frames:
+                capture_health.capture(frames, frames if interrupted else planned, deadline=truncated)
 
             stats_name = (
                 "totality"
@@ -936,6 +948,9 @@ def main() -> int:
             stats = phase_stats.get(stats_name)
             if stats is not None:
                 stats["photos"] += max(0, int(frames or 0))
+            if interrupted:
+                log(f'INFO phase="{_phase_label(window)}" capture interrupted after {frames} frames')
+                return False
             if planned is not None and frames != planned:
                 if truncated:
                     log(

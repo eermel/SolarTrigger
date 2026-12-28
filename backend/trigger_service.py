@@ -2352,6 +2352,12 @@ class TriggerService:
                     or self._stopping_by_rig.get(rig_id)
                     or self._manual_stop_requested_by_rig.get(rig_id)):
                 return False
+            if live:
+                owner, session = getattr(self, "_proc_sessions", {}).get(rig_id, (None, None))
+                if owner is not proc:
+                    session = None
+            else:
+                session = self._admitted_sessions.get(rig_id)
             if self.camera_runtime is not None and getattr(
                 self.camera_runtime, "is_sony_wifi_rig", lambda _: False
             )(rig_id):
@@ -2388,6 +2394,10 @@ class TriggerService:
                     self._override_requests.discard(rig_id)
                     self._analysis_suppressed_by_rig[rig_id] = previous_suppression
                     return False
+
+            override_fence = getattr(session, "override_event", None)
+            if override_fence is not None:
+                override_fence.set()
 
         # STOP remains authoritative, including a STOP during queued startup.
         with getattr(self.state, "lock", nullcontext()):

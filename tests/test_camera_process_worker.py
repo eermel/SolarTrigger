@@ -313,6 +313,10 @@ class _StartFailContext:
         assert duplex is True
         return self.parent, self.child
 
+    def RawValue(self, _typecode, value):
+        from types import SimpleNamespace
+        return SimpleNamespace(value=value)
+
     def Process(self, **_kwargs):
         return self.process
 

@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 from backend.camera_timeout_policy import camera_operation_timeout_s
+from backend.capture_control import capture_control_scope
 from backend.generic_worker import (
     PRIORITY_DIAGNOSTIC,
     ExpiredJobError,
@@ -121,6 +122,7 @@ class CameraWorker:
         worker_deadline: float | None = None,
         recover_connection: bool = False,
         reject_if_busy: bool = False,
+        capture_control=None,
         **kwargs,
     ) -> Any:
         def invoke():
@@ -140,7 +142,8 @@ class CameraWorker:
                 if worker_deadline is not None and time.monotonic() >= worker_deadline:
                     raise ExpiredJobError()
                 method = getattr(service, method_name)
-                return method(*args, **kwargs)
+                with capture_control_scope(capture_control):
+                    return method(*args, **kwargs)
 
             except ExpiredJobError:
                 # A connection restored too late remains usable by future jobs.
@@ -257,12 +260,14 @@ class CameraWorker:
         deadline=None,
         *,
         monotonic_deadline=None,
+        capture_control=None,
     ):
         if monotonic_deadline is None:
             monotonic_deadline = self._capture_deadline(deadline)
         return self._call(
             "trigger_prepared",
             prepared,
+            capture_control=capture_control,
             deadline=deadline,
             monotonic_deadline=monotonic_deadline,
             priority=PRIORITY_SEQUENCER,

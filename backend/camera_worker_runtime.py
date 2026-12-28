@@ -27,6 +27,7 @@ class CameraIpcSession:
     session_id: str
     sony_production: bool = False
     stop_event: threading.Event | None = field(default=None, compare=False, repr=False)
+    override_event: threading.Event | None = field(default=None, compare=False, repr=False)
 
 
 def _stop_ipc_server(server, timeout: float = 2.0):
@@ -892,6 +893,8 @@ class CameraWorkerRuntime:
                     server.activate_session(session_id, allowed)
                 stop_event_getter = getattr(server, "session_stop_event", None)
                 stop_event = stop_event_getter(session_id) if callable(stop_event_getter) else None
+                override_getter = getattr(server, "session_override_event", None)
+                override_event = override_getter(session_id) if callable(override_getter) else None
                 with self._lock:
                     self._ipc_opening_session_ids.discard(session_id)
         except BaseException as activation_exc:
@@ -916,7 +919,7 @@ class CameraWorkerRuntime:
 
         return CameraIpcSession(socket_path=str(Path(server.socket_path).absolute()),
                                 session_id=session_id, sony_production=bool(sony_ids and sony_production),
-                                stop_event=stop_event)
+                                stop_event=stop_event, override_event=override_event)
 
     def _drop_session_locked(self, session_id, scope):
         self._ipc_session_ids.discard(session_id)
