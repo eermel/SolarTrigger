@@ -102,7 +102,7 @@ FIXTURE = r"""
   }
   for (const details of document.querySelectorAll('details')) details.open = true;
   for (const id of ['camera-validation-question', 'camera-characterization-question',
-                    'camera-validation-delete-files', 'camera-reference-action', 'sony-registration-form',
+                    'camera-validation-delete-files', 'sony-registration-form',
                     'sony-registered-heading', 'focuser-section']) document.getElementById(id).hidden = false;
   put('camera-validation-prompt', 'Validate the number of captured RAW files before continuing.');
   put('camera-characterization-prompt', 'Have all expected photos been taken?');

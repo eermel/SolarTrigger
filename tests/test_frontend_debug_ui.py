@@ -143,10 +143,10 @@ def test_debug_uses_single_rig_scoped_log_view():
 
 
 def test_trigger_logs_preserve_manual_scroll_position():
-    assert "function _logNearBottom(container, thresholdPx = 32)" in INDEX
+    assert "function _logNearBottom(container, thresholdPx = 2)" in INDEX
     append = INDEX.split("function appendTriggerRigLog(entry)", 1)[1].split("\n}\n", 1)[0]
-    assert "const followTail = _logNearBottom(container);" in append
-    assert "if (followTail)" in append
+    assert "const view = _captureLogView(container);" in append
+    assert "_restoreLogView(container, view);" in append
 
 
 def test_applied_inputs_are_restored_from_runtime():

@@ -739,46 +739,12 @@ function triggerLogLineElement(entry, rigId) {
 }
 
 
-function renderTriggerLog() {
-  const container = document.getElementById('log-container-trigger');
-  const title = document.getElementById('trigger-log-title');
+const logScrollViews = new WeakMap();
+const triggerLogScrollViews = new Map();
+let renderedTriggerLogRigId = null;
+const LOG_SCROLL_SELECTOR = '[id^="log-container-"], #log-container, #camera-add-log, #calc-log';
 
-  if (title) {
-    title.textContent = selectedTriggerRigId ? `Trigger log — RIG ${selectedTriggerRigId}` : "Trigger log — General";
-  }
-
-  if (!container) return;
-
-  container.innerHTML = '';
-
-  const entries = triggerLogEntries[selectedTriggerRigId] || [];
-
-  entries.forEach(entry => {
-    container.appendChild(
-      triggerLogLineElement(entry, selectedTriggerRigId)
-    );
-  });
-
-  container.scrollTop = container.scrollHeight;
-}
-
-
-function clearTriggerRigLog(rigId = selectedTriggerRigId) {
-  const numericRigId = Number(rigId);
-
-  if (!Number.isInteger(numericRigId) || numericRigId < 0 || numericRigId > 4) {
-    return;
-  }
-
-  triggerLogEntries[numericRigId] = [];
-
-  if (numericRigId === selectedTriggerRigId) {
-    renderTriggerLog();
-  }
-}
-
-
-function _logNearBottom(container, thresholdPx = 32) {
+function _logNearBottom(container, thresholdPx = 2) {
   if (!container) return true;
   return (
     container.scrollHeight
@@ -787,37 +753,131 @@ function _logNearBottom(container, thresholdPx = 32) {
   ) <= thresholdPx;
 }
 
+function _captureLogView(container, anchorLine = false) {
+  if (!container.clientHeight) {
+    return logScrollViews.get(container) || {followTail: true, top: 0};
+  }
+  const view = {followTail: _logNearBottom(container), top: container.scrollTop};
+  if (anchorLine && !view.followTail) {
+    const viewportTop = container.getBoundingClientRect().top + container.clientTop;
+    const children = Array.from(container.children);
+    const index = children.findIndex(child => child.getBoundingClientRect().bottom > viewportTop);
+    if (index >= 0) {
+      const child = children[index];
+      view.anchor = {
+        text: child.textContent,
+        index,
+        offset: child.getBoundingClientRect().top - viewportTop,
+      };
+    }
+  }
+  logScrollViews.set(container, view);
+  return view;
+}
+
+function _restoreLogView(container, view) {
+  logScrollViews.set(container, view);
+  if (!container.clientHeight) return;
+  const target = view.followTail ? Math.max(0, container.scrollHeight - container.clientHeight) : Math.max(0, view.top);
+  if (Math.abs(container.scrollTop - target) > 0.5) container.scrollTop = target;
+  if (!view.followTail && view.anchor) {
+    // Snapshot refreshes may insert or evict lines above the visible text.
+    // Prefer the same surviving line over an absolute pixel position.
+    const {text, index, offset} = view.anchor;
+    let match = null;
+    let distance = Infinity;
+    Array.from(container.children).forEach((child, i) => {
+      if (child.textContent === text && Math.abs(i - index) < distance) {
+        match = child;
+        distance = Math.abs(i - index);
+      }
+    });
+    if (match) {
+      const viewportTop = container.getBoundingClientRect().top + container.clientTop;
+      container.scrollTop += match.getBoundingClientRect().top - viewportTop - offset;
+    }
+  }
+  logScrollViews.set(container, {followTail: view.followTail, top: container.scrollTop});
+}
+
+function _restoreVisibleLogViews(root = document) {
+  root.querySelectorAll(LOG_SCROLL_SELECTOR).forEach(container => {
+    const view = logScrollViews.get(container);
+    if (view && container.clientHeight) _restoreLogView(container, view);
+  });
+}
+
+document.addEventListener('scroll', event => {
+  const container = event.target;
+  if (container?.matches?.(LOG_SCROLL_SELECTOR) && container.clientHeight) _captureLogView(container);
+}, true);
+document.addEventListener('toggle', event => {
+  if (event.target.tagName === 'DETAILS' && event.target.open) _restoreVisibleLogViews(event.target);
+}, true);
+
+function renderTriggerLog(force = false) {
+  const container = document.getElementById('log-container-trigger');
+  const title = document.getElementById('trigger-log-title');
+
+  if (title) {
+    title.textContent = selectedTriggerRigId ? `Trigger log — RIG ${selectedTriggerRigId}` : "Trigger log — General";
+  }
+  if (!container) return;
+
+  // Inventory/status polling must not rebuild an unchanged log.
+  const changedRig = renderedTriggerLogRigId !== selectedTriggerRigId;
+  if (!changedRig && !force) return;
+  if (renderedTriggerLogRigId !== null) {
+    triggerLogScrollViews.set(renderedTriggerLogRigId, _captureLogView(container, true));
+  }
+  const view = triggerLogScrollViews.get(selectedTriggerRigId) || {followTail: true, top: 0};
+  const entries = triggerLogEntries[selectedTriggerRigId] || [];
+  const fragment = document.createDocumentFragment();
+  entries.forEach(entry => fragment.appendChild(triggerLogLineElement(entry, selectedTriggerRigId)));
+  container.replaceChildren(fragment);
+  renderedTriggerLogRigId = selectedTriggerRigId;
+  _restoreLogView(container, view);
+}
+
+function clearTriggerRigLog(rigId = selectedTriggerRigId) {
+  const numericRigId = Number(rigId);
+  if (!Number.isInteger(numericRigId) || numericRigId < 0 || numericRigId > 4) return;
+
+  triggerLogEntries[numericRigId] = [];
+  if (numericRigId === selectedTriggerRigId) {
+    const container = document.getElementById('log-container-trigger');
+    if (container) _restoreLogView(container, {followTail: true, top: 0});
+    renderTriggerLog(true);
+  }
+  triggerLogScrollViews.delete(numericRigId);
+}
 
 function appendTriggerRigLog(entry) {
   if (_logPaused || !entry) return;
-
   const rigId = triggerLogRigId(entry);
-
   triggerLogEntries[rigId].push(entry);
-
   if (rigId !== selectedTriggerRigId) return;
 
   const container = document.getElementById('log-container-trigger');
   if (!container) return;
-
-  const followTail = _logNearBottom(container);
-  container.appendChild(triggerLogLineElement(entry, rigId));
-
-  if (followTail) {
-    container.scrollTop = container.scrollHeight;
+  if (renderedTriggerLogRigId !== rigId) {
+    renderTriggerLog();
+    return;
   }
+  const view = _captureLogView(container);
+  container.appendChild(triggerLogLineElement(entry, rigId));
+  _restoreLogView(container, view);
 }
 
 
 function renderTriggerRigSelection() {
-  renderTriggerLog();
-
   let selectedRig = selectedTriggerRig();
 
   if (!selectedRig && selectedTriggerRigId !== 0) {
     selectedTriggerRigId = firstOperationalRigId();
     selectedRig = selectedTriggerRig();
   }
+  renderTriggerLog();
 
   DEFAULT_RIGS.forEach(defaultRig => {
     const rig = rigDevicesState.rigs.find(
@@ -2632,10 +2692,11 @@ function cameraLogLineClass(line) {
   return '';
 }
 
+let cameraAddLogRenderedKey = null;
+
 function renderCameraAddLog() {
   const log = document.getElementById('camera-add-log');
   if (!log) return;
-  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
   const sections = [];
   const add = (title, values) => {
     const lines = (values || []).filter(Boolean).map(String);
@@ -2651,6 +2712,10 @@ function renderCameraAddLog() {
   add('=== UPDATE SYSTEM ===', cameraAddLogState.systemUpdate.slice(cameraAddLogState.systemUpdateOffset));
   add('=== UPDATE SOLAR ECLIPSE TRIGGER ===', cameraAddLogState.solarTriggerUpdate.slice(cameraAddLogState.solarTriggerUpdateOffset));
 
+  const key = JSON.stringify(sections);
+  if (key === cameraAddLogRenderedKey) return;
+  const view = _captureLogView(log, true);
+  cameraAddLogRenderedKey = key;
   log.replaceChildren();
   sections.forEach((section, sectionIndex) => {
     section.forEach((line, lineIndex) => {
@@ -2662,7 +2727,7 @@ function renderCameraAddLog() {
     });
     if (sectionIndex < sections.length - 1) log.appendChild(document.createTextNode('\n'));
   });
-  if (atBottom) log.scrollTop = log.scrollHeight;
+  _restoreLogView(log, view);
 }
 
 function appendCameraAddLogLine(source, line) {
@@ -2718,30 +2783,35 @@ let cameraQualificationAutoValidationJob = '';
 function updateCameraReferenceActions() {
   const select = document.getElementById('camera-characterization-select');
   const main = document.getElementById('camera-characterization-start');
-  const action = document.getElementById('camera-reference-action');
-  if (!select || !main || !action) return;
-  const refAction = select.selectedOptions[0]?.dataset.referenceAction;
-  const shared = refAction === 'validate-reference';
-  const usb = refAction === 'usb-enrich' || refAction === 'usb-validate';
-  const enrichOption = action.querySelector('option[value="enrich"]');
-  if (enrichOption) enrichOption.hidden = !usb;
-  if (action.dataset.locator !== select.value || action.dataset.kind !== refAction) {
-    action.value = refAction === 'usb-enrich' ? 'enrich' : 'validate';
-    action.dataset.locator = select.value;
-    action.dataset.kind = refAction || '';
-  }
+  if (!select || !main) return;
+  const option = select.selectedOptions[0];
+  const refAction = option?.dataset.referenceAction;
   const running = cameraCharacterizationRunning || Boolean(window.cameraValidationRunning);
   const starting = cameraCharacterizationStarting || cameraValidationStarting;
   const busy = running || starting;
-  main.textContent = running ? 'Cancel' : starting ? 'Starting…' : usb
-    ? (action.value === 'enrich' ? 'Discover capabilities' : action.value === 'recharacterize' ? 'Full characterization' : 'Validate reference')
-    : shared
-    ? (action.value === 'recharacterize' ? 'Re-characterize reference' : 'Validate reference')
-    : select.selectedOptions[0]?.dataset.referenceAction === 'recharacterize' ? 'Re-characterize reference' : 'Characterize & Validate';
+  main.textContent = running ? 'Cancel' : starting ? 'Starting…'
+    : refAction === 'usb-enrich' ? 'Discover capabilities'
+    : refAction === 'usb-validate' || refAction === 'validate-reference' ? 'Validate reference'
+    : refAction === 'recharacterize' || option?.dataset.characterized === '1' ? 'Re-characterize'
+    : 'Characterize & Validate';
   select.disabled = busy;
-  main.disabled = starting || (!running && (!select.selectedOptions[0] || select.selectedOptions[0].disabled));
-  action.hidden = !(shared || usb);
-  action.disabled = busy || main.disabled;
+  main.disabled = starting || (!running && (!option || option.disabled));
+  const advanced = document.getElementById('camera-recharacterization-select');
+  const force = document.getElementById('camera-recharacterization-start');
+  if (advanced && force) {
+    advanced.disabled = busy;
+    force.disabled = busy || !advanced.selectedOptions[0] || advanced.selectedOptions[0].disabled;
+  }
+}
+
+function updateAdvancedCharacterizationCandidates(select) {
+  const advanced = document.getElementById('camera-recharacterization-select');
+  if (!advanced) return;
+  const selected = advanced.value;
+  advanced.replaceChildren(...Array.from(select.options)
+    .filter(option => option.dataset.characterized === '1')
+    .map(option => option.cloneNode(true)));
+  if ([...advanced.options].some(option => option.value === selected)) advanced.value = selected;
 }
 
 function renderCameraCharacterizationStatus(status) {
@@ -2775,6 +2845,7 @@ function renderCameraCharacterizationStatus(status) {
     }
     if ([...select.options].some(option => option.value === selected)) select.value = selected;
     else if (!select.selectedOptions.length && select.options.length) select.selectedIndex = 0;
+    updateAdvancedCharacterizationCandidates(select);
   }
 
   const characterizationBusy = Boolean(status.running) || cameraCharacterizationStarting;
@@ -2875,14 +2946,14 @@ async function characterizationRequest(action, payload = {}) {
 async function startCameraCharacterization() {
   if (cameraCharacterizationStarting || cameraValidationStarting) return;
   if (cameraCharacterizationRunning || window.cameraValidationRunning) return cancelCameraQualification();
-  const action = document.getElementById('camera-reference-action');
-  return startCameraCharacterizationAction(action && !action.hidden ? action.value : 'default');
+  return startCameraCharacterizationAction('default');
 }
 
-async function startCameraCharacterizationAction(selection) {
+async function startCameraCharacterizationAction(selection, selectedCamera = null) {
+  if (cameraCharacterizationStarting || cameraValidationStarting || cameraCharacterizationRunning || window.cameraValidationRunning) return;
   const fullReference = selection === true || selection === "recharacterize";
   const button = document.getElementById('camera-characterization-start');
-  const select = document.getElementById('camera-characterization-select');
+  const select = selectedCamera || document.getElementById('camera-characterization-select');
   const locator = select ? select.value : '';
   const option = select && select.selectedOptions ? select.selectedOptions[0] : null;
   const characterized = Boolean(option && option.dataset.characterized === '1');
@@ -2891,7 +2962,7 @@ async function startCameraCharacterizationAction(selection) {
   const enrich = usb && !fullReference && (selection === 'enrich' || refAction === 'usb-enrich' && selection !== 'validate');
   const validateUsb = usb && !fullReference && !enrich;
   const validateReference = !fullReference && refAction === 'validate-reference';
-  if (!locator || !option || option.disabled) {
+  if (!locator || !option || option.disabled || (fullReference && !characterized)) {
     flash('Select an available camera first.', 'red');
     return;
   }
@@ -3388,7 +3459,7 @@ socket.on('log_history', lines => {
           });
       }
 
-      renderTriggerLog();
+      renderTriggerLog(true);
       return;
     }
 
@@ -3396,6 +3467,7 @@ socket.on('log_history', lines => {
     if (containers.length === 0) return;
 
     containers.forEach(c => {
+      const view = _captureLogView(c, true);
       c.innerHTML = '';
       const sourceLines = lines.filter(d => d.source === source);
       sourceLines.forEach(d => {
@@ -3408,7 +3480,7 @@ socket.on('log_history', lines => {
       sep.style.cssText = 'border-top:1px dashed #1e3a5f;margin:4px 0;font-size:10px;color:#1e3a5f;text-align:center';
       sep.textContent = '── reconnexion ──';
       c.appendChild(sep);
-      c.scrollTop = c.scrollHeight;
+      _restoreLogView(c, view);
     });
   });
 });
@@ -6148,7 +6220,9 @@ function _exposureOptAddLine(text = '', options = {}) {
     line.style.color = 'var(--red)';
   }
 
+  const view = _captureLogView(container);
   container.appendChild(line);
+  _restoreLogView(container, view);
 }
 
 function _exposureOptSeparator() {
@@ -6158,7 +6232,9 @@ function _exposureOptSeparator() {
   const line = document.createElement('div');
   line.style.borderTop = '1px solid var(--border)';
   line.style.margin = '12px 0';
+  const view = _captureLogView(container);
   container.appendChild(line);
+  _restoreLogView(container, view);
 }
 
 function _exposureOptFormat(value, digits = 1) {
@@ -6336,6 +6412,7 @@ function renderExposureOptPreviewLog(
 
   if (options.clear !== false) {
     container.innerHTML = '';
+    _restoreLogView(container, {followTail: true, top: 0});
   }
 
   let payload;
@@ -6659,7 +6736,6 @@ function renderExposureOptPreviewLog(
     _exposureOptSeparator();
   }
 
-  container.scrollTop = container.scrollHeight;
 }
 
 async function _fetchRigPreview(rigId, intents) {
@@ -6700,7 +6776,10 @@ async function requestRigPreviews(rigId, intents) {
   if (rigPreviewInFlight) return;
 
   const container = _exposureOptLogContainer();
-  if (container) container.innerHTML = '';
+  if (container) {
+    container.innerHTML = '';
+    _restoreLogView(container, {followTail: true, top: 0});
+  }
 
   renderExposureOptHypotheses(intents);
 
@@ -6770,6 +6849,7 @@ async function requestAllRigPreviews() {
 
   if (container) {
     container.innerHTML = '';
+    _restoreLogView(container, {followTail: true, top: 0});
   }
 
   renderExposureOptHypotheses(intents);
@@ -6850,9 +6930,6 @@ async function requestAllRigPreviews() {
     }
   }
 
-  if (container) {
-    container.scrollTop = 0;
-  }
 }
 
 async function saveCameraConfig() {
@@ -7160,15 +7237,17 @@ function appendLog(text, level = 'info', source = '', ts = '') {
   d.textContent = ts ? `[${ts}] ${text}` : text;
 
   containers.forEach(c => {
+    const view = _captureLogView(c);
     c.appendChild(d.cloneNode(true));
 
     const maxLines = 600;
-
+    const beforeTrim = c.scrollHeight;
     while (c.children.length > maxLines) {
       c.removeChild(c.firstChild);
     }
-
-    c.scrollTop = c.scrollHeight;
+    // When old lines are evicted, keep the same surviving line in view.
+    if (!view.followTail && c.clientHeight) view.top -= beforeTrim - c.scrollHeight;
+    _restoreLogView(c, view);
   });
 }
 
@@ -7189,8 +7268,9 @@ function appendCalcLog(text, level = 'info') {
   d.style.cssText = 'padding:1px 0;font-size:11px;line-height:1.5;';
   d.style.color = level === 'error' ? '#ff4c4c' : level === 'success' ? '#3ddc84' : '#5a7a9a';
   d.textContent = text;
+  const view = _captureLogView(c);
   c.appendChild(d);
-  c.scrollTop = c.scrollHeight;
+  _restoreLogView(c, view);
 }
 
 let _logPaused = false;
@@ -7202,7 +7282,10 @@ async function clearLog(source = '') {
   else if (source === 'trigger') containerId = 'log-container-trigger';
   else if (source === 'exposure_opt') containerId = 'log-container-exposure_opt';
 
-  document.querySelectorAll(`#${containerId}`).forEach(c => c.innerHTML = '');
+  document.querySelectorAll(`#${containerId}`).forEach(c => {
+    c.innerHTML = '';
+    _restoreLogView(c, {followTail: true, top: 0});
+  });
   // Bloquer l'ajout de nouvelles lignes pendant 1s
   _logPaused = true;
   setTimeout(() => { _logPaused = false; }, 1000);
@@ -7261,6 +7344,7 @@ function showTab(n) {
   const pageIds = ['devices-panel', 'page-0', 'page-1', 'page-2', 'page-exposure-opt', 'retired-page-5', 'page-3', 'controls-panel', 'page-4', 'add-camera-panel'];
   document.querySelectorAll('#pages > .page').forEach(p => p.classList.toggle('active', p.id === pageIds[n]));
   state.currentPage = n;
+  _restoreVisibleLogViews();
   if (n === 9) { loadSonyRegistered(); void loadUsbDeviceInventory(); void pollCameraCharacterization(); }
   if (n === 3) {
     loadCameraConfigList();
@@ -7471,6 +7555,7 @@ async function pollCameraValidation() {
 async function startAutomaticCameraValidation(locator) {
   cameraValidationStarting = true;
   cameraValidationStartingMessage = 'Characterization successful — starting camera validation automatically…';
+  updateCameraReferenceActions();
   appendCameraAddLogLine('validation', cameraValidationStartingMessage);
   try {
     const response = await fetch('/api/camera-validation/prepare', {
@@ -7494,6 +7579,7 @@ async function startAutomaticCameraValidation(locator) {
     cameraValidationStarting = false;
     cameraValidationStartingMessage = '';
     await pollCameraValidation();
+    updateCameraReferenceActions();
   }
 }
 
@@ -7681,6 +7767,7 @@ function applyUiConfiguration(value) {
     );
   });
 
+  if (config.logs_visible) _restoreVisibleLogViews();
   return config;
 }
 
@@ -7764,63 +7851,17 @@ if (document.readyState === 'loading') {
 // ════════════════════════════════════════════════════════════════
 async function startCameraRecharacterization() {
   const select = document.getElementById('camera-recharacterization-select');
-  const button = document.getElementById('camera-recharacterization-start');
-  const locator = select && select.value;
-
-  if (
-    !locator ||
-    !confirm(
-      'Re-characterize this camera?\n\n' +
-      'A complete new characterization will run. ' +
-      'The current profile remains active unless the new run succeeds.'
-    )
-  ) return;
-
-  // Remove the stale completed result before starting the new job.
-  cameraAddLogState.characterization = [];
-  cameraAddLogState.characterizationOffset = 0;
-  cameraAddLogState.characterizationResult = '';
-  cameraAddLogState.clearedCharacterizationResult = '';
-  renderCameraAddLog();
-
-  cameraCharacterizationStarting = true;
-  cameraCharacterizationStartingMessage =
-    'Starting camera re-characterization…';
-  if (select) select.disabled = true;
-  if (button) button.disabled = true;
-  appendCameraAddLogLine(
-    'characterization',
-    cameraCharacterizationStartingMessage
-  );
-  await waitForBrowserPaint();
-
-  try {
-    const response = await fetch(
-      '/api/camera-characterization/recharacterize',
-      {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({locator})
-      }
-    );
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(
-        data.error || `HTTP ${response.status}`
-      );
-    }
-
-    cameraCharacterizationStarting = false;
-    cameraCharacterizationStartingMessage = '';
-    flash('Camera re-characterization started', 'green');
-    await pollCameraCharacterization();
-  } catch (error) {
-    cameraCharacterizationStarting = false;
-    cameraCharacterizationStartingMessage = '';
-    if (select) select.disabled = false;
-    if (button) button.disabled = !locator;
-    flash(error.message || 'Re-characterization failed to start', 'red');
-  }
+  const locator = select?.value;
+  if (!locator || select.disabled || select.selectedOptions[0]?.disabled) return;
+  if (!await confirmTriggerCommand(
+    'Full camera re-characterization',
+    'Run a new complete characterization of this camera? RAW captures will be taken.',
+    'Re-characterize', true
+  )) return;
+  // Do not redirect a confirmed operation to a different camera if discovery
+  // changed the selection while the confirmation dialog was open.
+  if (select.value !== locator || select.disabled) return;
+  return startCameraCharacterizationAction('recharacterize', select);
 }
 async function maintenanceJsonResponse(response) {
   const responseText = await response.text();

@@ -44,7 +44,9 @@ def test_usb_list_and_single_characterization_action():
     assert "/api/rigs/devices/usb-inventory" in JS
     assert "setInterval(loadUsbDeviceInventory" not in JS
     assert "WIFI Device Registration - SONY ONLY" in HTML
-    assert 'id="camera-reference-action"' in HTML
+    assert 'id="camera-reference-action"' not in HTML
+    assert HTML.index('id="camera-characterization-select"') < HTML.index('id="camera-characterization-start"')
+    assert HTML.index('Advanced settings') < HTML.index('id="camera-recharacterization-start"')
     assert 'id="camera-characterization-cancel"' not in HTML
     assert 'id="camera-reference-recharacterize"' not in HTML
     assert "main.textContent = running ? 'Cancel'" in JS

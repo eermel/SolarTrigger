@@ -173,7 +173,8 @@ def test_add_camera_uses_unified_characterize_validate_action():
     source = frontend_source()
     assert "Characterize &amp; Validate" in source
     assert "startCameraCharacterization" in source
-    assert "/api/camera-characterization/recharacterize" in source
+    assert "characterizationRequest(characterized ? 'recharacterize' : 'start', {locator})" in source
+    assert "startCameraCharacterizationAction('recharacterize', select)" in source
     assert "startAutomaticCameraValidation" in source
 
 
