@@ -67,3 +67,9 @@ def test_installer_describes_pi_hotspot_for_browsers_and_sony_cameras():
     assert 'External LAN/router: connect the Pi and all Wi-Fi clients to the same local network.' in INSTALLER
     assert 'Use Ethernet for Internet access during installation and system updates.' in INSTALLER
     assert 'Pi hotspot skipped — connect the Pi and browser/camera clients to the same external LAN.' in INSTALLER
+
+def test_fresh_install_https_allows_offline_release_uploads():
+    https_server = INSTALLER.split("listen 443 ssl;", 1)[1].split("\nEOL", 1)[0]
+    assert "client_max_body_size 300m;" in https_server
+    assert https_server.index("client_max_body_size 300m;") < https_server.index("location / {")
+    assert "if ! nginx -t; then" in INSTALLER

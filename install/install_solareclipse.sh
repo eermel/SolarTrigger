@@ -1050,6 +1050,10 @@ server {
     listen 443 ssl;
     server_name $DOMAIN $NEW_HOSTNAME.local _;
 
+    # Allow offline release ZIP uploads with multipart headroom; the
+    # application validator still enforces its 256 MiB package limit.
+    client_max_body_size 300m;
+
     ssl_certificate     $TLS_SERVER_CERT;
     ssl_certificate_key $TLS_SERVER_KEY;
     ssl_protocols TLSv1.2 TLSv1.3;

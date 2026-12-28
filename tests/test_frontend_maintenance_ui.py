@@ -219,7 +219,7 @@ def test_system_update_button_tracks_ethernet_link():
     assert "data.ethernet && data.ethernet.connected" in source
 
 
-def test_system_update_starts_without_confirmation_popup():
+def test_system_update_uses_application_confirmation():
     source = frontend_source()
     start = source.index("async function checkAndUpdateSystem()")
     end = source.index(
@@ -229,7 +229,9 @@ def test_system_update_starts_without_confirmation_popup():
     function = source[start:end]
 
     assert "confirm(" not in function
-    assert "/api/system/maintenance/update-system" in function
+    assert "await confirmTriggerCommand(" in function
+    assert "Update System" in function
+    assert function.index("await confirmTriggerCommand(") < function.index("/api/system/maintenance/update-system")
 
 
 def test_system_update_polls_logs_only_while_maintenance_is_running():

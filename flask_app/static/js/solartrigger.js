@@ -5608,7 +5608,7 @@ function requestConfigFilename(title, initial, append = false) {
 function confirmTriggerCommand(title, message, acceptLabel, danger = false) {
   const dialog = document.getElementById('trigger-command-confirm');
   if (!dialog || typeof dialog.showModal !== 'function') {
-    flash('Trigger confirmation is unavailable. Reload the portal.', 'red');
+    flash('Action confirmation is unavailable. Reload the portal.', 'red');
     return Promise.resolve(false);
   }
   if (dialog.open) return Promise.resolve(false);
@@ -5625,7 +5625,7 @@ function confirmTriggerCommand(title, message, acceptLabel, danger = false) {
       dialog.showModal();
     } catch (error) {
       dialog.removeEventListener('close', onClose);
-      flash('Unable to open trigger confirmation: ' + error.message, 'red');
+      flash('Unable to open confirmation: ' + error.message, 'red');
       resolve(false);
     }
   });
@@ -8030,14 +8030,23 @@ function startMaintenancePolling() {
   stopMaintenancePolling();
   void pollMaintenanceStatus();
 }
+// UI-only submission guard. The runtime still owns maintenance admission.
+let maintenanceCommandPending = false;
 async function checkAndUpdateSystem(){
-  cameraAddLogState.systemUpdate = [
-    'Starting system update...'
-  ];
-  cameraAddLogState.systemUpdateOffset = 0;
-  renderCameraAddLog();
-
+  if (maintenanceCommandPending) return;
+  if (!await confirmTriggerCommand(
+    'Update System',
+    'Check for and install Raspberry Pi system updates over Ethernet? Do not disconnect power or Ethernet during the update.',
+    'Check & update'
+  )) return;
+  if (maintenanceCommandPending || document.getElementById('system-check-update')?.disabled) return;
+  maintenanceCommandPending = true;
   try {
+    cameraAddLogState.systemUpdate = [
+      'Starting system update...'
+    ];
+    cameraAddLogState.systemUpdateOffset = 0;
+    renderCameraAddLog();
     await maintenancePost(
       '/api/system/maintenance/update-system'
     );
@@ -8049,9 +8058,12 @@ async function checkAndUpdateSystem(){
     );
     renderCameraAddLog();
     flash(e.message,'red');
+  } finally {
+    maintenanceCommandPending = false;
   }
 }
 async function validateInstallSolarTriggerRelease() {
+  if (maintenanceCommandPending) return;
   const input = document.getElementById('solartrigger-update-file');
   const button = document.getElementById('solartrigger-validate-install-release');
   const file = input && input.files[0];
@@ -8060,21 +8072,24 @@ async function validateInstallSolarTriggerRelease() {
     return;
   }
 
-  if (!confirm(
-    `Validate, install and reboot with ${file.name}?\n\n` +
+  if (!await confirmTriggerCommand(
+    'Update Solar Trigger',
+    `${file.name}\n\n` +
     'The package will be validated first. Installation will run only if validation succeeds. ' +
-    'After a successful installation, the Raspberry Pi will reboot.'
+    'After a successful installation, the Raspberry Pi will reboot.',
+    'Validate & install'
   )) return;
 
+  if (maintenanceCommandPending || input.files[0] !== file || input.disabled) return;
+  maintenanceCommandPending = true;
   if (button) button.disabled = true;
   if (input) input.disabled = true;
 
-  appendCameraAddLogLine(
-    'solarTriggerUpdate',
-    `Validating package: ${file.name}`
-  );
-
   try {
+    appendCameraAddLogLine(
+      'solarTriggerUpdate',
+      `Validating package: ${file.name}`
+    );
     const form = new FormData();
     form.append('file', file);
     const validationResponse = await fetch(
@@ -8112,10 +8127,13 @@ async function validateInstallSolarTriggerRelease() {
     flash(error.message, 'red');
     if (button) button.disabled = false;
     if (input) input.disabled = false;
+  } finally {
+    maintenanceCommandPending = false;
   }
 }
 
 async function rollbackSolarTriggerRelease() {
+  if (maintenanceCommandPending) return;
   const select = document.getElementById('solartrigger-rollback-version');
   const version = select && select.value;
   if (!version) {
@@ -8123,16 +8141,20 @@ async function rollbackSolarTriggerRelease() {
     return;
   }
 
-  if (!confirm(
-    `Rollback SolarTrigger to ${version}?\n\n` +
-    'Only the active symlink will change; persistent data are shared. The Raspberry Pi will reboot.'
+  if (!await confirmTriggerCommand(
+    'Rollback Solar Trigger',
+    `Rollback Solar Trigger to ${version}?\n\n` +
+    'Only the active symlink will change; persistent data are shared. The Raspberry Pi will reboot.',
+    'Rollback', true
   )) return;
 
-  appendCameraAddLogLine(
-    'solarTriggerUpdate',
-    `Rolling back to ${version}…`
-  );
+  if (maintenanceCommandPending || select.value !== version || select.disabled) return;
+  maintenanceCommandPending = true;
   try {
+    appendCameraAddLogLine(
+      'solarTriggerUpdate',
+      `Rolling back to ${version}…`
+    );
     await maintenancePost(
       '/api/system/maintenance/rollback-release',
       {version}
@@ -8144,6 +8166,8 @@ async function rollbackSolarTriggerRelease() {
       `ERROR: ${error.message}`
     );
     flash(error.message, 'red');
+  } finally {
+    maintenanceCommandPending = false;
   }
 }
 // Maintenance state is only relevant while an update/rollback operation is
