@@ -101,6 +101,46 @@ renderTriggerLog(true);assertTop(c,200);
 c.scrollTop=c.scrollHeight;appendTriggerRigLog({rig_id:1,text:'new rig'});assertTop(c,c.scrollHeight-c.clientHeight);
 """)
 
+    def test_runtime_audio_routes_to_general_live_and_history(self):
+        self.run_js(
+            section("const triggerLogEntries =", "function renderTriggerRigSelection()") +
+            section("socket.on('log_line'", "// FOCUSER UI START"),
+            r"""
+const c=make('log-container-trigger');
+const audio={source:'audio',text:'TRIGGER_AUDIO human_wav/totality.wav',level:'info',timestamp:'12:00:00'};
+const general={source:'trigger',text:'Applied DEBUG configuration'};
+const rig={source:'trigger',rig_id:1,text:'PHOTO frames=3'};
+const warning={source:'audio',rig_id:1,text:'WARNING audio playback failed',level:'warning'};
+const other={source:'runtime',text:'SET camera shutter'};
+handlers.log_line(general);
+handlers.log_line(audio);
+handlers.log_line(rig);
+handlers.log_line(warning);
+handlers.log_line(other);
+assert.deepEqual(triggerLogEntries[0],[general,audio,warning]);
+assert.deepEqual(triggerLogEntries[1],[rig]);
+assert.deepEqual(ordinary,[other.text]);
+assert.equal(c.children[1].className,'log-line audio');
+assert.match(c.children[1].textContent,/GENERAL.*TRIGGER_AUDIO/);
+assert.equal(c.children[2].className,'log-line warning');
+selectedTriggerRigId=1;renderTriggerLog();
+handlers.log_line({...audio,text:'TRIGGER_AUDIO filter_on.wav'});
+assert.equal(c.children.length,1);
+assert.match(c.children[0].textContent,/RIG1.*PHOTO/);
+handlers.log_history([general,audio,rig,warning,other]);
+assert.deepEqual(triggerLogEntries[0],[general,audio,warning]);
+assert.deepEqual(triggerLogEntries[1],[rig]);
+selectedTriggerRigId=0;renderTriggerLog();
+assert.equal(c.children.length,3);
+assert.equal(c.children[1].className,'log-line audio');
+""", setup=DOM + r"""
+const handlers={};
+const socket={on:(name,fn)=>handlers[name]=fn};
+const ordinary=[];
+function appendLog(text){ordinary.push(text);}
+function appendCalcLog(){}
+""")
+
     def test_system_snapshot_preserves_position_and_avoids_unchanged_rebuild(self):
         self.run_js(
             section("const logScrollViews =", "function renderTriggerRigSelection()") +

@@ -713,7 +713,13 @@ const triggerLogEntries = {
 };
 
 
+function isTriggerLogEntry(entry) {
+  // Audio is owned by the autonomous runtime, not by an individual RIG.
+  return entry?.source === 'trigger' || entry?.source === 'audio';
+}
+
 function triggerLogRigId(entry) {
+  if (entry?.source === 'audio') return 0;
   let rigId = Number(entry && entry.rig_id);
 
   // An unscoped event is a general event, never an RIG 1 event.
@@ -727,10 +733,12 @@ function triggerLogRigId(entry) {
 
 function triggerLogLineElement(entry, rigId) {
   const div = document.createElement('div');
-  div.className = `log-line ${entry.level || 'info'}`;
+  const level = entry.source === 'audio' && String(entry.text || '').startsWith('TRIGGER_AUDIO ')
+    ? 'audio' : entry.level || 'info';
+  div.className = `log-line ${level}`;
 
   const timestamp = entry.timestamp || '--:--:--';
-  const icon = triggerLogIcon(entry.level);
+  const icon = triggerLogIcon(level);
 
   div.textContent =
     `[${timestamp}][${rigId ? 'RIG' + rigId : 'GENERAL'}][${icon}] ${entry.text || ''}`;
@@ -3426,7 +3434,7 @@ socket.on('state_update', d => {
 
 // Log ligne par ligne (temps réel)
 socket.on('log_line', d => {
-  if (d.source === 'trigger') {
+  if (isTriggerLogEntry(d)) {
     appendTriggerRigLog(d);
   } else {
     appendLog(d.text, d.level, d.source, d.timestamp);
@@ -3452,7 +3460,7 @@ socket.on('log_history', lines => {
 
       if (!_logPaused) {
         lines
-          .filter(d => d.source === 'trigger')
+          .filter(isTriggerLogEntry)
           .forEach(d => {
             const rigId = triggerLogRigId(d);
             triggerLogEntries[rigId].push(d);
