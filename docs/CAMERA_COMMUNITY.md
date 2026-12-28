@@ -12,9 +12,13 @@ A connected camera is not required. The ZIP can be transferred offline.
 
 The contribution is a review-only schema, not a production profile. It carries
 portable camera commands, available functional GET/SET evidence, and a timing
-contract where available. USB persistent profiles retain the timing law, not
-every original RAW timing sample; a functional enrichment does not constitute a
-new timing measurement. Sony Wi-Fi includes original SDK timing observations
+contract where available. For legacy USB profiles, the matching separate
+camera_timing document is shared as usb_legacy_timing, including saved numerical
+raw measurements, trial samples and measurement status where available. This
+does not upgrade the old measurements to contract v3 or imply a fresh physical
+validation. Free-text trial reasons and descriptions are omitted. Modern USB
+persistent profiles retain the timing law, not every original RAW timing sample;
+a functional enrichment does not constitute a new timing measurement. Sony Wi-Fi includes original SDK timing observations
 from which the timing contract and cell budgets are recalculated. A readable
 matching physical Sony reference check may be included as a reported PASS/FAIL
 and capture count, without its physical identity. USB validation reports are not

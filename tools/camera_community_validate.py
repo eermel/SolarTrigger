@@ -21,15 +21,19 @@ def identity(doc):
     return doc["transport"], doc["profile"].get("manufacturer", "Sony").casefold(), doc["profile"]["model"].casefold()
 
 
+def timing_evidence(doc):
+    return doc["profile"].get("timing_contract") or doc.get("usb_timing")
+
+
 def review(doc, previous):
     matches = [p for p in previous if identity(p) == identity(doc)]
     duplicates = [p for p in matches if p["measurement_sha256"] == doc["measurement_sha256"]]
     return {"decision": "DUPLICATE" if duplicates else "REVIEW_REQUIRED",
             "identity": identity(doc), "measurement_sha256": doc["measurement_sha256"],
             "evidence": doc["evidence"], "reported_reference_check": doc.get("reference_check_reported"),
-            "incoming_timing": doc["profile"].get("timing_contract"),
+            "incoming_timing": timing_evidence(doc),
             "references": [{"measurement_sha256": p["measurement_sha256"],
-                            "timing": p["profile"].get("timing_contract"),
+                            "timing": timing_evidence(p),
                             "changed_commands": sorted(k for k in set(p["profile"].get("commands", {})) |
                                                        set(doc["profile"].get("commands", {}))
                                                        if p["profile"].get("commands", {}).get(k) != doc["profile"].get("commands", {}).get(k))}

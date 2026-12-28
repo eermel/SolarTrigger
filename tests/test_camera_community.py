@@ -73,3 +73,45 @@ def test_public_issue_once_and_no_token_retention():
     with pytest.raises(ValueError):
         flow.poll(started["session"])
     assert calls.count(ISSUE_URL) == 1
+
+
+@pytest.mark.parametrize("slug", [
+    "sony_sony_alpha_a6600_pc_control_842dd38c",
+    "sony_sony_ilce_7m5_pc_control_f5c04507",
+])
+def test_legacy_usb_separate_measurements(slug):
+    from backend.camera_community import catalog
+    p = json.loads((ROOT / "configs/camera_profiles" / (slug + ".json")).read_text())
+    t = json.loads((ROOT / "configs/camera_timing" / (slug + ".json")).read_text())
+    old = document("usb", p)
+    t["serial_number"] = "PRIVATE123"
+    if t.get("timing_trials"):
+        t["timing_trials"][0]["reason"] = "private log"
+    d = document("usb", p, usb_timing=t)
+    assert d["evidence"] == "usb_legacy_timing"
+    assert d["usb_timing"]["timing"] == t["timing"]
+    assert d["usb_timing"]["raw_timing"] == t["raw_timing"]
+    assert d["measurement_sha256"] != old["measurement_sha256"]
+    assert "PRIVATE123" not in json.dumps(d)
+    assert "private log" not in json.dumps(d)
+    assert unpack(pack(d)) == d
+    assert from_issue(issue_body(pack(d))) == d
+    assert review(d, [old])["decision"] == "REVIEW_REQUIRED"
+    assert review(d, [d])["incoming_timing"] == d["usb_timing"]
+    assert any(v["profile"]["backend"] == p["backend"] and
+               v["evidence"] == "usb_legacy_timing" for v in catalog().values())
+    d["usb_timing"]["timing"]["set_iso_ms"] += 1
+    with pytest.raises(ValueError):
+        verify(d)
+    t["model"] = "Other model"
+    with pytest.raises(ValueError):
+        document("usb", p, usb_timing=t)
+
+
+def test_legacy_timing_rejects_invalid_values():
+    slug = "sony_sony_alpha_a6600_pc_control_842dd38c"
+    p = json.loads((ROOT / "configs/camera_profiles" / (slug + ".json")).read_text())
+    t = json.loads((ROOT / "configs/camera_timing" / (slug + ".json")).read_text())
+    t["timing"]["set_iso_ms"] = -1
+    with pytest.raises(ValueError):
+        document("usb", p, usb_timing=t)

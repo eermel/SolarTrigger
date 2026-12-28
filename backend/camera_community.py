@@ -19,6 +19,8 @@ MARKER = "SOLARTRIGGER-CAMERA-ZIP-BASE64"
 SYNTHETIC_MAC = "02:00:00:00:00:00"
 OBS = "shutter iso aperture frames step_ev predicted_views_s prepare_ms photo_ms ready_ms first_ms last_ms command_ms events_ms".split()
 COMMAND = "path value values get set writer name invalidates method completion wait_ms release".split()
+LEGACY_TIMING_FIELDS = "set_iso_ms set_capturemode_ms set_shutter_ms trigger_single_lead_ms trigger_single_duration_ms bracket_press_lead_ms bracket_release_ms settle_idle_ms bracket_atomic_ms_by_frames".split()
+TRIAL_MS_FIELDS = "trigger_call_ms frame_wait_ms release_ms post_release_wait_ms settle_ms test_pause_ms total_ms".split()
 CONTRACT = "version safety_policy set_overhead_ms prepare_lead_ms single_overhead_ms supported_bracket_frames bracket_overhead_ms bracket_inter_image_ms session_first_photo_overhead_ms".split()
 SAFE_TEXT = re.compile(r"[\w .+()/,:'%°×µ*=-]{1,160}", re.UNICODE)
 PRIVATE = re.compile(r"(?i)(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|\b[0-9a-f]{12,}\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|password|credential|serialnumber|ownername|artist|copyright|hostname|token|gpslatitude|gpslongitude")
@@ -97,6 +99,73 @@ def usb_payload(profile):
     return result
 
 
+
+def _ms(value):
+    if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1e12:
+        raise ValueError("Invalid USB timing measurement")
+    return value
+
+
+def _legacy_ms_block(block):
+    result = pick(block, LEGACY_TIMING_FIELDS)
+    if not result:
+        raise ValueError("Empty USB timing block")
+    for key, value in result.items():
+        if key == "bracket_atomic_ms_by_frames":
+            if not isinstance(value, dict) or len(value) > 100:
+                raise ValueError("Invalid USB bracket timing")
+            for frames, ms in value.items():
+                if not isinstance(frames, str) or not re.fullmatch(r"[1-9][0-9]?", frames):
+                    raise ValueError("Invalid USB bracket frame count")
+                _ms(ms)
+        else:
+            _ms(value)
+    return result
+
+
+def legacy_usb_timing(profile, timing):
+    """Review legacy source measurements without upgrading them to contract v3."""
+    if (not isinstance(timing, dict) or type(timing.get("schema_version")) is not int
+            or timing["schema_version"] != 1 or timing.get("config_type") != "camera_timing"
+            or any(timing.get(key) != profile[key] for key in ("backend", "manufacturer", "model"))
+            or "timing_contract" in timing):
+        raise ValueError("Incompatible USB timing document")
+    result = pick(timing, ("schema_version", "config_type", "backend", "manufacturer", "model"))
+    result["timing"] = _legacy_ms_block(timing["timing"])
+    if "raw_timing" in timing:
+        result["raw_timing"] = _legacy_ms_block(timing["raw_timing"])
+    if "timing_rounding_ms" in timing:
+        result["timing_rounding_ms"] = _ms(timing["timing_rounding_ms"])
+    if "measurement_status" in timing:
+        statuses = pick(timing["measurement_status"], LEGACY_TIMING_FIELDS)
+        if any(value not in ("measured", "scheduler_default", "not_applicable", "unmeasured")
+               for value in statuses.values()):
+            raise ValueError("Invalid timing measurement status")
+        result["measurement_status"] = statuses
+    if "timing_trials" in timing:
+        trials = timing["timing_trials"]
+        if not isinstance(trials, list) or len(trials) > 100:
+            raise ValueError("Invalid USB timing trials")
+        result["timing_trials"] = []
+        for trial in trials:
+            record = pick(trial, ("frames", "status"))
+            if (type(record.get("frames")) is not int or not 1 <= record["frames"] <= 99
+                    or record.get("status") not in ("validated", "rejected")):
+                raise ValueError("Invalid USB timing trial")
+            record["trigger"] = portable_command(trial["trigger"])
+            if record["trigger"].get("method") not in ("trigger_capture", "capture", "widget"):
+                raise ValueError("Invalid USB trial method")
+            if "samples" in trial:
+                if not isinstance(trial["samples"], list) or len(trial["samples"]) > 1000:
+                    raise ValueError("Invalid USB timing samples")
+                record["samples"] = [{k: _ms(v) for k, v in pick(s, TRIAL_MS_FIELDS).items()}
+                                     for s in trial["samples"]]
+            if "median" in trial:
+                record["median"] = {k: _ms(v) for k, v in pick(trial["median"], TRIAL_MS_FIELDS).items()}
+            result["timing_trials"].append(record)
+    return safe(result)
+
+
 def sony_payload(profile):
     validate_candidate(profile, profile["mac_address"], profile["model"])
     samples = safe([pick(s, OBS) for s in profile["observations"]])
@@ -117,7 +186,7 @@ def sony_payload(profile):
     return safe(p)
 
 
-def document(transport, profile, version="unknown", validation=None):
+def document(transport, profile, version="unknown", validation=None, usb_timing=None):
     if transport == "wifi":
         payload = sony_payload(profile)
         evidence = "sdk_observations"
@@ -129,6 +198,12 @@ def document(transport, profile, version="unknown", validation=None):
     doc = {"schema_version": 1, "type": "solartrigger_camera_contribution",
             "transport": transport, "application_version": version if isinstance(version, str) and re.fullmatch(r"[a-zA-Z0-9.-]{1,80}", version) else "unknown",
             "evidence": evidence, "profile": payload, "measurement_sha256": digest(payload)}
+    if usb_timing is not None:
+        if transport != "usb" or payload.get("timing_contract"):
+            raise ValueError("Legacy USB timing requires a legacy USB profile")
+        doc["usb_timing"] = legacy_usb_timing(payload, usb_timing)
+        doc["evidence"] = "usb_legacy_timing"
+        doc["measurement_sha256"] = digest({"profile": payload, "usb_timing": doc["usb_timing"]})
     if validation is not None:
         if (transport != "wifi" or not isinstance(validation, dict)
                 or set(validation) != {"status", "captures"}
@@ -147,7 +222,7 @@ def verify(doc):
         profile = {**doc["profile"], "mac_address": SYNTHETIC_MAC}
     else:
         profile = doc["profile"]
-    expected = document(doc["transport"], profile, doc["application_version"], doc.get("reference_check_reported"))
+    expected = document(doc["transport"], profile, doc["application_version"], doc.get("reference_check_reported"), usb_timing=doc.get("usb_timing"))
     if canonical(doc) != canonical(expected):
         raise ValueError("Contribution schema, privacy rules or digest mismatch")
     return doc
@@ -200,6 +275,12 @@ def from_issue(body):
 
 def version():
     root = CONFIGS_DIR.parent
+    try:
+        version = json.loads((root / "RELEASE_MANIFEST.json").read_text())["version"]
+        if isinstance(version, str) and re.fullmatch(r"[a-zA-Z0-9.-]{1,80}", version):
+            return version
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
     for name in ("RELEASE_VERSION", "BUILD_COMMIT"):
         try:
             value = (root / name).read_text().strip()
@@ -215,18 +296,29 @@ def catalog():
     found = {}
     def add(transport, profile):
         validation = None
+        timing = None
+        if transport == "usb" and not profile.get("timing_contract"):
+            path = CONFIGS_DIR / "camera_timing" / (profile["backend"].removeprefix("profile-") + ".json")
+            try:
+                if path.stat().st_size > MAX_JSON:
+                    raise ValueError("USB timing document too large")
+                timing = json.loads(path.read_text())
+                if not isinstance(timing, dict):
+                    raise ValueError("Invalid USB timing document")
+            except FileNotFoundError:
+                pass
         if transport == "wifi":
             check = load_reference_check(profile, profile["mac_address"])
             if check.get("status") in ("PASS", "FAIL"):
                 validation = pick(check, ("status", "captures"))
-        doc = document(transport, profile, version(), validation)
+        doc = document(transport, profile, version(), validation, usb_timing=timing)
         key = doc["measurement_sha256"]
         found[key] = doc
     # discover_profiles validates identities and rejects ambiguous profiles.
     for p in discover_profiles(CONFIGS_DIR / "camera_profiles").values():
         try:
             add("usb", p)
-        except (ValueError, KeyError, TypeError, ArithmeticError):
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
             continue
     for path in sorted(DIRECTORY.glob("models/*.json")):
         try:
